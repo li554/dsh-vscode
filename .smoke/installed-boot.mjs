@@ -181,10 +181,11 @@ function done(code) {
   const html = await index.text();
   console.log(`  ${index.status === 200 ? "ok  " : "FAIL"} GET / -> ${index.status} (${html.length} bytes)`);
 
-  const urls = [...new Set([...html.matchAll(/(?:^|["'(\s])((?:\.\/|\/)?plugins\/[^"'\s<>\\)]+)/g)].map((m) => {
+  const allUrls = [...new Set([...html.matchAll(/(?:^|["'(\s])((?:\.\/|\/)?plugins\/[^"'\s<>\\)]+)/g)].map((m) => {
     const url = m[1].replace(/&amp;/g, "&").replace(/^\.\//, "/");
     return url.startsWith("/") ? url : "/" + url;
   }))];
+  const urls = allUrls.filter((url) => url !== "/plugins/??");
   let served = 0;
   for (const url of urls) {
     const res = await fetch(base + url, { headers });

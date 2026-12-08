@@ -68,6 +68,13 @@ let hostCookie = "";
 let appAuthority = "";
 /** The local mediating proxy the webview talks to (see startAppProxy). */
 let appServer = null;
+/**
+ * The in-flight `listen` of the proxy. The webview's portMapping can only reach
+ * a BOUND port, so host readiness must not settle before this resolves — a
+ * navigate against an unbinding port is a whole first screen of failed fetches.
+ * @type {Promise<void> | null}
+ */
+let appServerStarting = null;
 /** @type {Promise<number> | null} */
 let readyPromise = null;
 let shutdownRequested = false;
@@ -129,6 +136,17 @@ function log(line) {
     fs.appendFileSync(logFilePath, text);
     logFileBytes += Buffer.byteLength(text);
   } catch { /* best effort: never fail a boot over a log write */ }
+}
+
+/**
+ * Monotonic boot-phase timeline. Every line carries `[+Nms]`, so a report of
+ * "the panel took forever" is answerable from the log alone: it shows whether
+ * the time went into the host boot, the proxy bind, the plugin surface, or the
+ * browser side (iframe load / app-ready).
+ */
+const bootT0 = Date.now();
+function stage(name) {
+  log(`[+${Date.now() - bootT0}ms] ${name}`);
 }
 
 /**
@@ -263,6 +281,54 @@ function migrateLegacyPublisherHome(opts = {}) {
  * Overridable with dsh.port (empty => this default).
  */
 const DEFAULT_HOST_PORT = 37750;
+/**
+ * Read-only route that serves the plugin-market index to the DSH host's
+ * plugin-market service. The index ships inside the vsix
+ * (`market/plugins.json`) as the SEED; on boot it is copied into
+ * `<DSH_HOME>/market/plugins.json`, which is what the route serves — users
+ * edit that copy to point at their own mirror / add plugin sources, and
+ * upgrades never overwrite it. The host fetches this URL itself, so the route
+ * answers before any credential handling and never forwards to the host.
+ * Every other path keeps flowing through forwardToHost.
+ */
+const MARKET_INDEX_ROUTE = "/.dsh-vscode/market/plugins.json";
+const MARKET_INDEX_FILE = path.join(__dirname, "..", "market", "plugins.json");
+
+/**
+ * The user-owned copy of the built-in index. It lives in DSH_HOME (not in the
+ * extension install dir) so it survives extension upgrades/reinstalls and can
+ * be edited in place; `seedMarketIndex` restores it from the vsix seed
+ * whenever it is missing.
+ * @param {string} home - the resolved DSH_HOME.
+ * @returns {string} absolute path to the user-owned index copy.
+ */
+function userMarketIndexPath(home) {
+  return path.join(home, "market", "plugins.json");
+}
+
+/**
+ * Materialize the bundled index into the user's DSH_HOME on first run.
+ * NEVER overwrites an existing copy: the copy is user-owned and may carry a
+ * custom registry or extra plugins. A missing copy (fresh install, or the user
+ * deleted it) is restored from the vsix seed, so the Discover tab always has
+ * an index to read.
+ * @param {string} home - the resolved DSH_HOME.
+ */
+function seedMarketIndex(home) {
+  const target = userMarketIndexPath(home);
+  try {
+    if (fs.existsSync(target)) {
+      log(`market index seed skipped (already present): ${target}`);
+      return;
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(MARKET_INDEX_FILE, target);
+    log(`market index seeded: ${target}`);
+  } catch (error) {
+    log(`market index seed failed: ${String(error)}`);
+  }
+}
+
 function hostPortFor() {
   const configured = Number(vscode.workspace.getConfiguration("dsh").get("port") ?? 0);
   return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_HOST_PORT;
@@ -396,6 +462,85 @@ function shippedClientPlugins(profileDir) {
 }
 
 /**
+ * The client plugins the served shell advertises to the browser.
+ *
+ * 0.1.5 used a root-relative `/plugins/??…`; 0.2.2 serves the combo URL RELATIVE
+ * to the document (`plugins/??…`). Accept both, or every shipped client plugin
+ * would be reported as "shipped but NOT mounted".
+ * @param {string} authority - the proxy authority that holds the auth cookie.
+ * @returns {Promise<Set<string> | null>} the advertised ids, or null when the
+ *   shell could not be read at all.
+ */
+async function advertisedClientPlugins(authority) {
+  let html = "";
+  try {
+    const res = await fetch(`http://${authority}/`, {
+      headers: { accept: "text/html", ...(hostCookie ? { cookie: hostCookie } : {}) },
+      redirect: "manual"
+    });
+    html = await res.text();
+  } catch (error) {
+    log("client surface probe failed: " + String(error));
+    return null;
+  }
+  const advertised = new Set();
+  for (const match of html.matchAll(/(?:\/)?plugins\/\?\?([^"'\s<>\\)]+)/g)) {
+    for (const part of match[1].split(",")) {
+      const id = part.split("/client.js")[0].trim();
+      if (id) advertised.add(id);
+    }
+  }
+  return advertised;
+}
+
+/** How long host readiness may be postponed waiting for the client surface. */
+const CLIENT_SURFACE_TIMEOUT_MS = 20_000;
+const CLIENT_SURFACE_POLL_MS = 500;
+
+/**
+ * Wait until the shell advertises every shipped web-client plugin, or until the
+ * budget runs out.
+ *
+ * WHY THIS EXISTS. The host prints its URL (and starts answering) before the
+ * web frontend has composed the full plugin surface; the previous code settled
+ * "ready" at that instant and navigated the iframe. When the composition was a
+ * beat late, the page rendered its chrome with a subset of plugin entries and
+ * never recovered in that view — the "first open has no memory/SSH entries,
+ * a later open does" report. Waiting on the ACTUAL advertised set turns that
+ * race into a bounded wait (and, on a timeout, an explicit log line).
+ *
+ * @param {string} profileDir - the web profile directory.
+ * @param {string} authority - the proxy authority that holds the auth cookie.
+ * @param {number} timeoutMs - max wait.
+ * @returns {Promise<{advertised: number, missing: string[]}>}
+ */
+async function waitForClientSurface(profileDir, authority, timeoutMs = CLIENT_SURFACE_TIMEOUT_MS) {
+  const shipped = shippedClientPlugins(profileDir);
+  if (shipped.size === 0) return { advertised: 0, missing: [] };
+  const deadline = Date.now() + timeoutMs;
+  let last = { advertised: 0, missing: [...shipped] };
+  for (let attempt = 0; ; attempt++) {
+    const advertised = await advertisedClientPlugins(authority);
+    if (advertised && advertised.size > 0) {
+      const missing = [...shipped].filter((name) => !advertised.has(name)).sort();
+      last = { advertised: advertised.size, missing };
+      if (missing.length === 0) {
+        stage(`client surface ready: ${shipped.size}/${shipped.size} shipped advertised (${advertised.size} entries total)`);
+        return last;
+      }
+    }
+    if (Date.now() >= deadline) {
+      log(`client surface incomplete after ${Math.round(timeoutMs / 1000)}s: ` +
+        `${last.advertised} entries advertised, ${shipped.size} shipped by this bundle` +
+        (last.missing.length ? `; still missing: ${last.missing.slice(0, 6).join(", ")}` : ""));
+      stage("client surface TIMEOUT (continuing)");
+      return last;
+    }
+    await new Promise((resolve) => setTimeout(resolve, CLIENT_SURFACE_POLL_MS));
+  }
+}
+
+/**
  * Log which shipped web-client plugins the host actually advertised to the browser.
  *
  * Reads the served shell instead of guessing a URL: 0.1.5 serves client plugins
@@ -409,33 +554,14 @@ function shippedClientPlugins(profileDir) {
 async function logClientSurface(profileDir, authority) {
   const shipped = shippedClientPlugins(profileDir);
   if (shipped.size === 0) return;
-  let html = "";
-  try {
-    const res = await fetch(`http://${authority}/`, {
-      headers: { accept: "text/html", ...(hostCookie ? { cookie: hostCookie } : {}) },
-      redirect: "manual"
-    });
-    html = await res.text();
-  } catch (error) {
-    log("client surface probe failed: " + String(error));
-    return;
-  }
-  const advertised = new Set();
-  // 0.2.2 serves the combo URL RELATIVE to the document (`plugins/??…`); 0.1.5
-  // used a root-relative `/plugins/??…`. Accept both, or every shipped client
-  // plugin would be reported as "shipped but NOT mounted".
-  for (const match of html.matchAll(/(?:\/)?plugins\/\?\?([^"'\s<>\\)]+)/g)) {
-    for (const part of match[1].split(",")) {
-      const id = part.split("/client.js")[0].trim();
-      if (id) advertised.add(id);
-    }
-  }
+  const advertised = await advertisedClientPlugins(authority);
+  if (!advertised) return;
   if (advertised.size === 0) {
     log("client surface: the shell advertised no client plugins — the web bundle did not compose");
     return;
   }
   const missing = [...shipped].filter((name) => !advertised.has(name)).sort();
-  log(`client surface: ${advertised.size} mounted of ${shipped.size} shipped` +
+  log(`client surface: ${advertised.size} entries advertised, ${shipped.size} shipped by this bundle` +
     (missing.length ? `; shipped but NOT mounted: ${missing.join(", ")}` : " (every shipped client plugin mounted)"));
 }
 
@@ -473,6 +599,47 @@ function exchangeToken(port, authority, token) {
     request.on("error", (error) => { log("token exchange failed: " + String(error)); resolve(""); });
     request.end();
   });
+}
+
+/**
+ * Serve the bundled plugin-market index (GET/HEAD). Returns true when the
+ * request was handled, so the proxy callback can skip forwardToHost.
+ * The index is a frozen snapshot shipped in the vsix and carries no
+ * credentials, so it bypasses the cookie-gated host entirely.
+ * @param {import("node:http").IncomingMessage} req - webview request.
+ * @param {import("node:http").ServerResponse} res - webview response.
+ * @returns {boolean} true when the request was answered here.
+ */
+function serveMarketIndex(req, res) {
+  const method = req.method;
+  if (method !== "GET" && method !== "HEAD") return false;
+  let pathname;
+  try { pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname; } catch { return false; }
+  if (pathname !== MARKET_INDEX_ROUTE) return false;
+  let body;
+  try {
+    // Prefer the user-owned DSH_HOME copy (seeded on boot); fall back to the
+    // vsix seed when the copy is missing or unreadable.
+    try {
+      body = fs.readFileSync(userMarketIndexPath(dshHomeForHost()));
+    } catch {
+      body = fs.readFileSync(MARKET_INDEX_FILE);
+    }
+  } catch (error) {
+    log("market index read failed: " + String(error));
+    if (!res.headersSent) res.writeHead(404, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify({ error: "market index is missing" }));
+    return true;
+  }
+  if (!res.headersSent) {
+    res.writeHead(200, {
+      "content-type": "application/json; charset=utf-8",
+      "content-length": body.length,
+      "cache-control": "no-store"
+    });
+  }
+  res.end(method === "HEAD" ? undefined : body);
+  return true;
 }
 
 /**
@@ -624,32 +791,57 @@ function forwardUpgrade(req, socket, head) {
  * Start the loopback proxy the webview's portMapping points at, unless it is
  * already listening. It reads `hostPort`/`hostCookie`/`appAuthority` live, so a
  * host restart only requires re-minting the cookie.
+ *
+ * Returns a promise that resolves once the port is BOUND (or once the bind is
+ * known to be someone else's, see EADDRINUSE). Host readiness awaits it: the
+ * shell navigates its iframe as soon as the host is reported ready, and a
+ * navigate to an unbound port is a first paint where every request fails.
  * @param {number} port - the proxy port (hostPortFor()).
+ * @returns {Promise<void>}
  */
 function startAppProxy(port) {
-  if (appServer) return;
-  appServer = http.createServer((req, res) => forwardToHost(req, res, false));
-  appServer.on("upgrade", (req, socket, head) => forwardUpgrade(req, socket, head));
-  appServer.on("error", (error) => {
-    if (error && error.code === "EADDRINUSE") {
-      // The port is fixed on purpose (the view declares its portMapping once, at
-      // creation, and VS Code cannot re-fuse it), so a second VS Code window has
-      // to use a different one.
-      log(`proxy port ${port} is already in use — another VS Code window is already serving DeepSeek Harness there. `
-        + `Close that window, or point the "dsh.port" setting at a free port. `
-        + `Until then this window's panel talks to whichever process owns ${port}, which is why every request can fail.`);
-    } else {
+  if (appServer) return Promise.resolve();
+  if (appServerStarting) return appServerStarting;
+  appServerStarting = new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      if (serveMarketIndex(req, res)) return;
+      forwardToHost(req, res, false);
+    });
+    server.on("upgrade", (req, socket, head) => forwardUpgrade(req, socket, head));
+    server.on("error", (error) => {
+      appServer = null;
+      appServerStarting = null;
+      if (error && error.code === "EADDRINUSE") {
+        // The port is fixed on purpose (the view declares its portMapping once, at
+        // creation, and VS Code cannot re-fuse it), so a second VS Code window has
+        // to use a different one. Keep the documented fallback: this window then
+        // talks to whichever process already owns the port, so treat the bind as
+        // "not ours, but usable" instead of failing the whole start.
+        log(`proxy port ${port} is already in use — another VS Code window is already serving DeepSeek Harness there. `
+          + `Close that window, or point the "dsh.port" setting at a free port. `
+          + `Until then this window's panel talks to whichever process owns ${port}, which is why every request can fail.`);
+        resolve();
+        return;
+      }
       log("proxy server error: " + String(error));
-    }
-    appServer = null;
+      reject(error);
+    });
+    server.listen(port, "127.0.0.1", () => {
+      appServer = server;
+      appServerStarting = null;
+      log("webview proxy listening on 127.0.0.1:" + port);
+      stage("proxy listening on " + port);
+      resolve();
+    });
   });
-  appServer.listen(port, "127.0.0.1", () => log("webview proxy listening on 127.0.0.1:" + port));
+  return appServerStarting;
 }
 
 /** Stop the proxy and drop the credential it was injecting. */
 function stopAppProxy() {
   const server = appServer;
   appServer = null;
+  appServerStarting = null;
   hostCookie = "";
   appAuthority = "";
   if (server) { try { server.close(); } catch { /* already closed */ } }
@@ -861,8 +1053,16 @@ const RETIRED_PLUGINS = [
  * On a fresh DSH_HOME (brand-new install) there is no manifest yet, so without
  * forcing them, the profile would carry ONLY the baked plugins and never expose
  * webServer -> every entry stays "pending waiting for service: webServer" and
- * assertEntriesActivated aborts the whole host. */
-const BASE_BUNDLES = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"];
+ * assertEntriesActivated aborts the whole host.
+ * The custom-plugin-index bundle is also always selected: its "Discover" tab
+ * reads the bundled market index (market/plugins.json) that this extension's
+ * proxy serves under MARKET_INDEX_ROUTE. It is a platform package resolved
+ * from the running host's vendored graph like base/web-app, never transplanted. */
+const BASE_BUNDLES = [
+  "@deepseek-ai/dsh-base",
+  "@deepseek-ai/dsh-web-app",
+  "@deepseek-ai/dsh-experimental-plugin-market-bundle"
+];
 /** Baked-in plugins are ON by default (dsh.enableBakedPlugins). The default web
  * profile carries base+web-app plus every bundled ecosystem plugin. */
 function bakedPluginsEnabled() {
@@ -993,6 +1193,26 @@ function modlensFamilies() {
   return merged;
 }
 /**
+ * The plugin-registry mirror the user set for installs (`dsh.marketRegistry`),
+ * or null when unset/invalid. It rides the same overlay as the built-in market
+ * index: `- id: plugin-manager` patches the bundle's own service row, so every
+ * install the Discover tab and the Plugins page perform asks this registry
+ * first and falls back to it when a card's own registry fails.
+ * @returns {string | null} a plain http(s) registry URL, or null.
+ */
+function marketInstallRegistry() {
+  const raw = vscode.workspace.getConfiguration("dsh").get("marketRegistry");
+  const value = typeof raw === "string" ? raw.trim() : "";
+  if (value === "") return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return value;
+  } catch {
+    return null;
+  }
+}
+/**
  * Quote one YAML scalar. Model-id prefixes can carry `: # @ [ ]` and friends, and
  * a bare prefix starting with `*` would be read as an alias node.
  * @param {string} value - the raw scalar.
@@ -1023,9 +1243,11 @@ function yamlScalar(value) {
  * @param {string} home - the resolved DSH_HOME.
  * @returns {string | null} the overlay path, or null when the write fails.
  */
-function writeProfileOverlay(home) {
+function writeProfileOverlay(home, proxyPort) {
   const overlayPath = path.join(home, PROFILE_OVERLAY_FILE);
   const families = modlensFamilies();
+  const installRegistry = marketInstallRegistry();
+  const marketUrl = `http://127.0.0.1:${proxyPort}${MARKET_INDEX_ROUTE}`;
   const body = [
     "# Generated by the dsh-vscode extension. Applied with `dsh --patch`, AFTER",
     "# the profile layer, so the profile's own cordis.patch.yml is never rewritten.",
@@ -1055,6 +1277,31 @@ function writeProfileOverlay(home) {
           "    families:",
           ...families.map((family) => `      - ${yamlScalar(family)}`)
         ]
+      : []),
+    "",
+    "# Built-in plugin market index: the Discover tab reads this URL. The",
+    "# extension's loopback proxy serves the user-owned copy at",
+    "# <DSH_HOME>/market/plugins.json (seeded from the vsix on first boot;",
+    "# edits and a custom registry survive extension upgrades) and answers",
+    "# this route BEFORE webview auth, so the host process can fetch it",
+    "# without the webview cookie. `- id` patches the bundle's own insert",
+    "# row, so only `indexes` is set here.",
+    "- id: plugin-market",
+    "  config:",
+    "    indexes:",
+    "      - " + yamlScalar(marketUrl),
+    ...(installRegistry !== null
+      ? [
+          "",
+          "# dsh.marketRegistry: the registry every plugin install asks first, and",
+          "# the fallback when a card's own registry fails. Empty means DSH's",
+          "# default (pnpm's configured registry, then npmmirror).",
+          "- id: plugin-manager",
+          "  config:",
+          "    registry: " + yamlScalar(installRegistry),
+          "    fallbackRegistries:",
+          "      - " + yamlScalar(installRegistry)
+        ]
       : [])
   ].join("\n") + "\n";
   try {
@@ -1063,7 +1310,13 @@ function writeProfileOverlay(home) {
     if (current !== body) {
       fs.mkdirSync(home, { recursive: true });
       fs.writeFileSync(overlayPath, body);
-      log("profile overlay written: " + overlayPath + (families.length > 0 ? " (modlens families: " + families.join(", ") + ")" : " (picker pin only)"));
+      log(
+        "profile overlay written: " +
+          overlayPath +
+          " (built-in market index: " + marketUrl + ")" +
+          (installRegistry !== null ? " (install registry: " + installRegistry + ")" : "") +
+          (families.length > 0 ? " (modlens families: " + families.join(", ") + ")" : "")
+      );
     }
     return overlayPath;
   } catch (error) {
@@ -1461,7 +1714,8 @@ function transplantBundledPlugins(profileDir) {
   // package is absent — which aborts the whole host boot — and the marker then
   // suppresses every future retry.
   const missing = missingBundledPackages(bundled, modules);
-  if (previous && previous.extVersion === extVersion && JSON.stringify(previous.packages) === JSON.stringify(fingerprint) && !hasBundledLink(modules) && missing.length === 0) {
+  const hasLink = hasBundledLink(modules);
+  if (previous && previous.extVersion === extVersion && JSON.stringify(previous.packages) === JSON.stringify(fingerprint) && !hasLink && missing.length === 0) {
     log("baked-in ecosystem plugins unchanged since last boot — transplant skipped (" + Object.keys(fingerprint).length + " packages)");
     return;
   }
@@ -1469,7 +1723,26 @@ function transplantBundledPlugins(profileDir) {
     log("baked-in transplant re-running: " + missing.length + " bundled package dir(s) missing from the profile node_modules (" + missing.slice(0, 6).join(", ") + (missing.length > 6 ? ", …" : "") + ")");
   }
   fs.mkdirSync(modules, { recursive: true });
+  const transplantT0 = Date.now();
+  // Per-package incremental copy: a marker whose extVersion moved (an extension
+  // upgrade that did not touch the baked tree) currently forces a full 64 MB /
+  // ~2100-file recopy before the host can even start — the "second open took a
+  // minute" report. Any package whose fingerprint matches the previous marker
+  // AND whose directory is present was already copied in full; copying it again
+  // buys nothing. Missing packages (the fast path's existence check) are still
+  // copied, and so is anything whose content changed.
+  const previousPackages = (previous && typeof previous.packages === "object" && previous.packages) || {};
+  const priorVersion = previous && typeof previous.extVersion === "string" ? previous.extVersion : "";
+  // targetPath matters: _hostdeps entries live under "_hostdeps/<dep>" in the
+  // fingerprint but are FLATTENED into <modules>/<dep> on disk. A bundled-link
+  // profile must NOT skip (the whole point of entering the transplant with a
+  // link present is to replace it with real copies).
+  const canSkipCopy = (key, targetPath) => !hasLink && priorVersion !== ""
+    && !missing.includes(key)
+    && previousPackages[key] === fingerprint[key]
+    && fs.existsSync(targetPath);
   let copied = 0;
+  let skipped = 0;
   /** entry labels whose copy threw — reported below instead of being swallowed. */
   const failed = [];
   for (const entry of fs.readdirSync(bundled)) {
@@ -1478,9 +1751,12 @@ function transplantBundledPlugins(profileDir) {
     if (entry.startsWith("@")) {
       const scope = path.join(bundled, entry);
       for (const sub of fs.readdirSync(scope)) {
-        try { copyReal(path.join(scope, sub), path.join(modules, entry, sub)); copied++; } catch (error) { failed.push(entry + "/" + sub + " (" + String(error?.code ?? error?.message ?? error) + ")"); }
+        const key = entry + "/" + sub;
+        if (canSkipCopy(key, path.join(modules, entry, sub))) { skipped++; continue; }
+        try { copyReal(path.join(scope, sub), path.join(modules, entry, sub)); copied++; } catch (error) { failed.push(key + " (" + String(error?.code ?? error?.message ?? error) + ")"); }
       }
     } else {
+      if (canSkipCopy(entry, path.join(modules, entry))) { skipped++; continue; }
       try { copyReal(src, path.join(modules, entry)); copied++; } catch (error) { failed.push(entry + " (" + String(error?.code ?? error?.message ?? error) + ")"); }
     }
   }
@@ -1490,11 +1766,22 @@ function transplantBundledPlugins(profileDir) {
     for (const entry of fs.readdirSync(hostdeps)) {
       const src = path.join(hostdeps, entry);
       if (!fs.statSync(src).isDirectory()) continue;
+      if (canSkipCopy("_hostdeps/" + entry, path.join(modules, entry))) { skipped++; continue; }
       try { copyReal(src, path.join(modules, entry)); copied++; } catch (error) { failed.push(entry + " (" + String(error?.code ?? error?.message ?? error) + ")"); }
     }
   }
-  try { fs.writeFileSync(markerPath, JSON.stringify({ extVersion, packages: fingerprint }, null, 2) + "\n"); } catch { /* best effort */ }
-  log("baked-in ecosystem plugins enabled into profile " + profileDir + " (" + copied + " self-contained entry packages)");
+  // The marker attests a COMPLETE transplant, not merely a transplant attempt.
+  // Writing it unconditionally meant a single failed copy froze the profile:
+  // the only retry was the fast path's existence check, and any package whose
+  // copy "succeeded" but whose files were incomplete then survived every boot.
+  // Never writing it after a failure costs one re-run and keeps the contract.
+  if (failed.length === 0) {
+    try { fs.writeFileSync(markerPath, JSON.stringify({ extVersion, packages: fingerprint }, null, 2) + "\n"); } catch { /* best effort */ }
+  } else {
+    log("baked-in transplant marker NOT written: " + failed.length + " entr(y/ies) failed — the next boot re-runs the transplant");
+  }
+  log("baked-in ecosystem plugins enabled into profile " + profileDir + " (" + copied + " copied, " + skipped
+    + " unchanged, " + Math.round((Date.now() - transplantT0) / 100) / 10 + "s)");
   // Never silent: a failed entry copy used to be indistinguishable from success,
   // and the next boot's fast path (version+digest only) then skipped the retry,
   // leaving a bundle in the manifest with no package behind it and no way back.
@@ -1628,6 +1915,7 @@ function probeGit(env, cwd) {
 function startHost(requestedPort = 0) {
   return new Promise((resolve, reject) => {
     const home = dshHomeForHost();
+    seedMarketIndex(home);
     syncBakedPlugins(path.join(home, "profiles", "web"));
     retireLegacyAgentPresets(home);
     // Runs after syncBakedPlugins so scope directories it empties are removed in
@@ -1638,7 +1926,7 @@ function startHost(requestedPort = 0) {
     // after the first token it does not recognise to the booted profile, so
     // `--patch` has to land before `--port`.
     const args = ["--profile", "web"];
-    const overlay = writeProfileOverlay(home);
+    const overlay = writeProfileOverlay(home, hostPortFor());
     if (overlay) args.push("--patch", overlay);
     args.push("--port", String(requestedPort), "--no-open");
     const env = {
@@ -1701,6 +1989,7 @@ function startHost(requestedPort = 0) {
       windowsHide: true
     });
     host = child;
+    stage("spawned host pid " + child.pid);
     log("host child pid " + child.pid + ", cwd " + hostCwd() + ", DSH_HOME " + env.DSH_HOME + (process.platform === "win32" ? " (spawn detached)" : " (spawn)"));
 
     let settled = false;
@@ -1716,6 +2005,7 @@ function startHost(requestedPort = 0) {
         // the proxy's, not the host's ephemeral one.
         appAuthority = `127.0.0.1:${hostPortFor()}`;
         log("host ready on 127.0.0.1:" + hostPort + (hostToken ? " (auth token captured)" : " (no auth token: pre-0.1.5 host)"));
+        stage("host process bound on 127.0.0.1:" + hostPort);
         // Authenticate as the extension host before opening the door for the
         // webview: the proxy must already hold the cookie when the iframe asks
         // for "/" — a 401 there is what renders DSH's auth page.
@@ -1723,12 +2013,27 @@ function startHost(requestedPort = 0) {
           ? exchangeToken(hostPort, appAuthority, hostToken).then((cookie) => { hostCookie = cookie; })
           : Promise.resolve();
         authenticated.then(() => {
-          startAppProxy(hostPortFor());
-          // Off the boot path: reports which shipped client plugins the host did
-          // NOT mount, which is otherwise silent (a plugin whose inject is
-          // unsatisfied is skipped without logging anything).
-          void logClientSurface(path.join(home, "profiles", "web"), `127.0.0.1:${hostPortFor()}`);
-          settle(resolve, hostPort);
+          stage("token exchanged");
+          const authority = `127.0.0.1:${hostPortFor()}`;
+          // Host readiness is the point where the shell navigates its iframe, so
+          // it must land AFTER the proxy is bound and the web frontend advertises
+          // its full client-plugin surface. Settling on the URL line alone was a
+          // first-open race: the iframe navigated against an unbinding port or a
+          // half-composed plugin surface and that view never recovered.
+          startAppProxy(hostPortFor()).then(
+            () => waitForClientSurface(path.join(home, "profiles", "web"), authority).then(
+              (surface) => {
+                stage(`host ready (client surface ${surface.advertised} advertised)`);
+                // Off the boot path: reports which shipped client plugins the host
+                // did NOT mount, which is otherwise silent (a plugin whose inject is
+                // unsatisfied is skipped without logging anything).
+                void logClientSurface(path.join(home, "profiles", "web"), authority);
+                settle(resolve, hostPort);
+              },
+              (error) => settle(reject, error)
+            ),
+            (error) => settle(reject, error)
+          );
         }, (error) => settle(reject, error));
       } else {
         const open = /\[dsh-vscode:open-settings\]\s+(.+)$/.exec(line);
@@ -1883,7 +2188,14 @@ function shellHtml(port) {
 <body style="margin:0;padding:0;overflow:hidden;background:#1e1e1e">
 <div id="boot" style="position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;
   color:var(--vscode-descriptionForeground);font-family:var(--vscode-font-family);background:#1e1e1e">
-Starting DeepSeek Harness…
+  <div id="boot-title" style="font-size:14px;opacity:.9">Starting DeepSeek Harness…</div>
+  <div id="boot-stage" style="margin-top:10px;font-size:12px;opacity:.75">launching the DSH host…</div>
+  <div id="boot-status" style="margin-top:6px;font-size:11px;opacity:.55">0s</div>
+  <div id="boot-error" style="display:none;margin-top:14px;max-width:70%;font-size:12px;color:var(--vscode-errorForeground);text-align:center;white-space:pre-wrap"></div>
+  <div id="boot-actions" style="display:none;margin-top:14px;gap:8px">
+    <button id="boot-retry" style="padding:4px 10px">Reload interface</button>
+    <button id="boot-restart" style="padding:4px 10px">Restart host</button>
+  </div>
 </div>
 <iframe id="app" title="DeepSeek Harness" src="about:blank"
   style="position:absolute;inset:0;width:100%;height:100%;border:0;z-index:1"
@@ -1902,50 +2214,138 @@ Starting DeepSeek Harness…
 
   const appFrame = document.getElementById('app');
   const boot = document.getElementById('boot');
-  // The iframe stays on about:blank until the extension says the host is up
-  // ('reload' message): the app then boots EXACTLY ONCE, directly against a
-  // listening host. A 0.2.33/0.2.34 bug bounced the iframe mid-boot onto
-  // "/&ts=..." (a shell-page location.search leak) which the server answers
-  // with 404 — killing every boot with a blank page.
+  const bootTitle = document.getElementById('boot-title');
+  const bootStage = document.getElementById('boot-stage');
+  const bootStatus = document.getElementById('boot-status');
+  const bootError = document.getElementById('boot-error');
+  const bootActions = document.getElementById('boot-actions');
+
+  // Phases the extension can advance. The shell keeps its own elapsed counter and
+  // moves the phase text when the host reports progress, so a long cold start
+  // reads as "loading the plugin surface", not as a frozen screen.
+  const stages = {
+    starting: 'launching the DSH host…',
+    plugins: 'loading the plugin surface…',
+    rendering: 'rendering the interface…'
+  };
   let appRequested = false;
-  let tickTimer = null, fallbackTimer = null;
+  let tickTimer = null;
+  let watchdog = null;
+  let loadFallbackTimer = null;
+  let autoReloads = 0;
+  let ready = false;
+  const t0 = Date.now();
+  const AUTO_RELOAD_LIMIT = 2;
+  const WATCHDOG_MS = 25000;
+  const LOAD_FALLBACK_MS = 8000;
+
+  const setPhase = (name) => { if (stages[name]) bootStage.textContent = stages[name]; };
   const stopWaiting = () => {
     if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
-    if (fallbackTimer) { clearTimeout(fallbackTimer); fallbackTimer = null; }
+    if (watchdog) { clearTimeout(watchdog); watchdog = null; }
+    if (loadFallbackTimer) { clearTimeout(loadFallbackTimer); loadFallbackTimer = null; }
   };
   const hideBoot = () => { stopWaiting(); if (boot) boot.style.display = 'none'; };
+  const showError = (message) => {
+    stopWaiting();
+    bootError.textContent = String(message);
+    bootError.style.display = 'block';
+    bootActions.style.display = 'flex';
+    bootTitle.textContent = 'DeepSeek Harness needs another try';
+    bootStatus.textContent = '';
+  };
+  const navigateApp = (url) => {
+    appRequested = true;
+    // Prefer the extension-supplied URL: it carries the per-process launch
+    // token the 0.1.5 host demands (bare "/" answers 401). Keep the cache
+    // buster — it is a second query param, and the token exchange only cares
+    // that exactly ONE token param reaches pathname "/".
+    const base = url ? String(url) : '${src}';
+    appFrame.src = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'ts=' + Date.now();
+  };
+  // A watchdog is a RECORDING aid, not a reload trigger: without the forwarded
+  // app-ready probe it cannot tell "slow interface" from "interface up but the
+  // SPA does not report readiness", and reloading a working panel on a guess is
+  // worse than a slow one. Auto-reload stays tied to dsh:plugin-load-error,
+  // which is an unambiguous failure signal.
+  const armWatchdog = () => {
+    if (watchdog) { clearTimeout(watchdog); watchdog = null; }
+    watchdog = setTimeout(() => {
+      if (!ready) report('dsh:watchdog-timeout', 'no app-ready after ' + Math.round(WATCHDOG_MS / 1000) + 's');
+    }, WATCHDOG_MS);
+  };
+
+  tickTimer = setInterval(() => { bootStatus.textContent = Math.round((Date.now() - t0) / 1000) + 's'; }, 1000);
+
+  document.getElementById('boot-retry').addEventListener('click', () => {
+    autoReloads = 0;
+    ready = false;
+    bootError.style.display = 'none';
+    bootActions.style.display = 'none';
+    bootTitle.textContent = 'Starting DeepSeek Harness…';
+    setPhase('rendering');
+    navigateApp();
+    armWatchdog();
+  });
+  document.getElementById('boot-restart').addEventListener('click', () => report('restart'));
+
   appFrame.addEventListener('error', () => report('dsh:iframe-error'));
-  // Render path: after the reload bounce, an iframe 'load' means the real app
-  // answered — hide the overlay. (about:blank loads before that are ignored.)
   appFrame.addEventListener('load', () => {
     if (!appRequested) return;
     report('dsh:iframe-load');
-    hideBoot();
+    armWatchdog();
+    // The overlay stays up until the SPA reports app-ready. The 8s fallback
+    // keeps older/patched-out frontends usable: it only hides the overlay, it
+    // never reloads the iframe.
+    if (!ready && !loadFallbackTimer) {
+      loadFallbackTimer = setTimeout(() => {
+        if (ready) return;
+        report('dsh:load-fallback', 'no app-ready within ' + Math.round(LOAD_FALLBACK_MS / 1000) + 's; showing the frame');
+        hideBoot();
+      }, LOAD_FALLBACK_MS);
+    }
   });
-  // Handshake: the extension answers our 'dsh:shell-ready' with 'reload'
-  // whenever the host is already up (and sends one when the host becomes
-  // ready) — a deterministic handshake that cannot race the webview load,
-  // because resolve-time postMessages sent before this script runs are
-  // silently dropped.
-  const status = document.createElement('div');
-  status.style.cssText = 'margin-top:10px;font-size:12px;opacity:.75';
-  boot.appendChild(status);
-  const t0 = Date.now();
-  tickTimer = setInterval(() => { status.textContent = 'starting DSH host… ' + Math.round((Date.now() - t0) / 1000) + 's'; }, 1000);
 
   window.addEventListener('message', (event) => {
-    if (event.data && event.data.command === 'reload') {
+    const data = event && event.data;
+    if (!data) return;
+    // Messages from the DSH page itself (the injected probe), not from the
+    // extension host: those carry source='dsh-vscode' and are forwarded up.
+    if (data.source === 'dsh-vscode') {
+      if (data.command === 'dsh:app-ready') {
+        ready = true;
+        report('dsh:app-ready');
+        hideBoot();
+      } else if (data.command === 'dsh:plugin-load-error') {
+        report('dsh:plugin-load-error', data.detail);
+        if (autoReloads < AUTO_RELOAD_LIMIT) {
+          autoReloads++;
+          bootTitle.textContent = 'Starting DeepSeek Harness…';
+          bootStage.textContent = 'a plugin module failed to load; reloading the interface… (' + autoReloads + '/' + AUTO_RELOAD_LIMIT + ')';
+          navigateApp();
+          armWatchdog();
+        } else {
+          showError('A plugin module failed to load: ' + (data.detail || 'unknown error') +
+            '\\n\\nThe host is running; this is the panel side. Use "Reload interface", and if it keeps failing open the DSH log.');
+        }
+      } else if (data.command === 'dsh:app-error') {
+        // Any other uncaught error from the page: record it, never reload on it.
+        report('dsh:app-error', data.detail);
+      }
+      return;
+    }
+    // Handshake: the extension answers our 'dsh:shell-ready' with 'reload'
+    // whenever the host is already up (and sends one when the host becomes
+    // ready) — a deterministic handshake that cannot race the webview load,
+    // because resolve-time postMessages sent before this script runs are
+    // silently dropped.
+    if (data.command === 'reload') {
       report('dsh:reload-received');
-      status.textContent = 'loading interface…';
-      appRequested = true;
-      // Prefer the extension-supplied URL: it carries the per-process launch
-      // token the 0.1.5 host demands (bare "/" answers 401). Keep the cache
-      // buster — it is a second query param, and the token exchange only cares
-      // that exactly ONE token param reaches pathname "/".
-      const base = (event.data.url ? String(event.data.url) : '${src}');
-      appFrame.src = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'ts=' + Date.now();
-      // Fallback in case the load event never surfaces.
-      fallbackTimer = setTimeout(hideBoot, 8000);
+      setPhase('rendering');
+      navigateApp(data.url);
+      armWatchdog();
+    } else if (data.command === 'stage' && data.stage && stages[data.stage]) {
+      setPhase(data.stage);
     }
   });
 </script>
@@ -1975,7 +2375,7 @@ padding:12px;border-radius:6px;max-height:50vh;overflow:auto">${tail}</pre>
 
 const provider = {
   resolveWebviewView(view) {
-    log("webview view resolved");
+    stage("webview view resolved");
     currentView = view;
     // Configure options (enableScripts + portMapping for the fixed host port)
     // and hand the webview its FIRST and ONLY html (the shell) right here.
@@ -1995,7 +2395,7 @@ const provider = {
     // forever (the 0.2.33 first-open regression). Duplicate reloads are
     // harmless — the shell just re-navigates the iframe.
     const bounceShellIframe = (why) => {
-      log("reload shell iframe (" + why + ")");
+      stage("reload shell iframe (" + why + ")");
       try { view.webview.postMessage({ command: "reload", url: appUrl(hostPortFor()) }); } catch { /* best effort */ }
     };
 
@@ -2006,7 +2406,7 @@ const provider = {
     };
 
     view.onDidChangeVisibility?.((visible) => {
-      if (visible && hostPort > 0) showRealUi(hostPort);
+      if (visible && hostPort > 0 && appServer) showRealUi(hostPort);
     });
 
     withTimeout(ensureHost(), 90e3, "DSH host startup")
@@ -2029,6 +2429,26 @@ const provider = {
         // replying here always reaches a listening shell.
         view.badge = undefined;
         bounceShellIframe("shell-ready handshake");
+      }
+      // Panel-side progress and failure reports, forwarded by the shell from
+      // the injected probe inside the DSH page. They exist so a first open can
+      // never look "done" while the plugin entries are missing: the shell only
+      // hides its overlay on app-ready, and auto-reloads on a plugin load error.
+      if (msg.command === "dsh:app-ready") {
+        stage("webview app-ready");
+        view.badge = undefined;
+      }
+      if (msg.command === "dsh:plugin-load-error") {
+        stage("webview plugin load error: " + (msg.detail || "unknown"));
+      }
+      if (msg.command === "dsh:auto-reload") {
+        stage("webview auto-reload (" + (msg.detail || "") + ")");
+      }
+      if (msg.command === "dsh:watchdog-timeout") {
+        stage("webview watchdog timeout: " + (msg.detail || ""));
+      }
+      if (msg.command === "dsh:load-fallback") {
+        stage("webview load fallback: " + (msg.detail || ""));
       }
       if (msg.command === "restart") void restartHost();
       if (msg.command === "logs") { if (output) output.show(); }
@@ -2103,6 +2523,7 @@ async function openView() {
 }
 
 async function activate(context) {
+  stage("activate");
   extensionContext = context;
   openLogFile(context);
   // A session header, because the questions that matter in a bug report (which
@@ -2183,13 +2604,22 @@ async function activate(context) {
   if (vscode.workspace.getConfiguration("dsh").get("openOnStartup") === true) {
     void openView();
   }
-  // Warm-start the host in the background so opening the view is instant;
-  // any failure is logged and retried when the view resolves.
-  log("pre-warming host");
-  ensureHost().then(
-    () => log("pre-warm ok"),
-    (err) => log("pre-warm failed: " + String(err && err.message ? err.message : err))
-  );
+  // Warm-start the host in the background so opening the view is instant; any
+  // failure is logged and retried when the view resolves. Defer it by a second:
+  // ensureHost() → startHost() → syncBakedPlugins() → transplantBundledPlugins()
+  // copies the baked tree SYNCHRONOUSLY (a full re-transplant measured at ~39s
+  // after an extension reinstall), and running that inside activate() blocks the
+  // extension host's event loop — the webview then stays blank (no "Starting…"
+  // overlay) until the copy finishes. The delay lets the view provider render
+  // its shell first; the transplant then runs behind the overlay.
+  setTimeout(() => {
+    log("pre-warming host");
+    ensureHost().then(
+      () => stage("pre-warm ok"),
+      (err) => log("pre-warm failed: " + String(err && err.message ? err.message : err))
+    );
+  }, 1000);
+  stage("activate done, panel window free");
 }
 
 async function deactivate() {

@@ -87,6 +87,11 @@ with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
     add(zf, os.path.join(ROOT, "LICENSE"), "extension/LICENSE.txt")
     add(zf, os.path.join(ROOT, "src", "extension.js"), "extension/src/extension.js")
     add(zf, os.path.join(ROOT, "media", "dsh.svg"), "extension/media/dsh.svg")
+    # Built-in marketplace index: the extension serves it at
+    # /.dsh-vscode/market/plugins.json and points the experimental
+    # plugin-market bundle's profile patch at that loopback URL, so the
+    # Discover page works offline (entries install from the pinned mirror).
+    add(zf, os.path.join(ROOT, "market", "plugins.json"), "extension/market/plugins.json")
     vend = os.path.join(ROOT, "vendor")
     for dirpath, dirnames, filenames in os.walk(vend):
         # drop only leftover shim dirs, never the node_modules tree itself

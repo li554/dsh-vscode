@@ -50,6 +50,53 @@
         };
       })();
     </script>
+    <script>
+      // dsh-vscode: boot probe for the panel shell. The shell's overlay only
+      // hides when this page reports readiness, and reloads the frame when a
+      // plugin module fails to load. Before this probe the shell had no way to
+      // tell "still composing the plugin surface" from "done", which is how a
+      // first open could look finished with memory/SSH entries missing.
+      //
+      // Signals (posted to the embedding webview shell):
+      //   dsh:app-ready           boot card gone + #root has content, stable 1s
+      //   dsh:plugin-load-error   a plugin asset / module / chunk failed
+      //   dsh:app-error           any other uncaught error (log only, no reload)
+      (function () {
+        var sentReady = false;
+        function send(command, detail) {
+          try { parent.postMessage({ source: "dsh-vscode", command: command, detail: String(detail || "") }, "*"); } catch (e) { /* not framed */ }
+        }
+        function isPluginAsset(target) {
+          try {
+            var url = String((target && (target.src || target.href)) || "");
+            return url.indexOf("/plugins/") >= 0 || url.indexOf("plugins/??") >= 0;
+          } catch (e) { return false; }
+        }
+        window.addEventListener("error", function (event) {
+          var target = event && event.target;
+          if (target && target !== window && isPluginAsset(target)) {
+            send("dsh:plugin-load-error", "resource: " + (target.src || target.href));
+            return;
+          }
+          var detail = String((event && event.message) || "window error");
+          if (/plugin|import|module|chunk/i.test(detail)) send("dsh:plugin-load-error", detail);
+          else send("dsh:app-error", detail);
+        }, true);
+        function probe() {
+          if (sentReady) return;
+          var boot = document.querySelector("[data-dsh-boot]");
+          var root = document.getElementById("root");
+          if (!boot && root && root.childElementCount > 0) {
+            sentReady = true;
+            setTimeout(function () { send("dsh:app-ready", ""); }, 1000);
+            return;
+          }
+          setTimeout(probe, 300);
+        }
+        if (document.readyState === "complete") probe();
+        else window.addEventListener("load", probe);
+      })();
+    </script>
     <script type="module" crossorigin src="./assets/index-ghOpC9uV.js"></script>
     <link rel="modulepreload" crossorigin href="./assets/vendor-BUMdD3V7.js">
     <link rel="stylesheet" crossorigin href="./assets/vendor-DV2921Zo.css">

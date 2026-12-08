@@ -173,7 +173,16 @@
         "dsh-mnemon-source-memory-spaces lib/client.js:1270/2909), so the SPA-wide",
         "override is still required. Ported verbatim into the shipped SPA entry.",
         "Verified by fetching GET / from a booted host and asserting the shim is in",
-        "the served HTML (boot-test/extension-proxy coverage)."
+        "the served HTML (boot-test/extension-proxy coverage).",
+        "",
+        "ALSO (2026-12): boot probe for the panel shell. The same file now injects a",
+        "small script that posts dsh:app-ready / dsh:plugin-load-error / dsh:app-error",
+        "to the embedding webview shell (parent.postMessage with source 'dsh-vscode').",
+        "The shell hides its overlay only on app-ready and reloads the frame when a",
+        "plugin module fails, so a first open cannot look 'done' while the plugin",
+        "surface is still composing or has failed — the missing memory/SSH entries",
+        "report. Both patches share this file; keep them together when re-deriving",
+        "against a new upstream SPA build."
       ]
     },
     {

@@ -362,6 +362,16 @@ async function assertPresetRoster(base, cookie) {
   }
   let pass = indexStatus === 200 ? 1 : 0;
   let checks = 1 + webEntries.length;
+
+  // The panel shell hides its overlay only when the page reports app-ready, and
+  // reloads the frame when a plugin module fails — both signals come from the
+  // boot probe injected into the SPA entry. A vendor refresh that drops the probe
+  // (or a frontend rebuild that re-derives index.html without it) must fail here,
+  // not silently degrade every user's first open.
+  const hasProbe = html.includes("dsh:app-ready") && html.includes("dsh:plugin-load-error");
+  checks++;
+  if (hasProbe) pass++;
+  console.log(`  ${hasProbe ? "OK  " : "WARN"} boot probe present in served shell`);
   // Each baked WEB entry must be advertised in at least one served combo URL and
   // appear as a graph row in the shell carrier. Bundle-only entries are mounted
   // by their cordis patch instead and legitimately have neither.

@@ -46,6 +46,27 @@
 >
 > 匹配规则（modlens 内部，大小写不敏感）：先去掉开头的 `~` 别名标记与 `vendor/` 命名空间，再按**前缀**匹配。所以 `deepseek-chat` 命中内置的 `deepseek`，而 `code_think` 什么都匹配不到——除非你把它加进来。**建议显式列出家族而不是写 `*`**：不在具名家族里时它还会额外要求模型目录声明 `text` 输入，而第三方目录通常不给这个元数据，结果 `*` 反而一个都不包。
 
+## 🛍️ 插件市场
+
+扩展内置了一份**多源合并**的插件索引（`market/plugins.json`，约 2.6 万个插件，由下列公开 format-1 索引合并、去重并统一镜像得到）：
+
+| 来源 | 索引 |
+| --- | --- |
+| realguan/dsh-plugin-market | `https://cdn.jsdelivr.net/gh/realguan/dsh-plugin-market@dist/dsh-index.json` |
+| dshfind | `https://api.dshfind.com/market/dsh-index.json` |
+| dsh.so（安装验证 + 安全审计） | `https://cdn.dsh.so/market/index.json` |
+| dsh-plugin-catalog（dshmarket） | `https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json` |
+| The Developer's Edge（精选） | `https://jusspound-netizen.github.io/dsh-edge-market/index.json` |
+| Aily-DSH | `https://cdn.jsdelivr.net/gh/Aily-DSH/dsh-plugin-index@main/index.json` |
+
+合并规则：按插件名去重、版本按 `name@version` 去重；所有 npm 源的 `source.registry` 统一改写为 `https://registry.npmmirror.com`（换镜像见下）；不合法的 npm 包名条目与无法通过官方 `parseMarketIndex` 校验的条目被剔除。
+
+- **首次启动时自动落地到用户数据目录**：`<DSH_HOME>/market/plugins.json`（默认 `.../globalStorage/li554.dsh-vscode/dsh-home/market/plugins.json`）。
+- 发现页读取的索引 URL 由扩展现有回环代理提供（`http://127.0.0.1:<dsh.port>/.dsh-vscode/market/plugins.json`），实际读取的就是这份用户副本——**直接编辑它即可换镜像源/增删插件**，重载窗口、升级扩展都不会覆盖你的修改。
+- 想恢复内置内容：删除该副本后重载窗口，扩展会从 vsix 种子重新落地。
+- 入口：插件 → **实验性插件 → 自定义插件索引（Built-in）**，再切到 **发现** 页安装。
+- **一键换安装镜像**：设置里搜索 `dsh.marketRegistry`，填一个 `http(s)` 地址（如 `https://registry.npmmirror.com` 或你的私有镜像），重载窗口即可——扩展会把它写进 profile overlay 的 `plugin-manager` 配置，发现页与插件页的所有安装都先走该镜像、失败再回退。留空则用 DSH 默认（pnpm 自身注册表 → npmmirror 兜底）。
+
 ## 🔌 内置插件
 
 > **平台版本说明（0.4.0）**：本版本把内置平台升级到 `@deepseek-ai/dsh@0.2.2-rc.2`（原 `0.1.5-rc.2`），内置插件整体刷新到声明 0.2.x 兼容的上游版本，并按 0.2.2 的新机制改写了预设与插件兼容性处理。升级影响、官方升级指南索引与逐项证据见 [`docs/upgrade/0.2.2-deltas.md`](docs/upgrade/0.2.2-deltas.md)，平台补丁的逐条裁决见 [`.smoke/platform-patches/NOTES-0.2.2.md`](.smoke/platform-patches/NOTES-0.2.2.md)。
