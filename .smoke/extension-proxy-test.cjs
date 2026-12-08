@@ -240,15 +240,19 @@ async function probe(label, url, headers, extraHeaders = {}) {
   const indexText = await indexRes.text();
   let indexDoc = null;
   try { indexDoc = JSON.parse(indexText); } catch { /* keep null */ }
-  const registrySet = [...new Set((indexDoc?.plugins ?? []).flatMap((p) => p.versions ?? []).map((v) => v.source?.registry).filter(Boolean))].join(",");
+  // npm entries deliberately carry NO registry: the install then asks
+  // `dsh.marketRegistry` first (empty/absent falls back to DSH's defaults),
+  // instead of pinning npmmirror inside the index and bypassing the mirror.
+  const npmSources = (indexDoc?.plugins ?? []).flatMap((p) => (p.versions ?? []).map((v) => v.source)).filter((s) => s?.type === "npm");
   const indexOk = indexRes.status === 200
     && indexDoc?.format === 1
     && Array.isArray(indexDoc.plugins)
     && indexDoc.plugins.length >= 1000
     && indexDoc.plugins.every((p) => p.versions?.length)
-    && registrySet.includes("https://registry.npmmirror.com");
+    && npmSources.length > 0
+    && npmSources.every((s) => s.registry === void 0);
   if (!indexOk) failures++;
-  console.log(`  ${indexOk ? "ok  " : "FAIL"} bundled index ${indexRes.status} ${indexText.length} bytes, format=${indexDoc?.format}, plugins=${indexDoc?.plugins?.length ?? 0}, registries=${registrySet || "(none)"}`);
+  console.log(`  ${indexOk ? "ok  " : "FAIL"} bundled index ${indexRes.status} ${indexText.length} bytes, format=${indexDoc?.format}, plugins=${indexDoc?.plugins?.length ?? 0}, npm sources w/o registry=${npmSources.length}`);
 
   const headRes = await fetch(`${base}/.dsh-vscode/market/plugins.json`, { method: "HEAD", headers: browserish });
   const headOk = headRes.status === 200;
