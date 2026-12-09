@@ -182,6 +182,22 @@ async function probe(label, url, headers, extraHeaders = {}) {
   if (!overlayHasRegistry) failures++;
   console.log(`  ${overlayHasRegistry ? "ok  " : "FAIL"} profile overlay applies the dsh.marketRegistry mirror`);
 
+  // Slow-link fix: a plugin inspect is one `pnpm view` round-trip to the
+  // registry (20s default upstream) and surfaces as “无法获取插件信息：pnpm
+  // view timed out …”. The overlay must widen it, independent of whether a
+  // mirror registry is set.
+  const overlayHasInspectTimeout = overlayText.includes("inspectTimeoutMs: 90000")
+    && overlayText.includes("githubConnectionTimeoutMs: 20000");
+  if (!overlayHasInspectTimeout) failures++;
+  console.log(`  ${overlayHasInspectTimeout ? "ok  " : "FAIL"} profile overlay widens the pnpm inspect timeout for slow links`);
+
+  // PATH handed to the host: pnpm must resolve even when the extension host
+  // inherited a PATH without the npm global bin ("spawn pnpm ENOENT").
+  const pathLine = logLines.find((line) => line.includes("host PATH prepends:"));
+  const hostPathOk = pathLine !== undefined && /npm/i.test(pathLine);
+  if (!hostPathOk) failures++;
+  console.log(`  ${hostPathOk ? "ok  " : "FAIL"} host PATH prepends the pnpm install dirs (${pathLine ? pathLine.trim() : "missing"})`);
+
   // The index is user-owned: the extension seeds it into DSH_HOME once and the
   // proxy serves THAT copy, so a custom registry/plugin list survives extension
   // upgrades and reinstalls.

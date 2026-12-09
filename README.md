@@ -67,6 +67,7 @@
 - 入口：插件 → **实验性插件 → 自定义插件索引（Built-in）**，再切到 **发现** 页安装。
 - **一键换安装镜像**：设置里搜索 `dsh.marketRegistry`，填一个 `http(s)` 地址（如 `https://registry.npmmirror.com` 或你的私有镜像），重载窗口即可——扩展会把它写进 profile overlay 的 `plugin-manager` 配置，发现页与插件页的 npm 源安装都先走该镜像、失败再回退。留空则用 DSH 默认（pnpm 自身注册表 → npmmirror 兜底）。
 - **GitHub 源码镜像（只作用于插件安装）**：设置里搜索 `dsh.githubMirror`，填一个 `http(s)` 镜像前缀（如 `https://git.company.com/github/`）。扩展会在扩展私有的 DSH_HOME 里生成一份专用 gitconfig 并通过环境变量 `GIT_CONFIG_GLOBAL` 只注入给 DSH 宿主及其 pnpm/git 子进程：`https://github.com/owner/repo` 的克隆/ls-remote 走镜像；而 VS Code 终端、其它项目、gitee/私有 GitLab、以及你自己的 push 全部读原来的全局 git 配置，**不受任何影响**。留空则直连 GitHub。
+- **慢链路自动放宽超时**：插件检查失败提示“无法获取插件信息：pnpm view timed out …”时，本质是一次 `pnpm view` 注册表往返（官方默认 20 秒）。扩展把 `plugin-manager` 的检查超时放宽到 90 秒，并把 GitHub 连接、git 传输、详情抓取探测分别放宽到 20/30/30 秒；同时把 `pnpm` 常见安装目录（`%APPDATA%\npm`、pnpm 的 exe 目录、`Program Files\nodejs`）前置到宿主的 PATH，避免 VS Code 从桌面启动时因 PATH 里没有 npm 目录而直接报 `spawn pnpm ENOENT`。这些都只作用于扩展拉起的 DSH 宿主进程。
 
 ## 🔌 内置插件
 

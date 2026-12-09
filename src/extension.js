@@ -397,6 +397,37 @@ function githubMirrorEnv(home) {
   }
 }
 
+/**
+ * Directories that can hold the `pnpm` executable but that an extension host
+ * may not see: on Windows a window opened from the desktop (or before Node/npm
+ * entered the user PATH) inherits a PATH without `%APPDATA%\npm`, and plugin
+ * inspection then fails with `spawn pnpm ENOENT` before the network is ever
+ * touched. Prepending these to the host's PATH makes pnpm resolution
+ * independent of how VS Code itself was launched.
+ * @returns {string[]} existing candidate directories, in preference order.
+ */
+function pnpmSearchDirs() {
+  const candidates = [
+    process.env.APPDATA ? path.join(process.env.APPDATA, "npm") : null,
+    process.env.APPDATA ? path.join(process.env.APPDATA, "npm", "node_modules", "@pnpm", "exe") : null,
+    process.env.ProgramFiles ? path.join(process.env.ProgramFiles, "nodejs") : null
+  ];
+  return candidates.filter((dir) => dir !== null && dir !== "" && fs.existsSync(dir));
+}
+
+/**
+ * The PATH handed to the host process: the pnpm search dirs in front of the
+ * inherited PATH. Only the host (and its pnpm/git children) see this value.
+ * @param {NodeJS.ProcessEnv} env - the inherited environment.
+ * @returns {string} the PATH to set on the spawn env.
+ */
+function hostPath(env) {
+  const current = env.PATH ?? env.Path ?? "";
+  const dirs = pnpmSearchDirs();
+  if (dirs.length === 0) return current;
+  return [...dirs, current].filter((part) => part !== "").join(path.delimiter);
+}
+
 function hostPortFor() {
   const configured = Number(vscode.workspace.getConfiguration("dsh").get("port") ?? 0);
   return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_HOST_PORT;
@@ -1358,19 +1389,28 @@ function writeProfileOverlay(home, proxyPort) {
     "  config:",
     "    indexes:",
     "      - " + yamlScalar(marketUrl),
+    "",
+    "# dsh.marketRegistry: the registry every plugin install asks first, and",
+    "# the fallback when a card's own registry fails. Empty means DSH's",
+    "# default (pnpm's configured registry, then npmmirror).",
+    "#",
+    "# Slow-link timeouts: a plugin inspect is one `pnpm view` round-trip to the",
+    "# registry (20s upstream default). On a slow link that surfaces as",
+    "# `无法获取插件信息：pnpm view timed out …`, so give inspection 90s and",
+    "# widen the GitHub/git/detail probes to match.",
+    "- id: plugin-manager",
+    "  config:",
     ...(installRegistry !== null
       ? [
-          "",
-          "# dsh.marketRegistry: the registry every plugin install asks first, and",
-          "# the fallback when a card's own registry fails. Empty means DSH's",
-          "# default (pnpm's configured registry, then npmmirror).",
-          "- id: plugin-manager",
-          "  config:",
           "    registry: " + yamlScalar(installRegistry),
           "    fallbackRegistries:",
           "      - " + yamlScalar(installRegistry)
         ]
-      : [])
+      : []),
+    "    inspectTimeoutMs: 90000",
+    "    githubConnectionTimeoutMs: 20000",
+    "    gitTransportTimeoutMs: 30000",
+    "    detailFetchTimeoutMs: 30000"
   ].join("\n") + "\n";
   try {
     let current = null;
@@ -2032,6 +2072,15 @@ function startHost(requestedPort = 0) {
       // only (see githubMirrorEnv). Empty when the setting is unset.
       ...githubMirrorEnv(home)
     };
+    // Exactly one PATH entry, with the pnpm search dirs in front (see hostPath).
+    // Windows inherited env may carry "Path" instead, and a duplicate entry
+    // would leave the child's CreateProcess guessing which one it honors.
+    for (const key of Object.keys(env)) {
+      if (key.toUpperCase() === "PATH" && key !== "PATH") delete env[key];
+    }
+    env.PATH = hostPath(process.env);
+    const pnpmDirs = pnpmSearchDirs();
+    if (pnpmDirs.length > 0) log("host PATH prepends: " + pnpmDirs.join("; "));
 
     log(`spawning dsh host: ${hostModulePath()} ${args.join(" ")}`);
     // The bundled rollback plugin captures each turn's before-tree by running `git`
