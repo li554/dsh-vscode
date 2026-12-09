@@ -59,13 +59,14 @@
 | The Developer's Edge（精选） | `https://jusspound-netizen.github.io/dsh-edge-market/index.json` |
 | Aily-DSH | `https://cdn.jsdelivr.net/gh/Aily-DSH/dsh-plugin-index@main/index.json` |
 
-合并规则：按插件名去重、版本按 `name@version` 去重；所有 npm 源的 `source.registry` 统一改写为 `https://registry.npmmirror.com`（换镜像见下）；不合法的 npm 包名条目与无法通过官方 `parseMarketIndex` 校验的条目被剔除。
+合并规则：按插件名去重、版本按 `name@version` 去重；npm 源的 `source.registry` 被移除（安装请求不带镜像，由下面的 `dsh.marketRegistry` 或 DSH 默认路由决定，不会被索引写死）；不合法的 npm 包名条目与无法通过官方 `parseMarketIndex` 校验的条目被剔除。
 
 - **首次启动时自动落地到用户数据目录**：`<DSH_HOME>/market/plugins.json`（默认 `.../globalStorage/li554.dsh-vscode/dsh-home/market/plugins.json`）。
 - 发现页读取的索引 URL 由扩展现有回环代理提供（`http://127.0.0.1:<dsh.port>/.dsh-vscode/market/plugins.json`），实际读取的就是这份用户副本——**直接编辑它即可换镜像源/增删插件**，重载窗口、升级扩展都不会覆盖你的修改。
 - 想恢复内置内容：删除该副本后重载窗口，扩展会从 vsix 种子重新落地。
 - 入口：插件 → **实验性插件 → 自定义插件索引（Built-in）**，再切到 **发现** 页安装。
-- **一键换安装镜像**：设置里搜索 `dsh.marketRegistry`，填一个 `http(s)` 地址（如 `https://registry.npmmirror.com` 或你的私有镜像），重载窗口即可——扩展会把它写进 profile overlay 的 `plugin-manager` 配置，发现页与插件页的所有安装都先走该镜像、失败再回退。留空则用 DSH 默认（pnpm 自身注册表 → npmmirror 兜底）。
+- **一键换安装镜像**：设置里搜索 `dsh.marketRegistry`，填一个 `http(s)` 地址（如 `https://registry.npmmirror.com` 或你的私有镜像），重载窗口即可——扩展会把它写进 profile overlay 的 `plugin-manager` 配置，发现页与插件页的 npm 源安装都先走该镜像、失败再回退。留空则用 DSH 默认（pnpm 自身注册表 → npmmirror 兜底）。
+- **GitHub 源码镜像（只作用于插件安装）**：设置里搜索 `dsh.githubMirror`，填一个 `http(s)` 镜像前缀（如 `https://git.company.com/github/`）。扩展会在扩展私有的 DSH_HOME 里生成一份专用 gitconfig 并通过环境变量 `GIT_CONFIG_GLOBAL` 只注入给 DSH 宿主及其 pnpm/git 子进程：`https://github.com/owner/repo` 的克隆/ls-remote 走镜像；而 VS Code 终端、其它项目、gitee/私有 GitLab、以及你自己的 push 全部读原来的全局 git 配置，**不受任何影响**。留空则直连 GitHub。
 
 ## 🔌 内置插件
 

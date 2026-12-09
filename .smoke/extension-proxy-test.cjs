@@ -37,7 +37,7 @@ const HOME_STORAGE = process.env.DSH_PROXY_HOME || fs.mkdtempSync(path.join(os.t
 // Intercept before extension.js is required. Only the surface the extension
 // actually touches is implemented; everything is inert.
 const disposable = { dispose() {} };
-const settings = { port: PORT, cwd: ROOT, dshHome: "", openOnStartup: false, enableBakedPlugins: true, marketRegistry: "https://registry.npmmirror.com" };
+const settings = { port: PORT, cwd: ROOT, dshHome: "", openOnStartup: false, enableBakedPlugins: true, marketRegistry: "https://registry.npmmirror.com", githubMirror: "https://git.example.com/mirror/" };
 const vscodeStub = {
   window: {
     createOutputChannel(name) {
@@ -265,6 +265,18 @@ async function probe(label, url, headers, extraHeaders = {}) {
   const postOk = postRes.status !== 200;
   if (!postOk) failures++;
   console.log(`  ${postOk ? "ok  " : "FAIL"} POST bundled index is not handled by the route -> ${postRes.status}`);
+
+  // dsh.githubMirror is scoped to the host tree: a dedicated global gitconfig
+  // is generated inside DSH_HOME (never in the user's ~/.gitconfig) and handed
+  // to the host through GIT_CONFIG_GLOBAL, so only the plugin-install git
+  // children see the rewrite while external git use is untouched.
+  const mirrorConfigPath = path.join(HOME_STORAGE, "dsh-home", "gitconfig-github-mirror");
+  let mirrorConfig = "";
+  try { mirrorConfig = fs.readFileSync(mirrorConfigPath, "utf8"); } catch { /* absent */ }
+  const mirrorOk = mirrorConfig.includes('[url "https://git.example.com/mirror/"]')
+    && mirrorConfig.includes("insteadOf = https://github.com/");
+  if (!mirrorOk) failures++;
+  console.log(`  ${mirrorOk ? "ok  " : "FAIL"} github mirror gitconfig in DSH_HOME rewrites https://github.com/ (${mirrorConfigPath})`);
 
   // The route must serve the DSH_HOME copy on EVERY request, not the vsix seed.
   // Flip the copy to a marker, fetch again, then restore the original.
