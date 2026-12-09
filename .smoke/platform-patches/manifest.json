@@ -222,7 +222,8 @@
         "with the addon error above. Guarded by `boot-test.mjs --electron` and the byte",
         "check in platform-patches.py (pack.py refuses to package a tree without it).",
         "",
-        "Re-apply after a vendor rebuild: python .smoke/patch-app-boot-internals.py apply"
+        "Re-apply after a vendor rebuild: python .smoke/patch-app-boot-internals.py apply",
+        "ALSO (2026-12): install-time compatibility accepts the declared MINIMUM version instead of the whole semver range. satisfies() now uses semver.minVersion + semver.gte, so upper bounds (^0.2.2, <0.3.0) no longer refuse a newer host; a plugin whose floor (engines.dsh minVersion) is above the host still refuses. Covers plugin-manager's pre-install check, the discover page's compatibility badges/versions and boot-time loading. Requested by the user after installs were refused for version upper bounds."
       ]
     },
     {
