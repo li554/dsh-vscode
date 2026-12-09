@@ -86,11 +86,6 @@
           },
           "default": [],
           "markdownDescription": "**Extra** model-id prefixes that `@liustack/modlens` should trust as text-only and bridge with a `(modlens vision)` entry, so a text-only model gets sight.\n\nmodlens matches a family as a case-insensitive **prefix** of the model id (after stripping a leading `~` and any `vendor/` namespace), and its own default is `deepseek`, `glm`, `mimo`. Add prefixes here when your provider routes use opaque aliases — for example `code_instuct`, `code_think` on a gateway that hides DeepSeek/GLM behind them.\n\nYour entries are **added to** `deepseek`, `glm`, `mimo`; the built-in three are never dropped. (modlens resolves `config.families || [defaults]`, so a list sent without them would replace them.)\n\nLeave empty to pass no override at all. Prefer naming families explicitly over `*`: a bare `*` additionally requires the model catalog to declare `text` input, which third-party catalogs usually do not.\n\nChanging this value restarts the DSH host."
-        },
-        "dsh.githubMirror": {
-          "type": "string",
-          "default": "",
-          "markdownDescription": "Mirror base for `https://github.com/` repositories when the panel installs **git-source** plugins (e.g. `https://git.company.com/github/`). The extension writes a dedicated gitconfig inside the extension-owned DSH_HOME and points **only the DSH host and its plugin-install git children** at it: `https://github.com/owner/repo` is rewritten to `<mirror>owner/repo`, while your own git — VS Code terminals, other projects, gitee / private GitLab remotes, and pushes — keeps reading your normal global config untouched.\n\nLeave empty to clone GitHub sources directly. Changing this value restarts the DSH host."
         }
       }
     },

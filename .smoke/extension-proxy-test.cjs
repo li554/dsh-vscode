@@ -37,7 +37,7 @@ const HOME_STORAGE = process.env.DSH_PROXY_HOME || fs.mkdtempSync(path.join(os.t
 // Intercept before extension.js is required. Only the surface the extension
 // actually touches is implemented; everything is inert.
 const disposable = { dispose() {} };
-const settings = { port: PORT, cwd: ROOT, dshHome: "", openOnStartup: false, enableBakedPlugins: true, githubMirror: "https://git.example.com/mirror/" };
+const settings = { port: PORT, cwd: ROOT, dshHome: "", openOnStartup: false, enableBakedPlugins: true };
 const vscodeStub = {
   window: {
     createOutputChannel(name) {
@@ -165,20 +165,6 @@ async function probe(label, url, headers, extraHeaders = {}) {
   if (!activateFirst) failures++;
   console.log(`  ${activateFirst ? "ok  " : "FAIL"} activate returns before the transplant starts (activate-done@${activateDoneIdx}, spawned@${spawnedIdx})`);
 
-  // The overlay carries the plugin-manager setting the DSH settings page cannot
-  // express: slow-link timeouts.
-  const overlayPath = path.join(HOME_STORAGE, "dsh-home", ".dsh-vscode-profile-patch.yml");
-  let overlayText = "";
-  try { overlayText = fs.readFileSync(overlayPath, "utf8"); } catch { /* missing */ }
-
-  // Slow-link fix: a plugin inspect is one `pnpm view` round-trip to the
-  // registry (20s default upstream) and surfaces as “无法获取插件信息：pnpm
-  // view timed out …”. The overlay must widen it.
-  const overlayHasInspectTimeout = overlayText.includes("inspectTimeoutMs: 90000")
-    && overlayText.includes("githubConnectionTimeoutMs: 20000");
-  if (!overlayHasInspectTimeout) failures++;
-  console.log(`  ${overlayHasInspectTimeout ? "ok  " : "FAIL"} profile overlay widens the pnpm inspect timeout for slow links`);
-
   // PATH handed to the host: pnpm must resolve even when the extension host
   // inherited a PATH without the npm global bin ("spawn pnpm ENOENT").
   const pathLine = logLines.find((line) => line.includes("host PATH prepends:"));
@@ -226,18 +212,6 @@ async function probe(label, url, headers, extraHeaders = {}) {
   const upgraded = statusLine.includes("101");
   if (!upgraded) failures++;
   console.log(`  ${upgraded ? "ok  " : "FAIL"} websocket upgrade /api/remote.mux -> ${statusLine}`);
-
-  // dsh.githubMirror is scoped to the host tree: a dedicated global gitconfig
-  // is generated inside DSH_HOME (never in the user's ~/.gitconfig) and handed
-  // to the host through GIT_CONFIG_GLOBAL, so only the plugin-install git
-  // children see the rewrite while external git use is untouched.
-  const mirrorConfigPath = path.join(HOME_STORAGE, "dsh-home", "gitconfig-github-mirror");
-  let mirrorConfig = "";
-  try { mirrorConfig = fs.readFileSync(mirrorConfigPath, "utf8"); } catch { /* absent */ }
-  const mirrorOk = mirrorConfig.includes('[url "https://git.example.com/mirror/"]')
-    && mirrorConfig.includes("insteadOf = https://github.com/");
-  if (!mirrorOk) failures++;
-  console.log(`  ${mirrorOk ? "ok  " : "FAIL"} github mirror gitconfig in DSH_HOME rewrites https://github.com/ (${mirrorConfigPath})`);
 
   await ext.deactivate();
   console.log(`\nRESULT: ${failures === 0

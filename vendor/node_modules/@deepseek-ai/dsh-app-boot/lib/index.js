@@ -1097,19 +1097,7 @@ function getDshRuntimeVersion() {
 	return runtimeVersionOf(Object.hasOwn(manifest, "version") ? manifest.version : void 0);
 }
 function satisfies(runtimeVersion, range) {
-	// [dsh-vscode] Accept the declared MINIMUM version instead of the whole
-	// range: an upper bound (^0.2.2, <0.3.0) no longer blocks a newer host.
-	// A prerelease of the minimum release (0.2.2-rc.2 vs a floor of 0.2.2)
-	// still counts: it targets that release. Invalid or empty ranges fail,
-	// exactly like the upstream satisfies call.
-	const trimmed = typeof range === "string" ? range.trim() : "";
-	if (trimmed === "") return false;
-	const runtime = semver.parse(runtimeVersion, { includePrerelease: true }) ?? semver.parse(runtimeVersion);
-	if (runtime === null) return false;
-	const lowest = semver.minVersion(trimmed, { includePrerelease: true });
-	if (lowest === null) return semver.satisfies(runtimeVersion, trimmed, { includePrerelease: true });
-	if (semver.gte(runtime, lowest)) return true;
-	return runtime.major === lowest.major && runtime.minor === lowest.minor && runtime.patch === lowest.patch;
+	return range.trim() !== "" && semver.satisfies(runtimeVersion, range, { includePrerelease: true });
 }
 function unmetRequirements(fields, runtimeVersion) {
 	const engines = Object.hasOwn(fields, "engines") ? objectOf$1(fields.engines, "Plugin manifest engines") : {};
