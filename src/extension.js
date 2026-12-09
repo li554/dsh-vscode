@@ -281,53 +281,6 @@ function migrateLegacyPublisherHome(opts = {}) {
  * Overridable with dsh.port (empty => this default).
  */
 const DEFAULT_HOST_PORT = 37750;
-/**
- * Read-only route that serves the plugin-market index to the DSH host's
- * plugin-market service. The index ships inside the vsix
- * (`market/plugins.json`) as the SEED; on boot it is copied into
- * `<DSH_HOME>/market/plugins.json`, which is what the route serves — users
- * edit that copy to point at their own mirror / add plugin sources, and
- * upgrades never overwrite it. The host fetches this URL itself, so the route
- * answers before any credential handling and never forwards to the host.
- * Every other path keeps flowing through forwardToHost.
- */
-const MARKET_INDEX_ROUTE = "/.dsh-vscode/market/plugins.json";
-const MARKET_INDEX_FILE = path.join(__dirname, "..", "market", "plugins.json");
-
-/**
- * The user-owned copy of the built-in index. It lives in DSH_HOME (not in the
- * extension install dir) so it survives extension upgrades/reinstalls and can
- * be edited in place; `seedMarketIndex` restores it from the vsix seed
- * whenever it is missing.
- * @param {string} home - the resolved DSH_HOME.
- * @returns {string} absolute path to the user-owned index copy.
- */
-function userMarketIndexPath(home) {
-  return path.join(home, "market", "plugins.json");
-}
-
-/**
- * Materialize the bundled index into the user's DSH_HOME on first run.
- * NEVER overwrites an existing copy: the copy is user-owned and may carry a
- * custom registry or extra plugins. A missing copy (fresh install, or the user
- * deleted it) is restored from the vsix seed, so the Discover tab always has
- * an index to read.
- * @param {string} home - the resolved DSH_HOME.
- */
-function seedMarketIndex(home) {
-  const target = userMarketIndexPath(home);
-  try {
-    if (fs.existsSync(target)) {
-      log(`market index seed skipped (already present): ${target}`);
-      return;
-    }
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(MARKET_INDEX_FILE, target);
-    log(`market index seeded: ${target}`);
-  } catch (error) {
-    log(`market index seed failed: ${String(error)}`);
-  }
-}
 
 /**
  * The mirror prefix configured for GitHub https URLs, normalized to end with a
@@ -701,47 +654,6 @@ function exchangeToken(port, authority, token) {
 }
 
 /**
- * Serve the bundled plugin-market index (GET/HEAD). Returns true when the
- * request was handled, so the proxy callback can skip forwardToHost.
- * The index is a frozen snapshot shipped in the vsix and carries no
- * credentials, so it bypasses the cookie-gated host entirely.
- * @param {import("node:http").IncomingMessage} req - webview request.
- * @param {import("node:http").ServerResponse} res - webview response.
- * @returns {boolean} true when the request was answered here.
- */
-function serveMarketIndex(req, res) {
-  const method = req.method;
-  if (method !== "GET" && method !== "HEAD") return false;
-  let pathname;
-  try { pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname; } catch { return false; }
-  if (pathname !== MARKET_INDEX_ROUTE) return false;
-  let body;
-  try {
-    // Prefer the user-owned DSH_HOME copy (seeded on boot); fall back to the
-    // vsix seed when the copy is missing or unreadable.
-    try {
-      body = fs.readFileSync(userMarketIndexPath(dshHomeForHost()));
-    } catch {
-      body = fs.readFileSync(MARKET_INDEX_FILE);
-    }
-  } catch (error) {
-    log("market index read failed: " + String(error));
-    if (!res.headersSent) res.writeHead(404, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify({ error: "market index is missing" }));
-    return true;
-  }
-  if (!res.headersSent) {
-    res.writeHead(200, {
-      "content-type": "application/json; charset=utf-8",
-      "content-length": body.length,
-      "cache-control": "no-store"
-    });
-  }
-  res.end(method === "HEAD" ? undefined : body);
-  return true;
-}
-
-/**
  * Forward one webview request to the DSH host as an authenticated client.
  * @param {import("node:http").IncomingMessage} req - webview request.
  * @param {import("node:http").ServerResponse} res - webview response.
@@ -903,7 +815,6 @@ function startAppProxy(port) {
   if (appServerStarting) return appServerStarting;
   appServerStarting = new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
-      if (serveMarketIndex(req, res)) return;
       forwardToHost(req, res, false);
     });
     server.on("upgrade", (req, socket, head) => forwardUpgrade(req, socket, head));
@@ -1152,15 +1063,10 @@ const RETIRED_PLUGINS = [
  * On a fresh DSH_HOME (brand-new install) there is no manifest yet, so without
  * forcing them, the profile would carry ONLY the baked plugins and never expose
  * webServer -> every entry stays "pending waiting for service: webServer" and
- * assertEntriesActivated aborts the whole host.
- * The custom-plugin-index bundle is also always selected: its "Discover" tab
- * reads the bundled market index (market/plugins.json) that this extension's
- * proxy serves under MARKET_INDEX_ROUTE. It is a platform package resolved
- * from the running host's vendored graph like base/web-app, never transplanted. */
+ * assertEntriesActivated aborts the whole host. */
 const BASE_BUNDLES = [
   "@deepseek-ai/dsh-base",
-  "@deepseek-ai/dsh-web-app",
-  "@deepseek-ai/dsh-experimental-plugin-market-bundle"
+  "@deepseek-ai/dsh-web-app"
 ];
 /** Baked-in plugins are ON by default (dsh.enableBakedPlugins). The default web
  * profile carries base+web-app plus every bundled ecosystem plugin. */
@@ -1292,26 +1198,6 @@ function modlensFamilies() {
   return merged;
 }
 /**
- * The plugin-registry mirror the user set for installs (`dsh.marketRegistry`),
- * or null when unset/invalid. It rides the same overlay as the built-in market
- * index: `- id: plugin-manager` patches the bundle's own service row, so every
- * install the Discover tab and the Plugins page perform asks this registry
- * first and falls back to it when a card's own registry fails.
- * @returns {string | null} a plain http(s) registry URL, or null.
- */
-function marketInstallRegistry() {
-  const raw = vscode.workspace.getConfiguration("dsh").get("marketRegistry");
-  const value = typeof raw === "string" ? raw.trim() : "";
-  if (value === "") return null;
-  try {
-    const parsed = new URL(value);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    return value;
-  } catch {
-    return null;
-  }
-}
-/**
  * Quote one YAML scalar. Model-id prefixes can carry `: # @ [ ]` and friends, and
  * a bare prefix starting with `*` would be read as an alias node.
  * @param {string} value - the raw scalar.
@@ -1342,11 +1228,9 @@ function yamlScalar(value) {
  * @param {string} home - the resolved DSH_HOME.
  * @returns {string | null} the overlay path, or null when the write fails.
  */
-function writeProfileOverlay(home, proxyPort) {
+function writeProfileOverlay(home) {
   const overlayPath = path.join(home, PROFILE_OVERLAY_FILE);
   const families = modlensFamilies();
-  const installRegistry = marketInstallRegistry();
-  const marketUrl = `http://127.0.0.1:${proxyPort}${MARKET_INDEX_ROUTE}`;
   const body = [
     "# Generated by the dsh-vscode extension. Applied with `dsh --patch`, AFTER",
     "# the profile layer, so the profile's own cordis.patch.yml is never rewritten.",
@@ -1378,35 +1262,12 @@ function writeProfileOverlay(home, proxyPort) {
         ]
       : []),
     "",
-    "# Built-in plugin market index: the Discover tab reads this URL. The",
-    "# extension's loopback proxy serves the user-owned copy at",
-    "# <DSH_HOME>/market/plugins.json (seeded from the vsix on first boot;",
-    "# edits and a custom registry survive extension upgrades) and answers",
-    "# this route BEFORE webview auth, so the host process can fetch it",
-    "# without the webview cookie. `- id` patches the bundle's own insert",
-    "# row, so only `indexes` is set here.",
-    "- id: plugin-market",
-    "  config:",
-    "    indexes:",
-    "      - " + yamlScalar(marketUrl),
-    "",
-    "# dsh.marketRegistry: the registry every plugin install asks first, and",
-    "# the fallback when a card's own registry fails. Empty means DSH's",
-    "# default (pnpm's configured registry, then npmmirror).",
-    "#",
     "# Slow-link timeouts: a plugin inspect is one `pnpm view` round-trip to the",
     "# registry (20s upstream default). On a slow link that surfaces as",
     "# `无法获取插件信息：pnpm view timed out …`, so give inspection 90s and",
     "# widen the GitHub/git/detail probes to match.",
     "- id: plugin-manager",
     "  config:",
-    ...(installRegistry !== null
-      ? [
-          "    registry: " + yamlScalar(installRegistry),
-          "    fallbackRegistries:",
-          "      - " + yamlScalar(installRegistry)
-        ]
-      : []),
     "    inspectTimeoutMs: 90000",
     "    githubConnectionTimeoutMs: 20000",
     "    gitTransportTimeoutMs: 30000",
@@ -1421,8 +1282,6 @@ function writeProfileOverlay(home, proxyPort) {
       log(
         "profile overlay written: " +
           overlayPath +
-          " (built-in market index: " + marketUrl + ")" +
-          (installRegistry !== null ? " (install registry: " + installRegistry + ")" : "") +
           (families.length > 0 ? " (modlens families: " + families.join(", ") + ")" : "")
       );
     }
@@ -2023,7 +1882,6 @@ function probeGit(env, cwd) {
 function startHost(requestedPort = 0) {
   return new Promise((resolve, reject) => {
     const home = dshHomeForHost();
-    seedMarketIndex(home);
     syncBakedPlugins(path.join(home, "profiles", "web"));
     retireLegacyAgentPresets(home);
     // Runs after syncBakedPlugins so scope directories it empties are removed in
@@ -2034,7 +1892,7 @@ function startHost(requestedPort = 0) {
     // after the first token it does not recognise to the booted profile, so
     // `--patch` has to land before `--port`.
     const args = ["--profile", "web"];
-    const overlay = writeProfileOverlay(home, hostPortFor());
+    const overlay = writeProfileOverlay(home);
     if (overlay) args.push("--patch", overlay);
     args.push("--port", String(requestedPort), "--no-open");
     const env = {

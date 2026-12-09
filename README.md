@@ -46,26 +46,10 @@
 >
 > 匹配规则（modlens 内部，大小写不敏感）：先去掉开头的 `~` 别名标记与 `vendor/` 命名空间，再按**前缀**匹配。所以 `deepseek-chat` 命中内置的 `deepseek`，而 `code_think` 什么都匹配不到——除非你把它加进来。**建议显式列出家族而不是写 `*`**：不在具名家族里时它还会额外要求模型目录声明 `text` 输入，而第三方目录通常不给这个元数据，结果 `*` 反而一个都不包。
 
-## 🛍️ 插件市场
+## 🛍️ 插件安装
 
-扩展内置了一份**多源合并**的插件索引（`market/plugins.json`，约 **1.28 万个 npm 源插件**，由下列公开 format-1 索引合并、去重得到；**git 源条目已整体剔除**，发现页安装一律走 npm 镜像，不经过 GitHub）：
+插件安装与市场索引完全遵循 DSH 自带行为（扩展不内置任何索引源，也不注册任何市场索引）。
 
-| 来源 | 索引 |
-| --- | --- |
-| realguan/dsh-plugin-market | `https://cdn.jsdelivr.net/gh/realguan/dsh-plugin-market@dist/dsh-index.json` |
-| dshfind | `https://api.dshfind.com/market/dsh-index.json` |
-| dsh.so（安装验证 + 安全审计） | `https://cdn.dsh.so/market/index.json` |
-| dsh-plugin-catalog（dshmarket） | `https://cdn.jsdelivr.net/npm/dsh-plugin-catalog/index.json` |
-| The Developer's Edge（精选） | `https://jusspound-netizen.github.io/dsh-edge-market/index.json` |
-| Aily-DSH | `https://cdn.jsdelivr.net/gh/Aily-DSH/dsh-plugin-index@main/index.json` |
-
-合并规则：按插件名去重、版本按 `name@version` 去重；npm 源的 `source.registry` 被移除（安装请求不带镜像，由下面的 `dsh.marketRegistry` 或 DSH 默认路由决定，不会被索引写死）；不合法的 npm 包名条目与无法通过官方 `parseMarketIndex` 校验的条目被剔除。
-
-- **首次启动时自动落地到用户数据目录**：`<DSH_HOME>/market/plugins.json`（默认 `.../globalStorage/li554.dsh-vscode/dsh-home/market/plugins.json`）。
-- 发现页读取的索引 URL 由扩展现有回环代理提供（`http://127.0.0.1:<dsh.port>/.dsh-vscode/market/plugins.json`），实际读取的就是这份用户副本——**直接编辑它即可换镜像源/增删插件**，重载窗口、升级扩展都不会覆盖你的修改。
-- 想恢复内置内容：删除该副本后重载窗口，扩展会从 vsix 种子重新落地。
-- 入口：插件 → **实验性插件 → 自定义插件索引（Built-in）**，再切到 **发现** 页安装。
-- **一键换安装镜像**：设置里搜索 `dsh.marketRegistry`，填一个 `http(s)` 地址（如 `https://registry.npmmirror.com` 或你的私有镜像），重载窗口即可——扩展会把它写进 profile overlay 的 `plugin-manager` 配置，发现页与插件页的 npm 源安装都先走该镜像、失败再回退。留空则用 DSH 默认（pnpm 自身注册表 → npmmirror 兜底）。
 - **GitHub 源码镜像（只作用于插件安装）**：设置里搜索 `dsh.githubMirror`，填一个 `http(s)` 镜像前缀（如 `https://git.company.com/github/`）。扩展会在扩展私有的 DSH_HOME 里生成一份专用 gitconfig 并通过环境变量 `GIT_CONFIG_GLOBAL` 只注入给 DSH 宿主及其 pnpm/git 子进程：`https://github.com/owner/repo` 的克隆/ls-remote 走镜像；而 VS Code 终端、其它项目、gitee/私有 GitLab、以及你自己的 push 全部读原来的全局 git 配置，**不受任何影响**。留空则直连 GitHub。
 - **慢链路自动放宽超时**：插件检查失败提示“无法获取插件信息：pnpm view timed out …”时，本质是一次 `pnpm view` 注册表往返（官方默认 20 秒）。扩展把 `plugin-manager` 的检查超时放宽到 90 秒，并把 GitHub 连接、git 传输、详情抓取探测分别放宽到 20/30/30 秒；同时把 `pnpm` 常见安装目录（`%APPDATA%\npm`、pnpm 的 exe 目录、`Program Files\nodejs`）前置到宿主的 PATH，避免 VS Code 从桌面启动时因 PATH 里没有 npm 目录而直接报 `spawn pnpm ENOENT`。这些都只作用于扩展拉起的 DSH 宿主进程。
 

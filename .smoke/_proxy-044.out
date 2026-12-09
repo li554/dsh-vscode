@@ -1,0 +1,56 @@
+bootstrapping a real host through activate() ...
+[DeepSeek Harness] [+1ms] activate
+[DeepSeek Harness] === dsh-vscode 0.0.0-proxy-test | 2026-12-09T06:45:23.459Z ===
+[DeepSeek Harness] extension path: undefined
+[DeepSeek Harness] legacy-home candidates: C:\Users\li554\AppData\Local\Temp\your-publisher-id.dsh-vscode\dsh-home | C:\Users\li554\.dsh-vscode
+[DeepSeek Harness] legacy-home skip (no user data): C:\Users\li554\AppData\Local\Temp\your-publisher-id.dsh-vscode\dsh-home
+[DeepSeek Harness] legacy-home skip (no user data): C:\Users\li554\.dsh-vscode
+[DeepSeek Harness] legacy-home migrate: skipped: no legacy home with user data found
+[DeepSeek Harness] DSH_HOME: C:\Users\li554\AppData\Local\Temp\dsh-proxy-test-WSdcdO\dsh-home
+[DeepSeek Harness] cwd: D:\PycharmProjects\Work\dsh-vscode
+[DeepSeek Harness] dsh.port: 37799 | baked plugins: true
+[DeepSeek Harness] [+6ms] activate done, panel window free
+[DeepSeek Harness] pre-warming host
+[DeepSeek Harness] baked-in transplant re-running: 37 bundled package dir(s) missing from the profile node_modules (@canglongcl/dsh-web-review, @dsh-vscode/presets, @duke-dsh-plugins/dsh-git-manager, @linxin666/dsh-ssh, @liustack/modlens, @mlgbnb/dsh-archive-manager, …)
+[DeepSeek Harness] baked-in ecosystem plugins enabled into profile C:\Users\li554\AppData\Local\Temp\dsh-proxy-test-WSdcdO\dsh-home\profiles\web (50 copied, 0 unchanged, 11.4s)
+[DeepSeek Harness] profile overlay written: C:\Users\li554\AppData\Local\Temp\dsh-proxy-test-WSdcdO\dsh-home\.dsh-vscode-profile-patch.yml
+[DeepSeek Harness] github mirror: plugin git installs rewrite https://github.com/ -> https://git.example.com/mirror/ (git config C:\Users\li554\AppData\Local\Temp\dsh-proxy-test-WSdcdO\dsh-home\gitconfig-github-mirror)
+[DeepSeek Harness] host PATH prepends: C:\Users\li554\AppData\Roaming\npm; C:\Users\li554\AppData\Roaming\npm\node_modules\@pnpm\exe; C:\Program Files\nodejs
+[DeepSeek Harness] spawning dsh host: D:\PycharmProjects\Work\dsh-vscode\vendor\node_modules\@deepseek-ai\dsh\lib\bin.js --profile web --patch C:\Users\li554\AppData\Local\Temp\dsh-proxy-test-WSdcdO\dsh-home\.dsh-vscode-profile-patch.yml --port 0 --no-open
+[DeepSeek Harness] [+12629ms] spawned host pid 28316
+[DeepSeek Harness] host child pid 28316, cwd D:\PycharmProjects\Work\dsh-vscode, DSH_HOME C:\Users\li554\AppData\Local\Temp\dsh-proxy-test-WSdcdO\dsh-home (spawn detached)
+[DeepSeek Harness] git probe: git version 2.50.0.windows.1
+[DeepSeek Harness] [host-err] [dsh-git-manager] index.js module body executed
+[DeepSeek Harness] host stdout open, first chunk 96 bytes
+[DeepSeek Harness] [host] [auto-continue] 已启动(文本="Continue", 宽限 3000ms, 冷却 20000ms, 最多连续 3 次)
+[DeepSeek Harness] [host] dsh web: http://127.0.0.1:11240/?token=_E7_3AzfSD07Hr94bEf6_T2F3DHSqX3B622o1aEGPPo
+[DeepSeek Harness] host ready on 127.0.0.1:11240 (auth token captured)
+[DeepSeek Harness] [+18549ms] host process bound on 127.0.0.1:11240
+[DeepSeek Harness] token exchange -> 303 (cookie minted)
+[DeepSeek Harness] [+18688ms] token exchanged
+[DeepSeek Harness] webview proxy listening on 127.0.0.1:37799
+[DeepSeek Harness] [+18702ms] proxy listening on 37799
+[DeepSeek Harness] [+18751ms] client surface ready: 15/15 shipped advertised (90 entries total)
+[DeepSeek Harness] [+18752ms] host ready (client surface 90 advertised)
+[DeepSeek Harness] [+18761ms] pre-warm ok
+[DeepSeek Harness] client surface: 90 entries advertised, 15 shipped by this bundle (every shipped client plugin mounted)
+  ok   proxy+surface precede host readiness (listen@30, surface@32, prewarm@34)
+  ok   millisecond boot timeline present
+  ok   activate returns before the transplant starts (activate-done@11, spawned@19)
+  ok   profile overlay widens the pnpm inspect timeout for slow links
+  ok   host PATH prepends the pnpm install dirs ([DeepSeek Harness] host PATH prepends: C:\Users\li554\AppData\Roaming\npm; C:\Users\li554\AppData\Roaming\npm\node_modules\@pnpm\exe; C:\Program Files\nodejs)
+  ok   transplant: [DeepSeek Harness] baked-in ecosystem plugins enabled into profile C:\Users\li554\AppData\Local\Temp\dsh-proxy-test-WSdcdO\dsh-home\profiles\web (50 copied, 0 unchanged, 11.4s)
+
+probes through the proxy port the webview's portMapping points at
+  ok   200  GET / (index)  <!doctype html> <html lang="en"> <head><base href="./"><style>:root{color-scheme:light
+  ok   200  GET /?ts=<cache-buster>  <!doctype html> <html lang="en"> <head><base href="./"><style>:root{color-scheme:light
+[DeepSeek Harness] proxy 404 GET /api/does-not-exist
+  ok   404  GET /api/<unknown> (auth check)  not found
+  ok   index html 50260 bytes, module graph=true, authPage=false
+[DeepSeek Harness] proxy websocket upgrade accepted for /api/remote.mux
+  ok   websocket upgrade /api/remote.mux -> HTTP/1.1 101 Switching Protocols
+  ok   github mirror gitconfig in DSH_HOME rewrites https://github.com/ (C:\Users\li554\AppData\Local\Temp\dsh-proxy-test-WSdcdO\dsh-home\gitconfig-github-mirror)
+[DeepSeek Harness] deactivate: shutting down host pid 28316
+[DeepSeek Harness] host exited code=1 signal=null wasCurrent=false shutdownRequested=true view=false
+
+RESULT: PASS — the proxy authenticates the webview itself; no cookie or token in the browser
