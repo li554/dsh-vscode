@@ -21,7 +21,7 @@
 2. VS Code 内打开 **扩展视图** → 右上角 `⋯` → **从 VSIX 安装...**，选择下载的文件。
 3. 按 `Ctrl+Shift+P` 打开命令面板，执行 **`DSH: Open`** 打开 Harness 面板。
 
-> 要求 VS Code `^1.133.0`。建议启用信任的工作区（扩展会读写文件并执行命令）。
+> 要求 VS Code `^1.105.0`。建议启用信任的工作区（扩展会读写文件并执行命令）。
 
 ## 📖 常用命令
 
@@ -249,7 +249,7 @@ npm install --no-audit --no-fund
 ## ❓ 常见问题
 
 **问：安装后宿主启动失败？**
-答：确认 VS Code ≥ 1.133；查看 `DSH: Show Host Logs` 输出；若曾升级旧版本，可尝试 `DSH: Restart Host`。
+答：确认 VS Code ≥ 1.105；查看 `DSH: Show Host Logs` 输出；若曾升级旧版本，可尝试 `DSH: Restart Host`。
 
 **问：面板空白/页面加载不出来？**
 答：执行 `DSH: Open in External Browser` 确认宿主是否正常服务；仍异常时通过日志定位或重置 `dsh.dshHome` 指定的配置文件目录。
