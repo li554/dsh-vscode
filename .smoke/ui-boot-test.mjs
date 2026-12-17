@@ -129,6 +129,9 @@ if (fs.existsSync(hostdeps)) for (const dir of fs.readdirSync(hostdeps)) fs.cpSy
 fs.writeFileSync(path.join(PROFILE, "package.json"), JSON.stringify({
   dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", ...entries] } }
 }, null, 2) + "\n");
+fs.writeFileSync(path.join(PROFILE, ".dsh-vscode-baked.json"), JSON.stringify({
+  version: 1, known: entries, installed: entries, enabled: entries, globalEnabled: true
+}, null, 2) + "\n");
 const exemptions = {};
 for (const name of entries) {
   const manifest = manifestOf(name);
@@ -249,6 +252,88 @@ const snapshot = await send("Runtime.evaluate", {
 }, sessionId).catch(() => null);
 const page = snapshot?.result?.value ?? {};
 check("the shell renders application content", Boolean(page.hasApp) && (page.text ?? "").length > 40, JSON.stringify((page.text ?? lastText).slice(0, 120)));
+
+// ---------------------------------------------------------------- plugins panel
+// 0.4.7: baked plugins are profile-provisioned "installed" packages tracked in
+// <profile>/.dsh-vscode-baked.json. The Host patch exposes them as removable
+// (not dependency-installed), and the stock UI now shows their package-level
+// switch and uninstall button in the Installed plugins group.
+const evalPage = async (expression) => {
+  const reply = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId).catch(() => null);
+  return reply?.result?.value;
+};
+const openedPlugins = await evalPage(`(() => {
+  const button = [...document.querySelectorAll("button[aria-label]")]
+    .find((el) => /^(Plugins|插件)$/.test(el.getAttribute("aria-label") || ""));
+  if (!button) return false;
+  button.click();
+  return true;
+})()`);
+check("opens the Plugins panel", Boolean(openedPlugins));
+let installedReady = false;
+for (let i = 0; i < 30; i++) {
+  await wait(1000);
+  if (await evalPage(`!!document.querySelector('[data-plugin-scope="global"][data-plugin-group="bundles"] [data-plugin-package="dsh-mnemon"]')`)) {
+    installedReady = true;
+    break;
+  }
+}
+const installedCards = (installedReady ? await evalPage(`(() => {
+  const group = document.querySelector('[data-plugin-scope="global"][data-plugin-group="bundles"]');
+  return ["dsh-mnemon", "@linxin666/dsh-ssh", "dsh-annotate"].map((name) => {
+    const card = group?.querySelector('[data-plugin-package="' + name + '"]');
+    if (!card) return { name, present: false };
+    const labels = [...card.querySelectorAll("[aria-label]")]
+      .map((el) => el.getAttribute("aria-label") || "")
+      .filter((label) => /^(启用|Enable|卸载|Uninstall|更新|Update)(\\s|到|$)/.test(label));
+    return {
+      name,
+      present: true,
+      switch: Boolean(card.querySelector('[role="switch"], input[type="checkbox"]')),
+      labels
+    };
+  });
+})()`) : null) ?? [];
+for (const name of ["dsh-mnemon", "@linxin666/dsh-ssh", "dsh-annotate"]) {
+  const card = installedCards.find((item) => item.name === name);
+  check(`Installed plugins group lists ${name}`, Boolean(card?.present), card?.present ? "" : "card missing");
+  check(`${name} card has a package-level switch`, Boolean(card?.present) && card.switch === true, card?.present ? JSON.stringify({ switch: card.switch, labels: card.labels }) : "card missing");
+  check(`${name} card exposes enable/disable control`, Array.isArray(card?.labels) && card.labels.some((label) => /^(启用|Enable|禁用|Disable)/.test(label)), JSON.stringify(card?.labels ?? []));
+}
+const groupText = installedReady ? await evalPage(`(() => {
+  const group = document.querySelector('[data-plugin-scope="global"][data-plugin-group="bundles"]');
+  return group ? group.innerText : "";
+})()`) : "";
+check("no package metadata error is shown in the Installed plugins group", typeof groupText === "string" && groupText.length > 0 && !/元信息错误|metadata error|Plugin metadata for/i.test(groupText), typeof groupText === "string" ? groupText.slice(0, 200) : "group unavailable");
+const openedDetail = await evalPage(`(() => {
+  const card = document.querySelector('[data-plugin-group="bundles"] [data-plugin-package="dsh-mnemon"]');
+  const button = (card && [...card.querySelectorAll("button[aria-label]")]
+    .find((el) => /^(View|查看)\\s/.test(el.getAttribute("aria-label") || ""))) || card?.querySelector("button");
+  if (!button) return false;
+  button.click();
+  return true;
+})()`);
+let detailReady = false;
+for (let i = 0; i < 20; i++) {
+  await wait(500);
+  if (await evalPage(`!!document.querySelector('[data-plugin-detail="dsh-mnemon"]')`)) { detailReady = true; break; }
+}
+const detailState = detailReady ? await evalPage(`(() => {
+  const detail = document.querySelector('[data-plugin-detail="dsh-mnemon"]');
+  if (!detail) return null;
+  const outside = [...detail.querySelectorAll("[aria-label], [role='switch'], input[type='checkbox']")]
+    .filter((el) => !el.closest("[data-plugin-rows], [data-plugin-config]"));
+  const labels = outside
+    .map((el) => el.getAttribute("aria-label") || "")
+    .filter((label) => /^(启用|Enable|卸载|Uninstall|更新|Update)(\\s|到|$)/.test(label));
+  const controls = [...detail.querySelectorAll("[role='switch'], input[type='checkbox']")]
+    .filter((el) => !el.closest("[data-plugin-rows], [data-plugin-config]")).length;
+  return { labels, controls };
+})()`) : null;
+const detailHasToggle = Array.isArray(detailState?.labels) && detailState.labels.some((label) => /^(启用|Enable|禁用|Disable)/.test(label));
+const detailHasUninstall = Array.isArray(detailState?.labels) && detailState.labels.some((label) => /^(卸载|Uninstall)/.test(label));
+const detailHasUpdate = Array.isArray(detailState?.labels) && detailState.labels.some((label) => /^(更新|Update)/.test(label));
+check("the baked plugin detail exposes a package-level enable switch and uninstall control", Boolean(openedDetail) && Boolean(detailReady) && Boolean(detailState) && detailState.controls >= 1 && detailHasToggle && detailHasUninstall && !detailHasUpdate, JSON.stringify(detailState ?? "detail unavailable"));
 
 const errors = [];
 const consoleLines = [];

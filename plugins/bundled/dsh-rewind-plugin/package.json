@@ -2,7 +2,6 @@
   "name": "dsh-rewind-plugin",
   "version": "0.22.1",
   "description": "In-window conversation rewind with workspace file restore",
-  "icon": "./assets/icon.svg",
   "keywords": [
     "deepseek-harness",
     "dsh",
@@ -48,8 +47,7 @@
     "docs/preview.svg",
     "docs/preview.zh.svg",
     "SECURITY.md",
-    "locale/*.json",
-    "assets/icon.svg"
+    "locale/*.json"
   ],
   "dsh": {
     "bundle": {

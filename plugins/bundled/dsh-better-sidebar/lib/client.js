@@ -11498,6 +11498,8 @@ window.__ModuleLoader__.load({
 						tabType: tab.type,
 						sessionId: scope.sessionId,
 						path,
+						cwd: scope.cwd,
+						absolute: path === "" ? "" : resolveSidebarPath(scope.cwd, path),
 						isDir,
 						title
 					});
@@ -11522,6 +11524,8 @@ window.__ModuleLoader__.load({
 						tabType: tab.type,
 						sessionId: scope.sessionId,
 						path,
+						cwd: scope.cwd,
+						absolute: path === "" ? "" : resolveSidebarPath(scope.cwd, path),
 						isDir,
 						title,
 						fail

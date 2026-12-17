@@ -252,21 +252,17 @@ async function authCookie(base, token) {
 
 /** Ask the live host for its preset roster and assert every declaration composes.
  *
- * 0.2.2 replaced preset directories with bundle declarations, and the registry
- * keeps a FAILED declaration visible with a `broken` reason instead of aborting
- * the boot — so a preset whose child row names a removed package (the 0.1.5-era
- * router presets did: dsh-workflow-worker-thread, the list-agents subpath) boots
- * "fine" and only fails when a user selects it. This makes that silent state
- * loud. The call is the Typert Remote `agentPresets/list` on the /api channel
+ * The platform ships the official presets from its own bundle declarations, and
+ * the registry keeps a FAILED declaration visible with a `broken` reason instead
+ * of aborting the boot — so a preset whose child row names a removed package
+ * boots "fine" and only fails when a user selects it. This makes that silent
+ * state loud and also proves the three bundled presets retired in 0.4.5 are
+ * gone. The call is the Typert Remote `agentPresets/list` on the /api channel
  * (envelope: dsh-client-connection client.node.js; payload {args:[]}).
  *
- * @returns {Promise<{pass: number, checks: number} | null>} null when not mounted.
+ * @returns {Promise<{pass: number, checks: number}>}
  */
 async function assertPresetRoster(base, cookie) {
-  if (!entries.includes("@dsh-vscode/presets")) {
-    console.log("  SKIP preset roster: @dsh-vscode/presets is not in this run");
-    return null;
-  }
   const rpcId = randomUUID();
   let body;
   try {
@@ -279,7 +275,7 @@ async function assertPresetRoster(base, cookie) {
     if (res.status !== 200 || body?.result?.ok !== true) throw new Error(`HTTP ${res.status} ${JSON.stringify(body).slice(0, 300)}`);
   } catch (error) {
     console.log("  WARN preset roster: agentPresets/list failed — " + String(error.message ?? error));
-    return { pass: 0, checks: 2 };
+    return { pass: 0, checks: 3 };
   }
   const presets = body.result.value?.presets ?? [];
   let pass = 1;
@@ -288,10 +284,12 @@ async function assertPresetRoster(base, cookie) {
   const bad = broken.length === 0;
   if (bad) pass++;
   console.log(`  ${bad ? "OK  " : "WARN"} every preset composes` + (bad ? "" : ": " + broken.map((p) => `${p.id}: ${p.broken}`).join(" | ")));
-  for (const wanted of ["router-standard", "router-spec", "ppt-master"]) {
-    if (!presets.some((p) => p.id === wanted)) console.log(`  WARN preset roster: ${wanted} is missing (was it dropped from plugins/presets/?)`);
-  }
-  return { pass, checks: 2 };
+  const retired = ["router-standard", "router-spec", "ppt-master"];
+  const leftovers = presets.filter((p) => retired.includes(p.id));
+  const gone = leftovers.length === 0;
+  if (gone) pass++;
+  console.log(`  ${gone ? "OK  " : "WARN"} retired baked presets absent` + (gone ? "" : ": " + leftovers.map((p) => p.id).join(", ")));
+  return { pass, checks: 3 };
 }
 
 (async () => {
@@ -387,10 +385,10 @@ async function assertPresetRoster(base, cookie) {
     console.log("--- host notes (" + notes.length + ") ---");
     for (const n of notes) console.log(n);
   }
-  // 0.2.2 reads presets from bundle declarations, so "the bundle applied" is not
-  // the same as "the preset composes". The registry reports every declaration
-  // with an optional `broken` reason (failed import, bad config, duplicate id) —
-  // assert there is none, and that our baked ids actually exist.
+  // The platform ships the official presets from its own bundle declarations.
+  // The registry reports every declaration with an optional `broken` reason
+  // (failed import, bad config, duplicate id) — assert there is none, and that
+  // the three baked presets retired in 0.4.5 are gone from the roster.
   const presetCheck = await assertPresetRoster(base, cookie);
   if (presetCheck) {
     pass += presetCheck.pass;

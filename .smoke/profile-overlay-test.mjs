@@ -2,8 +2,7 @@
 //
 // Three things have to hold, and each has failed in some tool at some point:
 //   1. the extension materializes the overlay (the standing directory-picker
-//      browse pin, plus the dsh.modlensFamilies section when configured) into a
-//      valid overlay file;
+//      browse pin and the built-in sidebar browser) into a valid overlay file;
 //   2. dsh actually COMPOSES that overlay onto the profile (proved with
 //      --dump-config, not by assuming the flag works);
 //   3. the user's own <profile>/cordis.patch.yml is never rewritten.
@@ -21,11 +20,6 @@ const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
 const BUNDLED = path.join(ROOT, "plugins", "bundled");
 const BIN = path.join(ROOT, "vendor", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js");
-
-/** What the user configures: EXTRAS only, aliases their gateway hides models behind. */
-const FAMILIES = ["code_instuct", "code_think", "weird:prefix", '"quoted"'];
-/** What must end up in the overlay: the extras AND modlens' built-in three. */
-const EXPECTED_FAMILIES = ["deepseek", "glm", "mimo", ...FAMILIES];
 
 let failures = 0;
 const check = (label, ok, detail = "") => {
@@ -69,7 +63,7 @@ fs.writeFileSync(path.join(HOME, "settings.yaml"), "locale:\n  preference: zh\n"
 
 // ------------------------------------------------------------------- the stub
 const disposable = { dispose() {} };
-const settings = { port: 37796, cwd: ROOT, dshHome: HOME, openOnStartup: false, enableBakedPlugins: true, modlensFamilies: FAMILIES };
+const settings = { port: 37796, cwd: ROOT, dshHome: HOME, openOnStartup: false, enableBakedPlugins: true };
 const vscodeStub = {
   window: {
     createOutputChannel: (name) => ({ name, appendLine: (l) => process.stdout.write(`[${name}] ${l}\n`), show() {} }),
@@ -95,7 +89,7 @@ Module._load = function (request, ...rest) {
 const ext = require(path.join(ROOT, "src", "extension.js"));
 
 (async () => {
-  console.log("driving the real activate() with dsh.modlensFamilies set ...");
+  console.log("driving the real activate() ...");
   await ext.activate({
     subscriptions: [],
     extension: { packageJSON: { version: "0.0.0-overlay-test" } },
@@ -115,18 +109,8 @@ const ext = require(path.join(ROOT, "src", "extension.js"));
   check("disables the adaptive directory-picker row", /^- id: directory-picker$[\s\S]*^  disabled: true$/m.test(text));
   check("mounts the browse host backend", text.includes("@deepseek-ai/dsh-host-directory-picker-browse"));
   check("mounts the browse client surface", text.includes("@deepseek-ai/dsh-client-ui-directory-picker-browse"));
-  check("targets the modlens row", /^- id: modlens$/m.test(text), JSON.stringify(text.slice(0, 120)));
-  check("declares a families list", /^\s{4}families:$/m.test(text));
-  for (const family of EXPECTED_FAMILIES) {
-    // The value must survive YAML round-tripping even when it contains `:` or quotes.
-    check(`family present: ${family}`, text.includes(`"${family.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`));
-  }
-  // The setting is additive: a list emitted without the built-ins would REPLACE
-  // them (modlens resolves `config.families || [defaults]`), silently dropping the
-  // DeepSeek/GLM routes a user already had working.
-  for (const builtin of ["deepseek", "glm", "mimo"]) {
-    check(`built-in family ${builtin} kept`, text.includes(`"${builtin}"`));
-  }
+  check("enables the built-in sidebar browser", /^- id: ui-sidebar-browser$\n  disabled: false$/m.test(text));
+  check("overlay mentions no retired modlens plugin", !text.toLowerCase().includes("modlens"));
 
   console.log("\n3. the user's own patch file is untouched");
   check("cordis.patch.yml unchanged", fs.readFileSync(path.join(PROFILE, "cordis.patch.yml"), "utf8") === USER_PATCH);
@@ -155,14 +139,12 @@ const ext = require(path.join(ROOT, "src", "extension.js"));
   const without = dumpWith([]);
   const out = dump.out;
   check("--dump-config succeeded", dump.status === 0, `exit ${dump.status}: ${out.slice(-300)}`);
-  for (const family of ["deepseek", "code_instuct", "code_think"]) {
-    check(`composed config carries ${family}`, out.includes(family), "not found in --dump-config output");
-  }
-  check("modlens row still present", out.includes("modlens"));
+  check("composed config carries no retired modlens plugin", !out.toLowerCase().includes("modlens"));
   // The standing picker pin must land in the composed config too.
   check("directory-picker (auto) is disabled", /id: directory-picker\s+name: '@deepseek-ai\/dsh-host-directory-picker-auto'\s+disabled: true/.test(out));
   check("browse host backend mounted", out.includes("@deepseek-ai/dsh-host-directory-picker-browse"));
   check("browse client surface mounted", out.includes("@deepseek-ai/dsh-client-ui-directory-picker-browse"));
+  check("sidebar browser is enabled", /id: ui-sidebar-browser\s+name: '@deepseek-ai\/dsh-client-ui-sidebar-browser'\s+disabled: false/.test(out));
 
   // The overlay INTENTIONALLY adds exactly the browse pair and must not disturb
   // any other row. A patch list row with a bare `id` could have been read as a
@@ -175,7 +157,7 @@ const ext = require(path.join(ROOT, "src", "extension.js"));
   check("the overlay adds only the browse pair", added.length === 2 && added.includes("@deepseek-ai/dsh-host-directory-picker-browse") && added.includes("@deepseek-ai/dsh-client-ui-directory-picker-browse"), "added: " + added.join(", "));
   const lost = [...withoutRows].filter((n) => !withRows.has(n));
   check("the overlay drops no rows", lost.length === 0, "missing: " + lost.slice(0, 8).join(", "));
-  for (const plugin of ["@canglongcl/dsh-web-review", "@liustack/modlens", "dsh-rewind-plugin", "dsh-client-auto-continue"]) {
+  for (const plugin of ["dsh-rewind-plugin", "dsh-client-auto-continue"]) {
     check(`${plugin} still mounted`, out.includes(plugin));
   }
 

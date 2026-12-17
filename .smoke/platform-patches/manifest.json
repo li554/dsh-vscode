@@ -264,6 +264,54 @@
         "",
         "Re-apply after a vendor rebuild: python .smoke/patch-app-boot-internals.py apply"
       ]
+    },
+    {
+      "package": "@deepseek-ai/dsh-plugin-manager",
+      "file": "lib/index.js",
+      "expectedPackageVersion": "0.2.2-rc.2",
+      "storedAs": "dsh-plugin-manager/lib/index.js",
+      "why": [
+        "Make bundled profile plugins controllable from the plugin manager. The extension keeps",
+        "them in <profile>/.dsh-vscode-baked.json (installed/enabled/known, version 1) because",
+        "they are not profile dependencies and pnpm must not manage transplanted trees;",
+        "pruneRetiredArtifacts also deletes link: dependencies. The stock readBundles unions",
+        "selected, dependencies, installation and catalog only, reports installed=false for",
+        "them, and allows removal only for installed dependencies.",
+        "",
+        "The patch reads the state file when version === 1 and globalEnabled !== false, unions",
+        "state.installed into readBundles, marks those extension-bundled entries removable when",
+        "enabled or present in state (without making them installed dependencies), mirrors",
+        "setBundleEnabled into state.enabled for installed entries, and removeBundle deletes an",
+        "extension-bundled entry from state.installed/enabled and removes only its profile",
+        "node_modules tree (no pnpm, no dependencies or lockfile write). Dependency-backed",
+        "bundles keep the original pnpm path, and removing one also drops its name from the state",
+        "file. Existing stop-profile/bundle-in-use guards remain: without HMR disable, restart",
+        "the host, then uninstall. A global toggle off hides the state file from the host.",
+        "",
+        "Verified by .smoke/platform-patches.py verify (byte check + package version) and",
+        ".smoke/ui-boot-test.mjs / .smoke/baked-state-test.cjs. Re-apply after a vendor rebuild:",
+        "python .smoke/platform-patches.py apply."
+      ]
+    },
+    {
+      "package": "@deepseek-ai/dsh-client-ui-plugin-manager",
+      "file": "lib/client.js",
+      "expectedPackageVersion": "0.2.2-rc.2",
+      "storedAs": "dsh-client-ui-plugin-manager/lib/client.js",
+      "why": [
+        "Show and control bundled profile plugins in the Installed plugins group. The host patch",
+        "reports removable=true for extension-bundled entries from .dsh-vscode-baked.json. The",
+        "stock UI filters installed packages by installed||official, which hides bundled",
+        "entries (dsh-mnemon, @linxin666/dsh-ssh) even when enabled and running, and offers",
+        "no package-level control over them. The patch adds pkg.removable to the listed filter",
+        "so enabled or disabled bundled entries appear in the installed group; PackageCard and",
+        "PackageDetail keep the stock EnableSwitch and uninstall button, disabled only by",
+        "pkg.removable / readOnlyReason. Real dependencies (dsh-undo-savepoint) and official",
+        "bundles are unchanged. The previous 0.4.6 read-only branch (isBundledProfile) is gone.",
+        "Minified client anchors: the listed filter predicate and the stock PackageCard/PackageDetail",
+        "EnableSwitch/uninstall expressions. Guarded by platform-patches.py verify and",
+        ".smoke/ui-boot-test.mjs."
+      ]
     }
   ]
 }

@@ -14,8 +14,8 @@
 // lists skills and no commands at all, so /goal, /compact, /feedback, /model …
 // all disappear together.
 //
-// That is exactly what @canglongcl/dsh-web-review did (description: t("…")), so this
-// test guards the shape across every bundled client half. It reads the shipped
+// A contribution written with a plain string (description: t("…")) does this, so
+// this test guards the shape across every bundled client half. It reads the shipped
 // files, not a fixture, so a plugin added to plugins/bundled is covered on arrival.
 //
 // Usage: node .smoke/client-command-shape.mjs
@@ -91,11 +91,6 @@ for (const r of registrations) {
   const ok = r.raw === null || /^\(\s*\)\s*=>/.test(r.raw) || /^\(?[\w,\s]*\)?\s*=>/.test(r.raw) || /^function\b/.test(r.raw);
   check(`${r.name} in ${path.basename(r.file)} has a function description`, ok, `description: ${r.raw}`);
 }
-
-// The specific regression, stated directly so a revert names itself.
-const webReview = fs.readFileSync(path.join(BUNDLED, "@canglongcl", "dsh-web-review", "lib", "client-official.js"), "utf8");
-check("web-review /skills contribution is thunked", /description:\s*\(\)\s*=>\s*t\("command\.skills\.description"\)/.test(webReview));
-check("web-review no longer passes a bare translated string", !/description:\s*t\("command\.skills\.description"\)/.test(webReview));
 
 console.log(`\nRESULT: ${failures === 0 ? "PASS" : `FAIL (${failures} check(s))`}`);
 process.exit(failures === 0 ? 0 : 1);

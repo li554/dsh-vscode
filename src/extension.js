@@ -30,8 +30,10 @@ const vscode = require("vscode");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
+const net = require("node:net");
 const path = require("node:path");
 const os = require("node:os");
+const crypto = require("node:crypto");
 
 /**
  * The host's ready line. 0.1.5 gates the whole web surface behind a per-process
@@ -78,6 +80,8 @@ let appServerStarting = null;
 /** @type {Promise<number> | null} */
 let readyPromise = null;
 let shutdownRequested = false;
+/** Startup failure details for the recovery overlay (cleared once the host is healthy). */
+let startupFailure = null;
 /** Cooldown so a crashing host cannot tight-loop restarts. */
 let lastHostExitAt = 0;
 let output = null;
@@ -97,6 +101,12 @@ let logFileBytes = 0;
 const LOG_MAX_BYTES = 4 * 1024 * 1024;
 /** Cap on non-2xx proxy lines per session, so one broken route cannot flood the file. */
 let proxyFailureLines = 0;
+/** Effective loopback base port chosen once per activation (proxy + preview pool). */
+let effectiveProxyPort = 0;
+let proxyFailureStreak = 0;
+let proxyFailureFirstAt = 0;
+let proxyHealthCheckTimer = null;
+let proxyHealthCheckInFlight = false;
 
 /**
  * Open, and rotate, the diagnostic log.
@@ -313,9 +323,74 @@ function hostPath(env) {
   return [...dirs, current].filter((part) => part !== "").join(path.delimiter);
 }
 
-function hostPortFor() {
+function configuredHostPort() {
   const configured = Number(vscode.workspace.getConfiguration("dsh").get("port") ?? 0);
   return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_HOST_PORT;
+}
+function hostPortFor() {
+  return effectiveProxyPort > 0 ? effectiveProxyPort : configuredHostPort();
+}
+
+/** Fixed loopback ports reserved for dsh-annotate preview servers. VS Code only
+ * exposes ports declared in a webview's portMapping, so the patched plugin binds
+ * these instead of OS-assigned ephemeral ports. */
+const PREVIEW_PORT_COUNT = 8;
+const PROXY_BLOCK_SIZE = PREVIEW_PORT_COUNT + 1;
+function portIsAvailable(port) {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.unref();
+    server.once("error", () => resolve(false));
+    server.listen(port, "127.0.0.1", () => {
+      server.close(() => resolve(true));
+    });
+  });
+}
+/** Pick a loopback base whose proxy port and preview ports are all free.
+ * Candidate blocks advance by PROXY_BLOCK_SIZE so two VS Code windows cannot
+ * pick overlapping preview pools even when preview servers are bound later. */
+async function selectEffectiveProxyPort() {
+  const preferred = configuredHostPort();
+  let chosen = 0;
+  for (let k = 0; k < 32; k++) {
+    const candidate = preferred + k * PROXY_BLOCK_SIZE;
+    if (candidate + PREVIEW_PORT_COUNT > 65535) break;
+    let free = true;
+    for (let i = 0; i <= PREVIEW_PORT_COUNT; i++) {
+      if (!(await portIsAvailable(candidate + i))) { free = false; break; }
+    }
+    if (free) { chosen = candidate; break; }
+  }
+  if (!chosen) {
+    chosen = preferred;
+    log(`no free proxy port block found around ${preferred} — using ${preferred}; the bind will report the real error`);
+  }
+  effectiveProxyPort = chosen;
+  if (chosen !== preferred) {
+    const message = `configured DSH port ${preferred} or its preview port block is busy; using ${chosen} for this window`;
+    log(message);
+    try { if (typeof vscode.window.showWarningMessage === "function") void vscode.window.showWarningMessage("DSH: " + message); } catch { /* best effort */ }
+  }
+  log(`proxy port selected: ${chosen} (preview ports ${chosen + 1}-${chosen + PREVIEW_PORT_COUNT})`);
+  return chosen;
+}
+function previewPortsFor() {
+  const base = hostPortFor();
+  const ports = [];
+  for (let i = 1; i <= PREVIEW_PORT_COUNT; i++) {
+    const port = base + i;
+    if (port > 0 && port <= 65535) ports.push(port);
+  }
+  return ports;
+}
+
+/** portMapping shared by the provider registration and the view's own options. */
+function webviewPortMapping() {
+  const hp = hostPortFor();
+  return [
+    { webviewPort: hp, extensionHostPort: hp },
+    ...previewPortsFor().map((port) => ({ webviewPort: port, extensionHostPort: port }))
+  ];
 }
 
 /**
@@ -362,10 +437,10 @@ function hostAuthUrl() {
 
 /** True when `value` is an http(s) URL on the app authority — i.e. a browser
  * marker that is SAME-origin with the proxy, which is exactly what the webview
- * itself sends. Such markers are forwarded to the host (some bundled plugins,
- * e.g. dsh-web-review's `/webview-preview-sessions`, verify the Origin before
- * accepting a request); cross-origin ones are stripped by the loop below so
- * DSH's Host/Origin fence keeps rejecting foreign browsers. */
+ * itself sends. Such markers are forwarded to the host (host-side plugins may
+ * verify the Origin before accepting a request); cross-origin ones are
+ * stripped by the loop below so DSH's Host/Origin fence keeps rejecting
+ * foreign browsers. */
 function sameOriginToApp(value) {
   if (typeof value !== "string" || value === "") return false;
   try {
@@ -611,8 +686,8 @@ function forwardToHost(req, res, retrying) {
   }
   headers.host = appAuthority;
   // Same-origin browser markers survive the strip so host-side plugins can
-  // verify them (dsh-web-review's preview-sessions handler 403s without a
-  // matching Origin); cross-origin ones stay dropped for the Host/Origin fence.
+  // verify them (a preview handler may require a matching Origin); cross-origin
+  // ones stay dropped for the Host/Origin fence.
   if (sameOriginToApp(req.headers.origin)) headers.origin = req.headers.origin;
   if (sameOriginToApp(req.headers.referer)) headers.referer = req.headers.referer;
   // Only assert a credential we actually hold: an empty `Cookie` header would
@@ -646,6 +721,8 @@ function forwardToHost(req, res, retrying) {
     // are excluded (a stale page legitimately 404s after a host restart) and the
     // volume is capped.
     const status = response.statusCode ?? 502;
+    if (status >= 500 || (status === 401 && retrying)) noteProxyFailure();
+    else if (status < 400) noteProxySuccess();
     if (status >= 400 && !String(req.url).startsWith("/plugins/") && proxyFailureLines < 200) {
       proxyFailureLines++;
       log(`proxy ${status} ${req.method} ${req.url}`);
@@ -653,6 +730,7 @@ function forwardToHost(req, res, retrying) {
     }
   });
   upstream.on("error", (error) => {
+    noteProxyFailure();
     log("proxy upstream error for " + req.url + ": " + String(error));
     if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
     res.end("dsh-vscode: host request failed\n");
@@ -716,12 +794,14 @@ function forwardUpgrade(req, socket, head) {
   // The host may refuse the handshake with a plain HTTP response (401 when the
   // cookie is missing, 403 from the Host/Origin fence). Relay it verbatim.
   upstream.on("response", (response) => {
+    if ((response.statusCode ?? 0) >= 400) noteProxyFailure();
     log("proxy websocket upgrade refused: " + response.statusCode + " for " + req.url);
     socket.write(rawResponseHead(response.statusCode ?? 502, response.statusMessage ?? "Bad Gateway", response.headers));
     response.pipe(socket);
   });
 
   upstream.on("error", (error) => {
+    noteProxyFailure();
     log("proxy websocket error for " + req.url + ": " + String(error));
     try { socket.destroy(); } catch { /* already gone */ }
   });
@@ -754,15 +834,9 @@ function startAppProxy(port) {
       appServer = null;
       appServerStarting = null;
       if (error && error.code === "EADDRINUSE") {
-        // The port is fixed on purpose (the view declares its portMapping once, at
-        // creation, and VS Code cannot re-fuse it), so a second VS Code window has
-        // to use a different one. Keep the documented fallback: this window then
-        // talks to whichever process already owns the port, so treat the bind as
-        // "not ours, but usable" instead of failing the whole start.
-        log(`proxy port ${port} is already in use — another VS Code window is already serving DeepSeek Harness there. `
-          + `Close that window, or point the "dsh.port" setting at a free port. `
-          + `Until then this window's panel talks to whichever process owns ${port}, which is why every request can fail.`);
-        resolve();
+        log(`proxy port ${port} is already in use — refusing to attach this window to an unknown local service. `
+          + `Free the port or reload the window so a new port block can be selected.`);
+        reject(new Error(`proxy port ${port} is already in use by another process`));
         return;
       }
       log("proxy server error: " + String(error));
@@ -784,9 +858,88 @@ function stopAppProxy() {
   const server = appServer;
   appServer = null;
   appServerStarting = null;
+  if (proxyHealthCheckTimer) { clearTimeout(proxyHealthCheckTimer); proxyHealthCheckTimer = null; }
+  proxyHealthCheckInFlight = false;
+  noteProxySuccess();
   hostCookie = "";
   appAuthority = "";
   if (server) { try { server.close(); } catch { /* already closed */ } }
+}
+/** GET / through the extension's own proxy; 200 + DSH HTML proves the whole
+ * local chain (webview port -> proxy -> token/cookie -> host web server) works. */
+function probeProxyHealth(options = {}) {
+  const port = hostPortFor();
+  const attempts = options.attempts ?? 1;
+  const intervalMs = options.intervalMs ?? 250;
+  const timeoutMs = options.timeoutMs ?? 3000;
+  const one = () => new Promise((resolve) => {
+    const req = http.request({
+      host: "127.0.0.1",
+      port,
+      method: "GET",
+      path: "/",
+      headers: { host: appAuthority || `127.0.0.1:${port}`, accept: "text/html" }
+    }, (response) => {
+      const chunks = [];
+      let size = 0;
+      response.on("data", (chunk) => {
+        if (size < 65536) { chunks.push(chunk); size += chunk.length; }
+      });
+      response.on("end", () => {
+        const status = response.statusCode ?? 0;
+        const type = String(response.headers["content-type"] ?? "");
+        const text = Buffer.concat(chunks).toString("utf8");
+        const ok = status === 200 && /text\/html/i.test(type) && /DeepSeek Harness|apple-mobile-web-app-title/i.test(text);
+        resolve(ok ? { ok: true, status, reason: "ok" } : { ok: false, status, reason: `unexpected HTTP ${status} (${type || "no content-type"})` });
+      });
+    });
+    req.setTimeout(timeoutMs, () => req.destroy(new Error("probe timed out")));
+    req.on("error", (error) => resolve({ ok: false, status: 0, reason: String(error && error.message ? error.message : error) }));
+    req.end();
+  });
+  const run = async (left) => {
+    const result = await one();
+    if (result.ok || left <= 1) return result;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    return run(left - 1);
+  };
+  return run(attempts);
+}
+function noteProxySuccess() {
+  proxyFailureStreak = 0;
+  proxyFailureFirstAt = 0;
+}
+function noteProxyFailure() {
+  const now = Date.now();
+  if (!proxyFailureFirstAt || now - proxyFailureFirstAt > 15000) {
+    proxyFailureFirstAt = now;
+    proxyFailureStreak = 0;
+  }
+  proxyFailureStreak++;
+  if (proxyFailureStreak < 3) return;
+  scheduleProxyHealthCheck();
+}
+function scheduleProxyHealthCheck() {
+  if (proxyHealthCheckTimer || proxyHealthCheckInFlight || shutdownRequested || startupFailure) return;
+  proxyHealthCheckTimer = setTimeout(() => {
+    proxyHealthCheckTimer = null;
+    if (proxyHealthCheckInFlight || shutdownRequested || !(host && hostPort > 0)) return;
+    proxyHealthCheckInFlight = true;
+    void probeProxyHealth({ attempts: 1, timeoutMs: 2500 }).then((result) => {
+      proxyHealthCheckInFlight = false;
+      if (result.ok) {
+        noteProxySuccess();
+        log("proxy health check recovered");
+        return;
+      }
+      log("proxy health check failed: " + result.reason);
+      if (!startupFailure && !shutdownRequested) {
+        enterStartupRecovery("DSH local service is not responding through the VS Code proxy: " + result.reason +
+          ". Repair bundled plugins, restart the host, or check whether another local service is using the port.");
+      }
+    });
+  }, 120);
+  if (typeof proxyHealthCheckTimer.unref === "function") proxyHealthCheckTimer.unref();
 }
 
 /** Working directory for the host = agent cwd. */
@@ -811,8 +964,6 @@ function hostCwd() {
  * anyway.
  */
 const BUNDLED_PLUGINS = [
-  "@canglongcl/dsh-web-review",
-  "@liustack/modlens",
   "dsh-client-auto-continue",
   "dsh-rewind-plugin",
   "@mlgbnb/dsh-archive-manager",
@@ -856,10 +1007,11 @@ const BUNDLED_PLUGINS = [
   // published v0.19.1 declares peerDependencies on ^0.1.5-rc.1 (verified by
   // upstream on 0.1.5-rc.2, which is exactly this build's vendored runtime).
   "dsh-better-sidebar",
-  // PPT maker (zero runtime deps; only node: builtins). Its preset lives in
-  // plugins/presets/ppt-master/ — the package's own cordis.patch targeted the
-  // singular dsh-agent-preset (dsh >= 0.1.7) and is emptied for 0.1.5.
-  "dsh-ppt-master",
+  // Annotations (0.1.15, MIT, alaliqing/dsh-annotate): right-sidebar element
+  // annotation with its own loopback preview proxy. Local patch (0.4.9): the
+  // preview server can bind a fixed port supplied by the extension so VS Code's
+  // webview portMapping can reach it (see PLUGIN_PATCHES / bundled-patches).
+  "dsh-annotate",
   // NOTE: dsh-live-compact was RETIRED in 0.4.3 — replaced by billion-context
   // (below). See RETIRED_PLUGINS for why stale profile copies are pruned.
   // NOTE: dsh-mcp was RETIRED on 0.2.2 — see RETIRED_PLUGINS. Its host half works
@@ -872,18 +1024,6 @@ const BUNDLED_PLUGINS = [
   // caught by CDP against a real browser. 0.2.2 ships the MCP plane itself
   // (dsh-mcp-manager + dsh-mcp-client + its settings form), so the official
   // manager owns it from this release.
-  // Baked agent presets (router-standard / router-spec / ppt-master).
-  //
-  // 0.2.2's preset registry reads declarations from bundle patches ONLY — it no
-  // longer scans <DSH_HOME>/.agent-presets/ (dsh-agent-preset-registry README:
-  // the registry neither scans directories nor accepts preset paths), so the
-  // old syncBakedPresets() copy became dead code. This bundle embeds each legacy
-  // agent.cordis.yml as the `plugins:` list of an `@deepseek-ai/dsh-agent-preset`
-  // row; the router bootstrap/gitbash modules the presets mount ship as real
-  // packages beside it (a preset's child names are resolved from the profile,
-  // NOT anchored to the patch file, so relative `./x.mjs` would never resolve).
-  // Generated by .smoke/gen-presets.py from plugins/presets/.
-  "@dsh-vscode/presets",
   // Context-compression engine (billion-context@0.1.214, MIT) — replaces the
   // retired dsh-live-compact spine compaction engine.
   //
@@ -892,8 +1032,9 @@ const BUNDLED_PLUGINS = [
   // (each gets `inject: [biliBasicCompactionPolicy]` so the preset waits for the
   // gate entry the bundle inserts) plus the host rows `compaction-basic`
   // (`config.auto: false`) and `llm-deepseek{,-account}` (restored retryPolicy).
-  // A patch layer can only target rows a PREVIOUS layer declared, so this bundle
-  // must come after "@dsh-vscode/presets" or the preset rows do not exist yet.
+  // A patch layer can only target rows a PREVIOUS layer declared; the preset
+  // rows come from the platform @deepseek-ai/dsh-web-app bundle, so this bundle
+  // must come after the platform base bundles (BASE_BUNDLES precede BUNDLED_PLUGINS).
   //
   // Packaging: the package ships its own nested node_modules (zod 4.6.7 pinned
   // by the upstream package, mysql2 + its chain) because _hostdeps already
@@ -988,7 +1129,26 @@ const RETIRED_PLUGINS = [
   // mount compaction-spine beside billion-context's gate. Retirement prunes the
   // name from `bundles` and deletes the transplanted tree on the next boot.
   "dsh-live-compact",
-  "dsh-rollback-withdraw"
+  "dsh-rollback-withdraw",
+  // retired by request: the built-in vision bridge plugin is no longer bundled
+  "@liustack/modlens",
+  // retired by dsh-vscode 0.4.5: the bundled agent presets (router-standard /
+  // router-spec / ppt-master) and their helper packages are no longer shipped.
+  // Their names are pruned from stale profile manifests and transplanted trees
+  // on boot; retireLegacyAgentPresets() still removes the old .agent-presets/
+  // directory copies written by much older builds.
+  "@dsh-vscode/presets",
+  "dsh-ppt-master",
+  "dsh-preset-router-standard-bootstrap",
+  "dsh-preset-router-standard-gitbash",
+  "dsh-preset-router-spec-bootstrap",
+  // retired by dsh-vscode 0.4.8: the page-preview/element-annotation plugin
+  // still rendered a blank page inside the VS Code webview. Prune stale
+  // profile manifests and transplanted trees, and do not ship it again.
+  "@canglongcl/dsh-web-review",
+  // retired by request 0.4.8: its always-on undo UI could revert unrelated
+  // settings. Prune profiles that installed it as a normal dependency too.
+  "dsh-undo-savepoint"
 ];
 /** Platform web profile bundles. They must ALWAYS precede the baked plugins:
  * they provide webServer (and the other services every UI bundle waits on).
@@ -1005,24 +1165,115 @@ const BASE_BUNDLES = [
 function bakedPluginsEnabled() {
   return Boolean(vscode.workspace.getConfiguration("dsh").get("enableBakedPlugins", true));
 }
+/** Profile-side state that makes baked plugins behave like user-installed
+ * bundles: per-plugin stop/start and uninstall choices survive restarts, and
+ * the host plugin manager (0.4.7 platform patch) reads the same file. */
+const BAKED_STATE_FILE = ".dsh-vscode-baked.json";
+const BAKED_STATE_VERSION = 1;
+function bakedStatePath(profileDir) {
+  return path.join(profileDir, BAKED_STATE_FILE);
+}
+function bakedNameList(value) {
+  return Array.isArray(value) ? [...new Set(value.filter((name) => typeof name === "string" && name.length > 0))] : [];
+}
+/**
+ * Read the baked-plugin state, if present and valid. A corrupt/stale file is
+ * moved aside and treated as absent so a bad write can never brick the host.
+ */
+function readBakedState(profileDir) {
+  const file = bakedStatePath(profileDir);
+  try {
+    if (!fs.existsSync(file)) return null;
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!parsed || parsed.version !== BAKED_STATE_VERSION) throw new Error("unsupported baked state version");
+    return {
+      version: BAKED_STATE_VERSION,
+      known: bakedNameList(parsed.known),
+      installed: bakedNameList(parsed.installed),
+      enabled: bakedNameList(parsed.enabled),
+      globalEnabled: parsed.globalEnabled !== false
+    };
+  } catch (error) {
+    try { fs.renameSync(file, file + ".bad"); } catch { /* best effort */ }
+    log("baked plugin state unreadable; rebuilding from the bundled set: " + String(error && error.message ? error.message : error));
+    return null;
+  }
+}
+function writeBakedState(profileDir, state) {
+  const file = bakedStatePath(profileDir);
+  const data = {
+    version: BAKED_STATE_VERSION,
+    known: state.known,
+    installed: state.installed,
+    enabled: state.enabled,
+    globalEnabled: state.globalEnabled !== false
+  };
+  try {
+    fs.mkdirSync(profileDir, { recursive: true });
+    const temporary = file + "." + process.pid + ".tmp";
+    fs.writeFileSync(temporary, JSON.stringify(data, null, 2) + "\n");
+    fs.renameSync(temporary, file);
+    return data;
+  } catch (error) {
+    log("baked plugin state write failed: " + String(error && error.message ? error.message : error));
+    return null;
+  }
+}
+/** Delete one transplanted baked package tree (scoped packages clean up an
+ * empty @scope directory). Shared _hostdeps and user-installed packages are
+ * never touched. */
+function removeBakedPackageDir(profileDir, name) {
+  const modules = path.join(profileDir, "node_modules");
+  const packageDir = path.join(modules, ...name.split("/"));
+  let removed = false;
+  try {
+    if (fs.existsSync(packageDir)) {
+      fs.rmSync(packageDir, { recursive: true, force: true });
+      removed = true;
+    }
+    if (name.startsWith("@")) {
+      const scopeDir = path.join(modules, name.split("/")[0]);
+      if (fs.existsSync(scopeDir) && fs.readdirSync(scopeDir).length === 0) fs.rmdirSync(scopeDir);
+    }
+  } catch { /* best effort */ }
+  return removed;
+}
 /**
  * Synchronize the baked plugin state with the web profile: when enabled,
- * transplant the self-contained plugin package dirs (each carries its own
- * nested node_modules; only the 3 bundle roots land in the profile) into the
- * profile's node_modules and add their names to `dsh.profile.bundles`; when
- * disabled, remove any stale baked-plugin names from `bundles` so a profile
- * left in the "enabled, then disabled" state still boots. Also removes the
- * transplanted plugin tree when turning off, so a leftover polluting tree can
- * never shadow the vendored platform again.
+ * reconcile the state file with `dsh.profile.bundles`, transplant only the
+ * still-installed packages, and add the per-plugin enabled ones back; when
+ * disabled, remember the per-plugin selection for a later global re-enable
+ * and remove baked package dirs (keeping unrelated node_modules). A plugin the
+ * user uninstalled in the plugin manager stays uninstalled across restarts
+ * until the restore command puts the bundled set back.
  * @param {string} profileDir - the resolved profile dir under DSH_HOME.
  */
 function syncBakedPlugins(profileDir) {
-  const enabled = bakedPluginsEnabled();
+  const globalEnabled = bakedPluginsEnabled();
   const manifestPath = path.join(profileDir, "package.json");
   let manifest = null;
   try { if (fs.existsSync(manifestPath)) manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")); } catch { manifest = null; }
   const bundles = manifest?.dsh?.profile?.bundles ?? [];
-  const hasAny = BUNDLED_PLUGINS.some((n) => bundles.includes(n));
+  const previousState = readBakedState(profileDir);
+  const previousGlobal = previousState ? previousState.globalEnabled : null;
+  const newNames = previousState ? BUNDLED_PLUGINS.filter((n) => !previousState.known.includes(n)) : BUNDLED_PLUGINS.slice();
+  let installedSet;
+  let enabledSet;
+  if (!previousState) {
+    installedSet = new Set(BUNDLED_PLUGINS);
+    enabledSet = new Set((!manifest || !globalEnabled) ? BUNDLED_PLUGINS : BUNDLED_PLUGINS.filter((n) => bundles.includes(n)));
+  } else {
+    installedSet = new Set(BUNDLED_PLUGINS.filter((n) => previousState.installed.includes(n) || !previousState.known.includes(n)));
+    enabledSet = new Set(BUNDLED_PLUGINS.filter((n) => previousState.enabled.includes(n)));
+    for (const name of newNames) enabledSet.add(name);
+    if (previousGlobal === true) {
+      // While baked plugins were globally on, dsh.profile.bundles is authoritative
+      // for per-plugin toggles made in the plugin manager.
+      enabledSet = new Set(BUNDLED_PLUGINS.filter((n) => bundles.includes(n) && installedSet.has(n)));
+      for (const name of newNames) enabledSet.add(name);
+    }
+  }
+  for (const name of [...enabledSet]) if (!installedSet.has(name)) enabledSet.delete(name);
   // Always put the platform web profile (base + web-app) first; keep any other
   // non-baked custom entries, and let the enabled/disabled logic below add or
   // remove exactly the baked plugin set.
@@ -1039,25 +1290,23 @@ function syncBakedPlugins(profileDir) {
     const retiredDir = path.join(profileDir, "node_modules", ...name.split("/"));
     try { if (fs.existsSync(retiredDir)) { fs.rmSync(retiredDir, { recursive: true, force: true }); log("retired plugin removed: " + name); } } catch { /* best effort */ }
   }
-  if (enabled) {
-    for (const name of BUNDLED_PLUGINS) if (!changed.includes(name)) changed.push(name);
-    // Always re-transplant on every boot (force-overwrite). A prior install
-    // already materialized the bundle dirs, so a mere existence check would
-    // keep running the STALE plugin code transplanted from an older vsix —
-    // exactly how fixes shipped in the bundled plugins never took effect.
-    // fs.cpSync(..., force: true) replaces the transplanted tree, so an
-    // upgraded vsix propagates its new plugin code to the profile.
-    transplantBundledPlugins(profileDir);
+  const installed = BUNDLED_PLUGINS.filter((n) => installedSet.has(n));
+  const enabled = BUNDLED_PLUGINS.filter((n) => installedSet.has(n) && enabledSet.has(n));
+  if (globalEnabled) {
+    for (const name of enabled) if (!changed.includes(name)) changed.push(name);
+    // Transplant only the still-installed baked packages. The marker fast path
+    // inside transplantBundledPlugins() still detects missing/changed packages
+    // and propagates plugin code from an upgraded vsix.
+    transplantBundledPlugins(profileDir, new Set(installed));
+    for (const name of BUNDLED_PLUGINS) {
+      if (!installedSet.has(name) && removeBakedPackageDir(profileDir, name)) log("removed uninstalled baked plugin package: " + name);
+    }
   } else {
     for (const name of BUNDLED_PLUGINS) {
-      const i = changed.indexOf(name);
-      if (i >= 0) changed.splice(i, 1);
+      if (installedSet.has(name) && removeBakedPackageDir(profileDir, name)) log("removed baked plugin package from profile: " + name);
     }
   }
-  if (hasAny && !enabled) {
-    const modules = path.join(profileDir, "node_modules");
-    try { if (fs.existsSync(modules)) { fs.rmSync(modules, { recursive: true, force: true }); log("removed baked plugin tree from profile " + profileDir); } } catch { /* best effort */ }
-  }
+  writeBakedState(profileDir, { known: BUNDLED_PLUGINS.slice(), installed, enabled, globalEnabled });
   // 0.2.2's plugin compatibility gate: sanction only the plugins this build
   // vouches for on the vendored runtime (see writeCompatibilityExemptions).
   writeCompatibilityExemptions(profileDir);
@@ -1069,11 +1318,39 @@ function syncBakedPlugins(profileDir) {
   }
 }
 /**
+ * Put every bundled plugin back as installed+enabled (the "Restore Bundled
+ * Plugins" command). The restore survives restarts through the state file;
+ * when the global dsh.enableBakedPlugins switch is off, the state is restored
+ * but the plugins only mount once the switch is turned on.
+ * @param {string} home - the DSH_HOME dir.
+ */
+function restoreBakedPlugins(home) {
+  const profileDir = path.join(home, "profiles", "web");
+  const manifestPath = path.join(profileDir, "package.json");
+  let manifest = {};
+  try { if (fs.existsSync(manifestPath)) manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")); } catch { manifest = {}; }
+  const globalEnabled = bakedPluginsEnabled();
+  const restoredBundles = [...(manifest?.dsh?.profile?.bundles ?? [])];
+  if (globalEnabled) {
+    for (const name of BUNDLED_PLUGINS) if (!restoredBundles.includes(name)) restoredBundles.push(name);
+  }
+  manifest.dsh = { ...(manifest.dsh ?? {}), profile: { ...(manifest.dsh?.profile ?? {}), bundles: restoredBundles } };
+  try { fs.mkdirSync(profileDir, { recursive: true }); fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n"); } catch { /* sync will rewrite */ }
+  writeBakedState(profileDir, {
+    known: BUNDLED_PLUGINS.slice(),
+    installed: BUNDLED_PLUGINS.slice(),
+    enabled: BUNDLED_PLUGINS.slice(),
+    globalEnabled
+  });
+  syncBakedPlugins(profileDir);
+  return { profileDir, globalEnabled };
+}
+/**
  * Remove the legacy `.agent-presets/<name>/` copies this extension used to write.
  *
  * 0.2.2's preset registry reads declarations from bundle patches only and
  * explicitly does not scan that directory, so the copies are dead files. Only
- * the three ids this build used to bake are touched — a user's own
+ * the three ids older releases used to bake are touched — a user's own
  * `.agent-presets/<other-id>/` is left alone.
  *
  * @param {string} home - the DSH_HOME dir.
@@ -1092,53 +1369,6 @@ function retireLegacyAgentPresets(home) {
 /** Extension-generated profile overlay, handed to the host with `--patch`. */
 const PROFILE_OVERLAY_FILE = ".dsh-vscode-profile-patch.yml";
 /**
- * modlens' own default family prefixes, from its registerVisionProvider.
- *
- * It resolves `config.families || ['deepseek', 'glm', 'mimo']`, so any list we
- * pass REPLACES those rather than extending them.
- */
-const MODLENS_DEFAULT_FAMILIES = ["deepseek", "glm", "mimo"];
-/**
- * Model-id prefixes the user wants `@liustack/modlens` to treat as text-only.
- *
- * modlens only bridges models whose id begins with a family it recognises
- * (`deepseek`, `glm`, `mimo` by default), which fails for gateways that hide the
- * real model behind an opaque alias — a route called `code_think` serving
- * DeepSeek V4 Flash matches nothing. `dsh.modlensFamilies` lets the user name
- * those aliases without editing any file.
- *
- * ADDITIVE on purpose: the setting lists EXTRA families and the built-in three are
- * always kept. Emitting only what the user typed would silently drop them, so a
- * user adding a gateway alias would lose the DeepSeek/GLM routes that already
- * worked — and nothing would say so.
- * @returns {string[]} the merged prefix list, or [] when the setting is empty.
- */
-function modlensFamilies() {
-  const raw = vscode.workspace.getConfiguration("dsh").get("modlensFamilies");
-  const configured = Array.isArray(raw)
-    ? raw.map((value) => String(value).trim()).filter((value) => value !== "")
-    : [];
-  if (configured.length === 0) return [];
-  const seen = new Set();
-  const merged = [];
-  for (const family of [...MODLENS_DEFAULT_FAMILIES, ...configured]) {
-    const key = family.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push(family);
-  }
-  return merged;
-}
-/**
- * Quote one YAML scalar. Model-id prefixes can carry `: # @ [ ]` and friends, and
- * a bare prefix starting with `*` would be read as an alias node.
- * @param {string} value - the raw scalar.
- * @returns {string} a double-quoted YAML string.
- */
-function yamlScalar(value) {
-  return `"${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-}
-/**
  * Materialize the extension-managed profile overlay that carries per-plugin
  * configuration the DSH settings page cannot express, and return its path.
  *
@@ -1154,15 +1384,14 @@ function yamlScalar(value) {
  * runtime). This replaced the old `SSH_CONNECTION` fake-ssh hack: that env
  * variable is ALSO the `launchedThroughSsh` signal shared by open-in-app, so
  * faking it made the session-header "Open In..." button vanish
- * (`/open-in-app/apps` answered `[]`). The `dsh.modlensFamilies` section is
- * appended only when the setting is non-empty (an empty `families:` list would
- * REPLACE modlens' built-in prefixes instead of extending them).
+ * (`/open-in-app/apps` answered `[]`).
+ * It also turns on the platform's built-in right-sidebar browser tab: the
+ * web-app bundle only enables `ui-sidebar-browser` for the desktop profile.
  * @param {string} home - the resolved DSH_HOME.
  * @returns {string | null} the overlay path, or null when the write fails.
  */
 function writeProfileOverlay(home) {
   const overlayPath = path.join(home, PROFILE_OVERLAY_FILE);
-  const families = modlensFamilies();
   const body = [
     "# Generated by the dsh-vscode extension. Applied with `dsh --patch`, AFTER",
     "# the profile layer, so the profile's own cordis.patch.yml is never rewritten.",
@@ -1182,17 +1411,11 @@ function writeProfileOverlay(home) {
     "      name: '@deepseek-ai/dsh-host-directory-picker-browse'",
     "    - id: ui-directory-picker-browse",
     "      name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'",
-    ...(families.length > 0
-      ? [
-          "",
-          "# dsh.modlensFamilies: EXTRA model-id prefixes modlens treats as",
-          "# text-only, ADDED on top of its built-in deepseek/glm/mimo families.",
-          "- id: modlens",
-          "  config:",
-          "    families:",
-          ...families.map((family) => `      - ${yamlScalar(family)}`)
-        ]
-      : []),
+    "",
+    "# Enable the platform's built-in right-sidebar Browser tab in the web profile",
+    "# (the web-app bundle only enables it for the desktop profile by default).",
+    "- id: ui-sidebar-browser",
+    "  disabled: false",
   ].join("\n") + "\n";
   try {
     let current = null;
@@ -1200,17 +1423,225 @@ function writeProfileOverlay(home) {
     if (current !== body) {
       fs.mkdirSync(home, { recursive: true });
       fs.writeFileSync(overlayPath, body);
-      log(
-        "profile overlay written: " +
-          overlayPath +
-          (families.length > 0 ? " (modlens families: " + families.join(", ") + ")" : "")
-      );
+      log("profile overlay written: " + overlayPath);
     }
     return overlayPath;
   } catch (error) {
     log("profile overlay write failed: " + String(error));
     return null;
   }
+}
+/**
+ * Crash recovery: keep a small ring of healthy profile-config snapshots.
+ *
+ * The desktop harness only opens recovery after a failed start, using a
+ * checkpoint written after a healthy start. Mirror that here: no always-on
+ * undo UI, just config snapshots taken when the host is ready and a recovery
+ * view (webview message) that is reached only when startup fails.
+ */
+const RECOVERY_DIR = ".dsh-vscode-recovery";
+const RECOVERY_SCHEMA = 1;
+const RECOVERY_MAX_SNAPSHOTS = 5;
+function recoveryRoot(home) {
+  return path.join(home, RECOVERY_DIR);
+}
+function healthySnapshotPaths() {
+  return [
+    "profiles/web/package.json",
+    "profiles/web/cordis.patch.yml",
+    "profiles/web/cordis.yml",
+    "profiles/web/compatibility.json",
+    "profiles/web/" + BAKED_STATE_FILE,
+    PROFILE_OVERLAY_FILE
+  ];
+}
+function snapshotFiles(home) {
+  const files = {};
+  for (const rel of healthySnapshotPaths()) {
+    const absolute = path.join(home, ...rel.split("/"));
+    try {
+      if (fs.existsSync(absolute) && fs.statSync(absolute).isFile()) {
+        const content = fs.readFileSync(absolute, "utf8");
+        files[rel] = {
+          sha256: crypto.createHash("sha256").update(content, "utf8").digest("hex"),
+          content
+        };
+      }
+    } catch { /* unreadable config is omitted from this snapshot */ }
+  }
+  return files;
+}
+function listHealthySnapshots(home) {
+  const dir = path.join(recoveryRoot(home), "checkpoints");
+  let names = [];
+  try { names = fs.existsSync(dir) ? fs.readdirSync(dir) : []; } catch { names = []; }
+  const snapshots = [];
+  for (const name of names) {
+    try {
+      const snap = JSON.parse(fs.readFileSync(path.join(dir, name, "snapshot.json"), "utf8"));
+      if (!snap || snap.schema !== RECOVERY_SCHEMA || typeof snap.id !== "string" || typeof snap.createdAt !== "string") continue;
+      if (!snap.files || typeof snap.files !== "object" || Array.isArray(snap.files)) continue;
+      snapshots.push(snap);
+    } catch { /* skip corrupt or incomplete checkpoints */ }
+  }
+  snapshots.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)) || String(b.id).localeCompare(String(a.id)));
+  return snapshots;
+}
+function pruneHealthySnapshots(home) {
+  const dir = path.join(recoveryRoot(home), "checkpoints");
+  for (const stale of listHealthySnapshots(home).slice(RECOVERY_MAX_SNAPSHOTS)) {
+    try { fs.rmSync(path.join(dir, stale.id), { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+}
+/**
+ * Save a healthy configuration snapshot. Only profile configuration files are
+ * included (no sessions, memory, or plugin data). Returns a small summary, or
+ * null when there is nothing to snapshot or the write failed.
+ */
+function saveHealthySnapshot(home) {
+  const files = snapshotFiles(home);
+  if (!files["profiles/web/package.json"]) {
+    log("healthy configuration snapshot skipped: no profile package.json");
+    return null;
+  }
+  const id = `${Date.now()}-${process.pid}-${crypto.randomBytes(3).toString("hex")}`;
+  const dir = path.join(recoveryRoot(home), "checkpoints", id);
+  const createdAt = new Date().toISOString();
+  const snapshot = {
+    schema: RECOVERY_SCHEMA,
+    id,
+    createdAt,
+    extensionVersion: extensionContext?.extension?.packageJSON?.version ?? "unknown",
+    files
+  };
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const temporary = path.join(dir, "snapshot.json.tmp");
+    fs.writeFileSync(temporary, JSON.stringify(snapshot) + "\n");
+    fs.renameSync(temporary, path.join(dir, "snapshot.json"));
+    pruneHealthySnapshots(home);
+    log("healthy configuration snapshot saved: " + id + " (" + Object.keys(files).length + " files)");
+    return { id, createdAt, fileCount: Object.keys(files).length };
+  } catch (error) {
+    log("healthy configuration snapshot failed: " + String(error && error.message ? error.message : error));
+    return null;
+  }
+}
+function latestHealthySnapshot(home) {
+  return listHealthySnapshots(home)[0] ?? null;
+}
+/**
+ * Restore the latest healthy config snapshot. Current config is copied under
+ * `.dsh-vscode-recovery/broken/<timestamp>/` first; node_modules is left to
+ * syncBakedPlugins (which re-materializes packages from the restored manifest).
+ */
+function restoreLatestHealthySnapshot(home) {
+  const snapshot = latestHealthySnapshot(home);
+  if (!snapshot) return { restored: false, reason: "no healthy snapshot" };
+  const allowed = new Set(healthySnapshotPaths());
+  const files = snapshot.files;
+  for (const [rel, entry] of Object.entries(files)) {
+    if (!allowed.has(rel)) throw new Error("snapshot contains an unsupported file: " + rel);
+    if (!entry || typeof entry.content !== "string") throw new Error("snapshot file is unreadable: " + rel);
+    if (typeof entry.sha256 === "string") {
+      const actual = crypto.createHash("sha256").update(entry.content, "utf8").digest("hex");
+      if (actual !== entry.sha256) throw new Error("snapshot checksum mismatch: " + rel);
+    }
+  }
+  const profileDir = path.join(home, "profiles", "web");
+  fs.mkdirSync(profileDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const backupDir = path.join(recoveryRoot(home), "broken", stamp);
+  for (const rel of healthySnapshotPaths()) {
+    const absolute = path.join(home, ...rel.split("/"));
+    if (!fs.existsSync(absolute)) continue;
+    const target = path.join(backupDir, ...rel.split("/"));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(absolute, target);
+  }
+  for (const rel of healthySnapshotPaths()) {
+    const absolute = path.join(home, ...rel.split("/"));
+    const entry = files[rel];
+    if (entry) {
+      fs.mkdirSync(path.dirname(absolute), { recursive: true });
+      const temporary = absolute + "." + process.pid + ".recovery.tmp";
+      fs.writeFileSync(temporary, entry.content);
+      fs.renameSync(temporary, absolute);
+    } else if (fs.existsSync(absolute)) {
+      try { fs.rmSync(absolute, { force: true }); } catch { /* best effort */ }
+    }
+  }
+  log("healthy configuration restored: " + snapshot.id + " (broken config backed up to " + backupDir + ")");
+  return { restored: true, id: snapshot.id, createdAt: snapshot.createdAt, backupDir, fileCount: Object.keys(files).length };
+}
+function recoveryPayload(message) {
+  let snapshot = null;
+  try {
+    const latest = latestHealthySnapshot(dshHomeForHost());
+    if (latest) snapshot = { id: latest.id, createdAt: latest.createdAt, fileCount: Object.keys(latest.files ?? {}).length };
+  } catch { snapshot = null; }
+  return { command: "recovery", message: String(message), snapshot, logPath: logFilePath };
+}
+function notifyRecoveryView(message) {
+  if (!currentView) return;
+  try {
+    currentView.badge = undefined;
+    currentView.webview.postMessage(recoveryPayload(message));
+  } catch { /* best effort */ }
+}
+function enterStartupRecovery(message) {
+  const text = String(message && message.message ? message.message : (message || "The DeepSeek Harness host failed to start."));
+  startupFailure = { message: text, at: Date.now() };
+  log("startup recovery shown: " + text.split("\n")[0]);
+  notifyRecoveryView(text);
+}
+function handleRecoveryRestore() {
+  const home = dshHomeForHost();
+  let result;
+  try {
+    result = restoreLatestHealthySnapshot(home);
+  } catch (error) {
+    enterStartupRecovery("Restoring the healthy configuration failed: " + String(error && error.message ? error.message : error));
+    return;
+  }
+  if (!result.restored) {
+    enterStartupRecovery("No healthy configuration snapshot is available yet. Retry startup, or check the host log.");
+    return;
+  }
+  log("recovery: restored " + result.id + " (" + result.fileCount + " files)");
+  startupFailure = null;
+  void restartHost();
+}
+function handleRepairPlugins() {
+  const home = dshHomeForHost();
+  let result;
+  try {
+    result = forceRepairBundledPlugins(home);
+  } catch (error) {
+    enterStartupRecovery("Repairing bundled plugins failed: " + String(error && error.message ? error.message : error));
+    return;
+  }
+  if (result.disabled) {
+    enterStartupRecovery("Bundled plugins are disabled by dsh.enableBakedPlugins. Enable it, or restore the healthy configuration.");
+    return;
+  }
+  log("recovery: repaired " + result.repaired + " bundled package(s)");
+  startupFailure = null;
+  try { if (typeof vscode.window.showInformationMessage === "function") void vscode.window.showInformationMessage("DSH: repaired " + result.repaired + " bundled package(s); restarting the host…"); } catch { /* best effort */ }
+  void restartHost();
+}
+async function handleCheckLocalService() {
+  const result = await probeProxyHealth({ attempts: 2, timeoutMs: 2500 });
+  if (result.ok) {
+    log("recovery: local service check ok");
+    try { if (typeof vscode.window.showInformationMessage === "function") void vscode.window.showInformationMessage("DSH: local service chain OK (proxy, token exchange and host web server respond)."); } catch { /* best effort */ }
+    return result;
+  }
+  const message = "DSH local service check failed: " + result.reason;
+  log("recovery: " + message);
+  try { if (typeof vscode.window.showWarningMessage === "function") void vscode.window.showWarningMessage("DSH: " + message); } catch { /* best effort */ }
+  enterStartupRecovery(message + ". The host may be running on another port or another process may be occupying the VS Code proxy port; check the DSH log.");
+  return result;
 }
 /**
  * Home-relative artifacts owned by plugins this build no longer ships. Their
@@ -1477,8 +1908,15 @@ function pruneRetiredArtifacts(home) {
  * where _hostdeps is NOT a node_modules dir — so bare-specifier deps (e.g.
  * a bundled plugin -> _hostdeps package) fail with ERR_MODULE_NOT_FOUND.
  */
-function copyReal(src, dest) {
-  try { if (fs.lstatSync(dest).isSymbolicLink()) fs.rmSync(dest, { recursive: true, force: true }); } catch { /* not present */ }
+function copyReal(src, dest, replace = false) {
+  try {
+    const current = fs.lstatSync(dest);
+    if (current.isSymbolicLink() || (replace && current.isDirectory())) {
+      fs.rmSync(dest, { recursive: true, force: true });
+    } else if (replace) {
+      fs.rmSync(dest, { force: true });
+    }
+  } catch { /* not present */ }
   fs.cpSync(src, dest, { recursive: true, force: true });
 }
 /**
@@ -1486,8 +1924,9 @@ function copyReal(src, dest) {
  * symlink/junction (stale pnpm `link:`). The fast-path marker only tracks
  * package versions, so it would otherwise skip the fix and keep the broken link.
  */
-function hasBundledLink(modules) {
+function hasBundledLink(modules, allowed = null) {
   for (const name of BUNDLED_PLUGINS) {
+    if (allowed && !allowed.has(name)) continue;
     const p = path.join(modules, ...name.split("/"));
     try { if (fs.lstatSync(p).isSymbolicLink()) return true; } catch { /* not transplanted yet */ }
   }
@@ -1539,7 +1978,7 @@ function packageDigest(dir) {
  * @param {string} modules the profile's node_modules dir
  * @returns {string[]} missing package names (empty when complete)
  */
-function missingBundledPackages(bundled, modules) {
+function missingBundledPackages(bundled, modules, allowed = null) {
   const missing = [];
   let entries;
   try { entries = fs.readdirSync(bundled); } catch { return missing; }
@@ -1552,15 +1991,20 @@ function missingBundledPackages(bundled, modules) {
       let subs;
       try { subs = fs.readdirSync(path.join(bundled, entry)); } catch { continue; }
       for (const sub of subs) {
-        if (!fs.existsSync(path.join(modules, entry, sub))) missing.push(entry + "/" + sub);
+        const name = entry + "/" + sub;
+        if (allowed && BUNDLED_PLUGINS.includes(name) && !allowed.has(name)) continue;
+        if (!fs.existsSync(path.join(modules, entry, sub))) missing.push(name);
       }
     } else if (!fs.existsSync(path.join(modules, entry))) {
+      if (allowed && BUNDLED_PLUGINS.includes(entry) && !allowed.has(entry)) continue;
       missing.push(entry);
     }
   }
   return missing;
 }
-function transplantBundledPlugins(profileDir) {
+function transplantBundledPlugins(profileDir, allowed = null, options = {}) {
+  const force = Boolean(options && options.force);
+  const allowedSet = allowed instanceof Set ? allowed : new Set(BUNDLED_PLUGINS);
   const bundled = path.join(__dirname, "..", "plugins", "bundled");
   if (!fs.existsSync(bundled)) return;
   const modules = path.join(profileDir, "node_modules");
@@ -1580,33 +2024,61 @@ function transplantBundledPlugins(profileDir) {
   // force-overwrite below still propagates it.
   const markerPath = path.join(modules, ".dsh-baked-marker.json");
   const fingerprint = {};
+  const targetPaths = {};
   const collect = (dir, prefix) => {
     for (const entry of fs.readdirSync(dir)) {
       const src = path.join(dir, entry);
       if (!fs.statSync(src).isDirectory()) continue;
       if (entry.startsWith("@")) { collect(src, prefix + entry + "/"); continue; }
       if (prefix === "" && entry === "_hostdeps") { collect(src, "_hostdeps/"); continue; }
+      const name = prefix + entry;
+      if (!prefix.startsWith("_hostdeps/") && BUNDLED_PLUGINS.includes(name) && !allowedSet.has(name)) continue;
       let v = "0";
       try { v = String(JSON.parse(fs.readFileSync(path.join(src, "package.json"), "utf8")).version ?? "0"); } catch { /* unversioned dir */ }
-      fingerprint[prefix + entry] = v + "+" + packageDigest(src);
+      fingerprint[name] = v + "+" + packageDigest(src);
+      const targetRelative = name.startsWith("_hostdeps/") ? name.slice("_hostdeps/".length) : name;
+      targetPaths[name] = path.join(modules, ...targetRelative.split("/"));
     }
   };
   collect(bundled, "");
   const extVersion = String(extensionContext?.extension?.packageJSON?.version ?? "unknown");
   let previous = null;
   try { previous = JSON.parse(fs.readFileSync(markerPath, "utf8")); } catch { /* first boot or wiped profile */ }
+  // Source fingerprints prove the extension's own bundled tree did not change.
+  // They say nothing about the COPY in <profile>/node_modules, which a plugin or
+  // agent can edit or delete. Record every target tree's digest as well so a
+  // damaged profile copy is re-materialized from the extension.
+  const previousTargets = (previous && typeof previous.targets === "object" && previous.targets) || {};
+  const targetDigestCache = new Map();
+  const targetDigestFor = (key) => {
+    if (targetDigestCache.has(key)) return targetDigestCache.get(key);
+    const target = targetPaths[key];
+    let digest = null;
+    if (target) {
+      try {
+        const current = fs.lstatSync(target);
+        if (current.isDirectory() && !current.isSymbolicLink()) digest = packageDigest(target);
+      } catch { /* missing target */ }
+    }
+    targetDigestCache.set(key, digest);
+    return digest;
+  };
+  const targetsCurrent = () => Object.keys(fingerprint).every((key) =>
+    typeof previousTargets[key] === "string" && previousTargets[key] === targetDigestFor(key));
   // Version/digest equality is NOT sufficient to skip: the marker attests that a
   // transplant RAN, never that every copy SUCCEEDED (each one swallows its error,
   // and the marker is written unconditionally). Without this existence check a
   // single transient copy failure leaves the profile advertising a bundle whose
   // package is absent — which aborts the whole host boot — and the marker then
   // suppresses every future retry.
-  const missing = missingBundledPackages(bundled, modules);
-  const hasLink = hasBundledLink(modules);
-  if (previous && previous.extVersion === extVersion && JSON.stringify(previous.packages) === JSON.stringify(fingerprint) && !hasLink && missing.length === 0) {
+  const missing = missingBundledPackages(bundled, modules, allowedSet);
+  const hasLink = hasBundledLink(modules, allowedSet);
+  if (!force && previous && previous.extVersion === extVersion && JSON.stringify(previous.packages) === JSON.stringify(fingerprint)
+    && !hasLink && missing.length === 0 && targetsCurrent()) {
     log("baked-in ecosystem plugins unchanged since last boot — transplant skipped (" + Object.keys(fingerprint).length + " packages)");
     return;
   }
+  if (force) log("baked-in transplant force-repairing " + Object.keys(fingerprint).length + " installed package tree(s)");
   if (missing.length) {
     log("baked-in transplant re-running: " + missing.length + " bundled package dir(s) missing from the profile node_modules (" + missing.slice(0, 6).join(", ") + (missing.length > 6 ? ", …" : "") + ")");
   }
@@ -1625,10 +2097,11 @@ function transplantBundledPlugins(profileDir) {
   // fingerprint but are FLATTENED into <modules>/<dep> on disk. A bundled-link
   // profile must NOT skip (the whole point of entering the transplant with a
   // link present is to replace it with real copies).
-  const canSkipCopy = (key, targetPath) => !hasLink && priorVersion !== ""
+  const canSkipCopy = (key, targetPath) => !force && !hasLink && priorVersion !== ""
     && !missing.includes(key)
     && previousPackages[key] === fingerprint[key]
-    && fs.existsSync(targetPath);
+    && previousTargets[key] !== undefined
+    && previousTargets[key] === targetDigestFor(key);
   let copied = 0;
   let skipped = 0;
   /** entry labels whose copy threw — reported below instead of being swallowed. */
@@ -1640,22 +2113,35 @@ function transplantBundledPlugins(profileDir) {
       const scope = path.join(bundled, entry);
       for (const sub of fs.readdirSync(scope)) {
         const key = entry + "/" + sub;
+        if (BUNDLED_PLUGINS.includes(key) && !allowedSet.has(key)) continue;
         if (canSkipCopy(key, path.join(modules, entry, sub))) { skipped++; continue; }
-        try { copyReal(path.join(scope, sub), path.join(modules, entry, sub)); copied++; } catch (error) { failed.push(key + " (" + String(error?.code ?? error?.message ?? error) + ")"); }
+        try { copyReal(path.join(scope, sub), path.join(modules, entry, sub), true); copied++; } catch (error) { failed.push(key + " (" + String(error?.code ?? error?.message ?? error) + ")"); }
       }
     } else {
+      if (BUNDLED_PLUGINS.includes(entry) && !allowedSet.has(entry)) continue;
       if (canSkipCopy(entry, path.join(modules, entry))) { skipped++; continue; }
-      try { copyReal(src, path.join(modules, entry)); copied++; } catch (error) { failed.push(entry + " (" + String(error?.code ?? error?.message ?? error) + ")"); }
+      try { copyReal(src, path.join(modules, entry), true); copied++; } catch (error) { failed.push(entry + " (" + String(error?.code ?? error?.message ?? error) + ")"); }
     }
   }
   // flatten _hostdeps/* so each dep is resolvable at <profile>/node_modules/<dep>
   const hostdeps = path.join(bundled, "_hostdeps");
   if (fs.existsSync(hostdeps)) {
+    const copyHostdep = (key, src, dest) => {
+      if (canSkipCopy(key, dest)) { skipped++; return; }
+      try { copyReal(src, dest, true); copied++; } catch (error) { failed.push(key + " (" + String(error?.code ?? error?.message ?? error) + ")"); }
+    };
     for (const entry of fs.readdirSync(hostdeps)) {
       const src = path.join(hostdeps, entry);
       if (!fs.statSync(src).isDirectory()) continue;
-      if (canSkipCopy("_hostdeps/" + entry, path.join(modules, entry))) { skipped++; continue; }
-      try { copyReal(src, path.join(modules, entry)); copied++; } catch (error) { failed.push(entry + " (" + String(error?.code ?? error?.message ?? error) + ")"); }
+      if (entry.startsWith("@")) {
+        for (const sub of fs.readdirSync(src)) {
+          const subSrc = path.join(src, sub);
+          try { if (!fs.statSync(subSrc).isDirectory()) continue; } catch { continue; }
+          copyHostdep("_hostdeps/" + entry + "/" + sub, subSrc, path.join(modules, entry, sub));
+        }
+      } else {
+        copyHostdep("_hostdeps/" + entry, src, path.join(modules, entry));
+      }
     }
   }
   // The marker attests a COMPLETE transplant, not merely a transplant attempt.
@@ -1664,8 +2150,18 @@ function transplantBundledPlugins(profileDir) {
   // copy "succeeded" but whose files were incomplete then survived every boot.
   // Never writing it after a failure costs one re-run and keeps the contract.
   if (failed.length === 0) {
-    try { fs.writeFileSync(markerPath, JSON.stringify({ extVersion, packages: fingerprint }, null, 2) + "\n"); } catch { /* best effort */ }
-  } else {
+    const targets = {};
+    targetDigestCache.clear();
+    for (const key of Object.keys(fingerprint)) {
+      const digest = targetDigestFor(key);
+      if (!digest) failed.push(key + " (target missing or linked)");
+      else targets[key] = digest;
+    }
+    if (failed.length === 0) {
+      try { fs.writeFileSync(markerPath, JSON.stringify({ extVersion, packages: fingerprint, targets }, null, 2) + "\n"); } catch { /* best effort */ }
+    }
+  }
+  if (failed.length) {
     log("baked-in transplant marker NOT written: " + failed.length + " entr(y/ies) failed — the next boot re-runs the transplant");
   }
   log("baked-in ecosystem plugins enabled into profile " + profileDir + " (" + copied + " copied, " + skipped
@@ -1678,6 +2174,23 @@ function transplantBundledPlugins(profileDir) {
   if (failed.length) {
     log("baked-in transplant INCOMPLETE: " + failed.length + " entr(y/ies) failed to copy — will retry on the next boot: " + failed.slice(0, 6).join(", ") + (failed.length > 6 ? ", …" : ""));
   }
+}
+
+/**
+ * Force-replace the installed bundled package copies in the web profile from
+ * this extension's own plugins/bundled tree. Uninstalled baked plugins stay
+ * uninstalled, and external third-party packages are never touched.
+ */
+function forceRepairBundledPlugins(home) {
+  const profileDir = path.join(home, "profiles", "web");
+  if (!bakedPluginsEnabled()) return { profileDir, repaired: 0, disabled: true };
+  const state = readBakedState(profileDir);
+  const installed = state
+    ? new Set(BUNDLED_PLUGINS.filter((name) => state.installed.includes(name)))
+    : new Set(BUNDLED_PLUGINS);
+  transplantBundledPlugins(profileDir, installed, { force: true });
+  log("bundled plugins force-repaired: " + installed.size + " installed package(s) in " + profileDir);
+  return { profileDir, repaired: installed.size, disabled: false };
 }
 
 /** Version of the DSH platform this build actually ships (the vendored tree). */
@@ -1803,6 +2316,7 @@ function probeGit(env, cwd) {
 function startHost(requestedPort = 0) {
   return new Promise((resolve, reject) => {
     const home = dshHomeForHost();
+    startupFailure = null;
     syncBakedPlugins(path.join(home, "profiles", "web"));
     retireLegacyAgentPresets(home);
     // Runs after syncBakedPlugins so scope directories it empties are removed in
@@ -1832,10 +2346,13 @@ function startHost(requestedPort = 0) {
       // and private to this deployment.
       DSH_DOCTOR_HOME: path.join(home, "doctor"),
       // dsh-vscode: the webview's portMapping only reaches the proxy's fixed
-      // port (hostPortFor), never the host's OS-assigned ephemeral one. Bundled
-      // plugins that build preview URLs must point at the proxy port — inject it
-      // explicitly (e.g. dsh-web-review reads DSH_PROXY_PORT for preview URLs).
+      // port (hostPortFor), never the host's OS-assigned ephemeral one. Preview
+      // plugins must point preview URLs at the proxy port, so expose it
+      // explicitly as DSH_PROXY_PORT.
       DSH_PROXY_PORT: String(hostPortFor()),
+      // dsh-annotate local patch: fixed loopback ports declared in the webview
+      // portMapping (webviewPortMapping) so its preview iframes are reachable.
+      DSH_ANNOTATE_PREVIEW_PORTS: previewPortsFor().join(","),
       // The directory-picker seam is pinned to the pure-JS `browse` pair by the
       // profile overlay (writeProfileOverlay), NOT by faking SSH_CONNECTION.
       // The adaptive resolver would otherwise pick the koffi NATIVE backend on
@@ -1889,7 +2406,16 @@ function startHost(requestedPort = 0) {
     log("host child pid " + child.pid + ", cwd " + hostCwd() + ", DSH_HOME " + env.DSH_HOME + (process.platform === "win32" ? " (spawn detached)" : " (spawn)"));
 
     let settled = false;
-    const settle = (fn, value) => { if (!settled) { settled = true; fn(value); } };
+    const startupSkippedBundles = new Set();
+    const settle = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      if (fn === reject && startupSkippedBundles.size > 0) {
+        const base = value && value.message ? value.message : String(value);
+        value = new Error(base + " [skipped bundles: " + [...startupSkippedBundles].join(", ") + "]");
+      }
+      fn(value);
+    };
 
     const onLine = (line) => {
       log("[host] " + line);
@@ -1909,6 +2435,10 @@ function startHost(requestedPort = 0) {
           ? exchangeToken(hostPort, appAuthority, hostToken).then((cookie) => { hostCookie = cookie; })
           : Promise.resolve();
         authenticated.then(() => {
+          if (hostToken && !hostCookie) {
+            settle(reject, new Error("DSH token exchange failed (no session cookie): the host is running but its web service rejected the launch token"));
+            return;
+          }
           stage("token exchanged");
           const authority = `127.0.0.1:${hostPortFor()}`;
           // Host readiness is the point where the shell navigates its iframe, so
@@ -1917,13 +2447,20 @@ function startHost(requestedPort = 0) {
           // first-open race: the iframe navigated against an unbinding port or a
           // half-composed plugin surface and that view never recovered.
           startAppProxy(hostPortFor()).then(
-            () => waitForClientSurface(path.join(home, "profiles", "web"), authority).then(
+            () => probeProxyHealth({ attempts: 20, intervalMs: 250, timeoutMs: 2000 }).then((health) => {
+              if (!health.ok) throw new Error("DSH local service check failed through the VS Code proxy: " + health.reason);
+              stage("local service check ok");
+              return waitForClientSurface(path.join(home, "profiles", "web"), authority);
+            }).then(
               (surface) => {
                 stage(`host ready (client surface ${surface.advertised} advertised)`);
                 // Off the boot path: reports which shipped client plugins the host
                 // did NOT mount, which is otherwise silent (a plugin whose inject is
                 // unsatisfied is skipped without logging anything).
                 void logClientSurface(path.join(home, "profiles", "web"), authority);
+                try { saveHealthySnapshot(home); } catch (error) { log("healthy snapshot exception: " + String(error)); }
+                noteProxySuccess();
+                startupFailure = null;
                 settle(resolve, hostPort);
               },
               (error) => settle(reject, error)
@@ -1958,7 +2495,14 @@ function startHost(requestedPort = 0) {
       stderrBuf += chunk.toString();
       let i;
       while ((i = stderrBuf.indexOf("\n")) >= 0) {
-        log("[host-err] " + stderrBuf.slice(0, i).replace(/\r$/, ""));
+        const errLine = stderrBuf.slice(0, i).replace(/\r$/, "");
+        log("[host-err] " + errLine);
+        const skip = /skipping profile bundle ("[^"]+"): (.+)$/.exec(errLine);
+        if (skip) {
+          const skipped = skip[1].slice(1, -1);
+          startupSkippedBundles.add(skipped);
+          log("recovery: noted skipped profile bundle " + skipped + " (" + skip[2] + ")");
+        }
         stderrBuf = stderrBuf.slice(i + 1);
       }
     });
@@ -2016,12 +2560,10 @@ async function recoverHostAfterExit() {
       try { view.webview.postMessage({ command: "reload", url: appUrl(hostPortFor()) }); } catch { /* best effort */ }
     }
   } catch (err) {
-    log("recover failed: " + String(err && err.message ? err.message : err));
-    if (currentView === view && view) {
-      view.badge = undefined;
-      // Last resort only: html swap may not paint, but the user still gets logs.
-      try { view.webview.html = errorHtml("The DeepSeek Harness host stopped and could not be restarted.", recentLog); } catch { /* best effort */ }
-    }
+    const message = err && err.message ? err.message : err;
+    log("recover failed: " + String(message));
+    if (view) view.badge = undefined;
+    enterStartupRecovery("The DeepSeek Harness host stopped and could not be restarted: " + String(message));
   }
 }
 
@@ -2048,7 +2590,11 @@ function ensureHost() {
   // The host binds an OS-assigned port: the STABLE port belongs to the
   // mediating proxy (see appUrl), which is what the webview's portMapping and
   // dsh.port describe.
-  if (!readyPromise) readyPromise = startHost(0);
+  if (!readyPromise) {
+    const attempt = startHost(0);
+    readyPromise = attempt;
+    attempt.catch(() => { if (readyPromise === attempt) readyPromise = null; });
+  }
   return readyPromise;
 }
 
@@ -2091,6 +2637,19 @@ function shellHtml(port) {
   <div id="boot-actions" style="display:none;margin-top:14px;gap:8px">
     <button id="boot-retry" style="padding:4px 10px">Reload interface</button>
     <button id="boot-restart" style="padding:4px 10px">Restart host</button>
+    <button id="boot-repair" style="padding:4px 10px">Repair bundled plugins</button>
+    <button id="boot-check" style="padding:4px 10px">Check local service</button>
+  </div>
+  <div id="boot-recovery" style="display:none;margin-top:14px;max-width:78%;text-align:center">
+    <div id="recovery-message" style="font-size:12px;color:var(--vscode-errorForeground);white-space:pre-wrap;word-break:break-word"></div>
+    <div id="recovery-snapshot" style="margin-top:8px;font-size:11px;opacity:.75"></div>
+    <div style="margin-top:12px;display:flex;gap:8px;justify-content:center">
+      <button id="recovery-restore" style="padding:4px 10px">Restore healthy config</button>
+      <button id="recovery-repair" style="padding:4px 10px">Repair bundled plugins</button>
+      <button id="recovery-check" style="padding:4px 10px">Check local service</button>
+      <button id="recovery-retry" style="padding:4px 10px">Retry start</button>
+      <button id="recovery-logs" style="padding:4px 10px">Show logs</button>
+    </div>
   </div>
 </div>
 <iframe id="app" title="DeepSeek Harness" src="about:blank"
@@ -2115,6 +2674,10 @@ function shellHtml(port) {
   const bootStatus = document.getElementById('boot-status');
   const bootError = document.getElementById('boot-error');
   const bootActions = document.getElementById('boot-actions');
+  const bootRecovery = document.getElementById('boot-recovery');
+  const recoveryMessage = document.getElementById('recovery-message');
+  const recoverySnapshot = document.getElementById('recovery-snapshot');
+  const recoveryRestore = document.getElementById('recovery-restore');
 
   // Phases the extension can advance. The shell keeps its own elapsed counter and
   // moves the phase text when the host reports progress, so a long cold start
@@ -2127,6 +2690,7 @@ function shellHtml(port) {
   let appRequested = false;
   let tickTimer = null;
   let watchdog = null;
+  let appReadyTimer = null;
   let loadFallbackTimer = null;
   let autoReloads = 0;
   let ready = false;
@@ -2139,11 +2703,34 @@ function shellHtml(port) {
   const stopWaiting = () => {
     if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
     if (watchdog) { clearTimeout(watchdog); watchdog = null; }
+    if (appReadyTimer) { clearTimeout(appReadyTimer); appReadyTimer = null; }
     if (loadFallbackTimer) { clearTimeout(loadFallbackTimer); loadFallbackTimer = null; }
   };
-  const hideBoot = () => { stopWaiting(); if (boot) boot.style.display = 'none'; };
+  const hideRecovery = () => { if (bootRecovery) bootRecovery.style.display = 'none'; };
+  const hideBoot = () => { stopWaiting(); hideRecovery(); if (boot) boot.style.display = 'none'; };
+  const showRecovery = (payload) => {
+    stopWaiting();
+    if (!boot || !bootRecovery) return;
+    boot.style.display = 'flex';
+    bootError.style.display = 'none';
+    bootActions.style.display = 'none';
+    bootTitle.textContent = 'DeepSeek Harness failed to start';
+    bootStage.textContent = '';
+    bootStatus.textContent = '';
+    recoveryMessage.textContent = String((payload && payload.message) || 'The DeepSeek Harness host failed to start.');
+    const snap = payload && payload.snapshot;
+    if (snap) {
+      recoverySnapshot.textContent = 'Last healthy snapshot: ' + snap.createdAt + ' (' + snap.fileCount + ' config files)';
+      recoveryRestore.disabled = false;
+    } else {
+      recoverySnapshot.textContent = 'No healthy configuration snapshot is available yet.';
+      recoveryRestore.disabled = true;
+    }
+    bootRecovery.style.display = 'block';
+  };
   const showError = (message) => {
     stopWaiting();
+    hideRecovery();
     bootError.textContent = String(message);
     bootError.style.display = 'block';
     bootActions.style.display = 'flex';
@@ -2158,6 +2745,15 @@ function shellHtml(port) {
     // that exactly ONE token param reaches pathname "/".
     const base = url ? String(url) : '${src}';
     appFrame.src = base + (base.indexOf('?') >= 0 ? '&' : '?') + 'ts=' + Date.now();
+    if (appReadyTimer) clearTimeout(appReadyTimer);
+    appReadyTimer = setTimeout(() => {
+      appReadyTimer = null;
+      if (ready) return;
+      report('dsh:watchdog-timeout', 'no app-ready after ' + Math.round(WATCHDOG_MS / 1000) + 's');
+      showError('The DeepSeek Harness host is running, but its interface did not become ready within ' +
+        Math.round(WATCHDOG_MS / 1000) + 's. This is usually a client plugin failure or a local service/port problem. ' +
+        'Use "Repair bundled plugins", then restart the host and reload the interface. Open the DSH log for the plugin error.');
+    }, WATCHDOG_MS);
   };
   // A watchdog is a RECORDING aid, not a reload trigger: without the forwarded
   // app-ready probe it cannot tell "slow interface" from "interface up but the
@@ -2176,6 +2772,7 @@ function shellHtml(port) {
   document.getElementById('boot-retry').addEventListener('click', () => {
     autoReloads = 0;
     ready = false;
+    hideRecovery();
     bootError.style.display = 'none';
     bootActions.style.display = 'none';
     bootTitle.textContent = 'Starting DeepSeek Harness…';
@@ -2184,8 +2781,42 @@ function shellHtml(port) {
     armWatchdog();
   });
   document.getElementById('boot-restart').addEventListener('click', () => report('restart'));
+  document.getElementById('boot-repair').addEventListener('click', () => {
+    report('dsh:repair-plugins');
+    bootStage.textContent = 'repairing bundled plugins…';
+  });
+  document.getElementById('boot-check').addEventListener('click', () => {
+    report('dsh:check-local-service');
+    bootStage.textContent = 'checking the DSH local service chain…';
+  });
+  document.getElementById('recovery-restore').addEventListener('click', () => report('dsh:recovery-restore'));
+  document.getElementById('recovery-repair').addEventListener('click', () => {
+    recoveryMessage.textContent = 'Repairing bundled plugins from this extension build…';
+    recoveryRestore.disabled = true;
+    report('dsh:repair-plugins');
+  });
+  document.getElementById('recovery-check').addEventListener('click', () => {
+    recoverySnapshot.textContent = 'Checking the DSH host, proxy and token exchange…';
+    report('dsh:check-local-service');
+  });
+  document.getElementById('recovery-retry').addEventListener('click', () => {
+    hideRecovery();
+    boot.style.display = 'flex';
+    bootTitle.textContent = 'Starting DeepSeek Harness…';
+    bootStage.textContent = stages.starting;
+    bootStatus.textContent = '0s';
+    bootError.style.display = 'none';
+    bootActions.style.display = 'none';
+    ready = false;
+    autoReloads = 0;
+    report('restart');
+  });
+  document.getElementById('recovery-logs').addEventListener('click', () => report('logs'));
 
-  appFrame.addEventListener('error', () => report('dsh:iframe-error'));
+  appFrame.addEventListener('error', () => {
+    report('dsh:iframe-error');
+    showError('The DSH interface frame failed to load from the local extension proxy. The host may be running, but the proxy/token path is broken. Use "Check local service" or restart the host.');
+  });
   appFrame.addEventListener('load', () => {
     if (!appRequested) return;
     report('dsh:iframe-load');
@@ -2197,7 +2828,8 @@ function shellHtml(port) {
       loadFallbackTimer = setTimeout(() => {
         if (ready) return;
         report('dsh:load-fallback', 'no app-ready within ' + Math.round(LOAD_FALLBACK_MS / 1000) + 's; showing the frame');
-        hideBoot();
+        bootStage.textContent = 'the interface has not reported ready yet…';
+        bootStatus.textContent = Math.round((Date.now() - t0) / 1000) + 's';
       }, LOAD_FALLBACK_MS);
     }
   });
@@ -2236,10 +2868,17 @@ function shellHtml(port) {
     // because resolve-time postMessages sent before this script runs are
     // silently dropped.
     if (data.command === 'reload') {
+      hideRecovery();
+      if (boot) boot.style.display = 'flex';
+      bootTitle.textContent = 'Starting DeepSeek Harness…';
+      bootError.style.display = 'none';
+      bootActions.style.display = 'none';
       report('dsh:reload-received');
       setPhase('rendering');
       navigateApp(data.url);
       armWatchdog();
+    } else if (data.command === 'recovery') {
+      showRecovery(data);
     } else if (data.command === 'stage' && data.stage && stages[data.stage]) {
       setPhase(data.stage);
     }
@@ -2281,7 +2920,7 @@ const provider = {
     // own "Starting…" overlay and the iframe is simply reloaded via
     // postMessage once the host is ready.
     const hp = hostPortFor();
-    view.webview.options = { enableScripts: true, portMapping: [{ webviewPort: hp, extensionHostPort: hp }] };
+    view.webview.options = { enableScripts: true, portMapping: webviewPortMapping() };
     view.badge = { tooltip: "Starting DeepSeek Harness…", value: 1 };
     view.webview.html = shellHtml(hp);
 
@@ -2308,23 +2947,28 @@ const provider = {
     withTimeout(ensureHost(), 90e3, "DSH host startup")
       .then((port) => showRealUi(port))
       .catch((err) => {
-        log("resolve startup failed: " + String(err && err.message ? err.message : err));
-        if (currentView !== view) return;
-        view.badge = undefined;
-        view.webview.html = errorHtml(err && err.message ? err.message : err, recentLog);
+        const message = err && err.message ? err.message : err;
+        log("resolve startup failed: " + String(message));
+        if (currentView === view) view.badge = undefined;
+        enterStartupRecovery(message);
       });
 
     view.webview.onDidReceiveMessage((msg) => {
       log("[webview] " + (msg.command || "msg") + (msg.detail ? " :: " + msg.detail : ""));
-      if (msg.command === "dsh:shell-ready" && hostPort > 0) {
-        // Deterministic warm-start handshake. The resolve-time postMessage
-        // races the webview content load — messages posted before the shell
-        // script runs are silently dropped, which is why the first open of an
-        // already-running host stayed dead until a tab switch re-resolved the
-        // view. The shell reports ready only AFTER its script runs, so
-        // replying here always reaches a listening shell.
-        view.badge = undefined;
-        bounceShellIframe("shell-ready handshake");
+      if (msg.command === "dsh:shell-ready") {
+        if (startupFailure) {
+          view.badge = undefined;
+          try { view.webview.postMessage(recoveryPayload(startupFailure.message)); } catch { /* best effort */ }
+        } else if (hostPort > 0) {
+          // Deterministic warm-start handshake. The resolve-time postMessage
+          // races the webview content load — messages posted before the shell
+          // script runs are silently dropped, which is why the first open of an
+          // already-running host stayed dead until a tab switch re-resolved the
+          // view. The shell reports ready only AFTER its script runs, so
+          // replying here always reaches a listening shell.
+          view.badge = undefined;
+          bounceShellIframe("shell-ready handshake");
+        }
       }
       // Panel-side progress and failure reports, forwarded by the shell from
       // the injected probe inside the DSH page. They exist so a first open can
@@ -2346,6 +2990,9 @@ const provider = {
       if (msg.command === "dsh:load-fallback") {
         stage("webview load fallback: " + (msg.detail || ""));
       }
+      if (msg.command === "dsh:recovery-restore") void handleRecoveryRestore();
+      if (msg.command === "dsh:repair-plugins") void handleRepairPlugins();
+      if (msg.command === "dsh:check-local-service") void handleCheckLocalService();
       if (msg.command === "restart") void restartHost();
       if (msg.command === "logs") { if (output) output.show(); }
     });
@@ -2367,6 +3014,7 @@ const provider = {
 /** Kill the host; the live view (if any) re-attaches to the fresh instance. */
 async function restartHost() {
   shutdownRequested = true;
+  startupFailure = null;
   const old = host;
   host = null;
   hostPort = 0;
@@ -2402,10 +3050,10 @@ async function restartHost() {
       try { view.webview.postMessage({ command: "reload", url: appUrl(hostPortFor()) }); } catch { /* best effort */ }
     }
   } catch (err) {
-    if (currentView === view) {
-      view.badge = undefined;
-      log("restart failed: " + String(err && err.message ? err.message : err));
-    }
+    const message = err && err.message ? err.message : err;
+    if (currentView === view) view.badge = undefined;
+    log("restart failed: " + String(message));
+    enterStartupRecovery("The DeepSeek Harness host could not be restarted: " + String(message));
   }
 }
 
@@ -2427,6 +3075,12 @@ async function activate(context) {
   // not reconstructible from the lines that follow.
   log(`=== dsh-vscode ${context.extension?.packageJSON?.version ?? "?"} | ${new Date().toISOString()} ===`);
   log(`extension path: ${context.extensionPath}`);
+  try {
+    await selectEffectiveProxyPort();
+  } catch (error) {
+    log("proxy port selection failed: " + String(error && error.message ? error.message : error));
+    effectiveProxyPort = configuredHostPort();
+  }
   // Before the first host boot: if the publisher id changed, the new
   // globalStorage folder is empty while sessions/settings still live under the
   // old publisher. Copy them forward once so an upgrade does not look like a
@@ -2436,6 +3090,7 @@ async function activate(context) {
   log(`DSH_HOME: ${dshHomeForHost()}`);
   log(`cwd: ${hostCwd()}`);
   log(`dsh.port: ${hostPortFor()} | baked plugins: ${String(vscode.workspace.getConfiguration("dsh").get("enableBakedPlugins"))}`);
+  if (hostPortFor() !== configuredHostPort()) log(`dsh.port: configured ${configuredHostPort()} was busy; using effective ${hostPortFor()}`);
   // Register the provider with the portMapping baked into the view's own
   // webviewOptions at creation time. This is the level at which VS Code fuses
   // webview.options into a WebviewView; setting it later via view.webview.options
@@ -2447,7 +3102,7 @@ async function activate(context) {
   const providerHandle = vscode.window.registerWebviewViewProvider(VIEW_ID, provider, {
     webviewOptions: {
       enableScripts: true,
-      portMapping: [{ webviewPort: hp, extensionHostPort: hp }]
+      portMapping: webviewPortMapping()
     }
   });
   const open = vscode.commands.registerCommand("dsh.open", () => void openView());
@@ -2484,17 +3139,40 @@ async function activate(context) {
     void vscode.window.showInformationMessage("DSH: " + status);
     if (status.startsWith("migrated")) void restartHost();
   });
-  // A plugin's cordis config is read when the plugin is applied, so a settings
-  // change only takes effect on a fresh host. Killing the running one is enough:
-  // a live view re-attaches through restartHost, and a hidden view re-forks with
-  // the new overlay on its next resolve.
-  const settingsWatcher = vscode.workspace.onDidChangeConfiguration?.((event) => {
-    if (!event.affectsConfiguration("dsh.modlensFamilies")) return;
-    log("dsh.modlensFamilies changed -> restarting the host so the new overlay applies");
-    void restartHost();
+  const restoreBaked = vscode.commands.registerCommand("dsh.restoreBakedPlugins", async () => {
+    try {
+      const result = restoreBakedPlugins(dshHomeForHost());
+      log("restore bundled plugins: " + BUNDLED_PLUGINS.length + " packages in " + result.profileDir);
+      void vscode.window.showInformationMessage(
+        result.globalEnabled
+          ? "DSH: restored " + BUNDLED_PLUGINS.length + " bundled plugins."
+          : "DSH: restored " + BUNDLED_PLUGINS.length + " bundled plugins. Enable dsh.enableBakedPlugins to mount them."
+      );
+      await restartHost();
+      if (!currentView) await ensureHost();
+    } catch (error) {
+      const message = String(error && error.message ? error.message : error);
+      log("restore bundled plugins failed: " + message);
+      void vscode.window.showWarningMessage("DSH: failed to restore bundled plugins: " + message);
+    }
   });
-  const subscriptions = [providerHandle, open, restart, browser, logs, migrate];
-  if (settingsWatcher) subscriptions.push(settingsWatcher);
+  const recover = vscode.commands.registerCommand("dsh.recover", () => { handleRepairPlugins(); });
+  const restoreHealthy = vscode.commands.registerCommand("dsh.restoreHealthyConfig", () => { handleRecoveryRestore(); });
+  let configListener;
+  if (typeof vscode.workspace.onDidChangeConfiguration === "function") {
+    configListener = vscode.workspace.onDidChangeConfiguration((event) => {
+      if (!event.affectsConfiguration("dsh.enableBakedPlugins")) return;
+      log("dsh.enableBakedPlugins changed; restarting host");
+      void (async () => {
+        await restartHost();
+        if (!currentView) {
+          await ensureHost().catch((err) => log("host start after config change failed: " + String(err && err.message ? err.message : err)));
+        }
+      })();
+    });
+  }
+  const subscriptions = [providerHandle, open, restart, browser, logs, migrate, restoreBaked, recover, restoreHealthy];
+  if (configListener) subscriptions.push(configListener);
   context.subscriptions.push(...subscriptions);
 
   if (vscode.workspace.getConfiguration("dsh").get("openOnStartup") === true) {
@@ -2512,7 +3190,11 @@ async function activate(context) {
     log("pre-warming host");
     ensureHost().then(
       () => stage("pre-warm ok"),
-      (err) => log("pre-warm failed: " + String(err && err.message ? err.message : err))
+      (err) => {
+        const message = err && err.message ? err.message : err;
+        log("pre-warm failed: " + String(message));
+        if (!shutdownRequested) enterStartupRecovery(message);
+      }
     );
   }, 1000);
   stage("activate done, panel window free");
@@ -2540,4 +3222,28 @@ async function deactivate() {
   });
 }
 
-module.exports = { activate, deactivate };
+module.exports = {
+  activate,
+  deactivate,
+  __test: {
+    syncBakedPlugins,
+    restoreBakedPlugins,
+    readBakedState,
+    saveHealthySnapshot,
+    restoreLatestHealthySnapshot,
+    latestHealthySnapshot,
+    recoveryPayload,
+    shellHtml,
+    forceRepairBundledPlugins,
+    transplantBundledPlugins,
+    selectEffectiveProxyPort,
+    portIsAvailable,
+    probeProxyHealth,
+    configuredHostPort,
+    hostPortFor,
+    startAppProxy,
+    stopAppProxy,
+    handleRepairPlugins,
+    handleCheckLocalService
+  }
+};

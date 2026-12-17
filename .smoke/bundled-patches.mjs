@@ -16,24 +16,6 @@ const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace
 
 const PATCHES = [
   {
-    why: "the client CALLS contribution.description(), so a string fails the whole '/' command source",
-    file: "plugins/bundled/@canglongcl/dsh-web-review/lib/client-official.js",
-    applied: 'description: () => t("command.skills.description")',
-    reverted: 'description: t("command.skills.description"),'
-  },
-  {
-    why: "0.2.2 removed ctx.layout.closeDetails; an unguarded call throws when 'open preview' runs from the annotation dock (the other call site is already inside try/catch, so it is not a usable reverse marker)",
-    file: "plugins/bundled/@canglongcl/dsh-web-review/lib/client-official.js",
-    applied: "ctx.layout.closeDetails?.();",
-    reverted: null
-  },
-  {
-    why: "0.2.2's session format v4 refuses a producer-owned source of kind 'plugin' ('format v4 message requires a producer-owned source kind'); the annotation draft must be persisted as the plugin that wrote it",
-    file: "plugins/bundled/@canglongcl/dsh-web-review/lib/index.js",
-    applied: 'kind: "plugin:dsh-web-review",',
-    reverted: 'kind: "plugin",'
-  },
-  {
     why: "same v4 admission rule: the first-step reminder message cannot be committed with kind 'plugin'",
     file: "plugins/bundled/dsh-zh-kit/lib/index.js",
     applied: "kind: `plugin:${name}`",
@@ -46,10 +28,28 @@ const PATCHES = [
     reverted: null
   },
   {
-    why: "the ppt-master preset declaration is owned by the generated @dsh-vscode/presets bundle; the package itself stays a bundle-only shell, and an upstream restore of its own insert row would duplicate id ppt-master",
-    file: "plugins/bundled/dsh-ppt-master/cordis.patch.yml",
-    applied: "BUNDLE-ONLY SHELL",
-    reverted: "name: '@deepseek-ai/dsh-agent-preset'"
+    why: "dsh-annotate previews must bind the fixed loopback ports that the VS Code webview portMapping exposes (0.4.9)",
+    file: "plugins/bundled/dsh-annotate/lib/index.js",
+    applied: "DSH_ANNOTATE_PREVIEW_PORTS",
+    reverted: null
+  },
+  {
+    why: "dsh-annotate static pages cover nested workspace HTML and understand Windows file: URLs (0.4.12)",
+    file: "plugins/bundled/dsh-annotate/lib/index.js",
+    applied: "Node's file URL parser keeps a leading slash before a Windows drive",
+    reverted: null
+  },
+  {
+    why: "dsh-annotate opens sidebar HTML tabs directly from better-sidebar and resolves them against the session cwd (0.4.12)",
+    file: "plugins/bundled/dsh-annotate/lib/client.js",
+    applied: "betterSidebarService.registerTabAction",
+    reverted: null
+  },
+  {
+    why: "better-sidebar tab actions expose the resolved file path and session cwd to plugins such as dsh-annotate (0.4.12)",
+    file: "plugins/bundled/dsh-better-sidebar/lib/client.js",
+    applied: "absolute: path === \"\" ? \"\" : resolveSidebarPath(scope.cwd, path),",
+    reverted: null
   }
 ];
 

@@ -44,11 +44,12 @@ const PRESERVED = [
   ["sessions/--D-proj--/session-aaaa/session.jsonl.zstd", "PRETEND-ZSTD"],
   ["storages/workspace.json", "{}\n"],
   ["attachments/v1/blob", "attachment-bytes"],
-  // active plugin state (dsh-undo-plugin and the still-shipped presets)
+  // active plugin / preset runtime state
   ["rollback-undo/undo/state.json", '{"snapshots":["s1"]}\n'],
   ["rollback-archive/index.json", '{"archived":1}\n'],
-  // leftover-looking but ambiguous: holds user data / is read by a live preset,
-  // so it is deliberately NOT in the quarantine allowlist.
+  // leftover-looking but ambiguous: holds user data (including runtime state
+  // written by the now-retired router preset), so it is deliberately NOT in the
+  // quarantine allowlist.
   ["task-board/ledger-v2.json", '{"cards":["mine"]}\n'],
   ["router-standard/stages.json", '{"stage":0}\n'],
   // A user's OWN legacy preset directory: the extension only removes the three
@@ -100,7 +101,7 @@ link(path.join(PROFILE_FALLBACK, "@deepseek-ai", "dsh-client-ui-slots"),
 
 // (d) profile manifest with stale dependencies + one the user added themselves
 write(path.join(WEB, "package.json"), JSON.stringify({
-  dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } },
+  dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@dsh-vscode/presets", "dsh-ppt-master", "@canglongcl/dsh-web-review"] } },
   dependencies: {
     "dsh-free-search": "^0.4.17",                                                   // retired plugin
     "dsh-zh-kit": "link:" + path.join(ROOT, "plugins", "bundled", "dsh-zh-kit"),    // self link: (bundled plugin)
@@ -113,11 +114,29 @@ write(path.join(WEB, "package.json"), JSON.stringify({
 // the bundled dsh-ssh, so it can no longer serve as the "empty scope" fixture.
 mkdir(path.join(WEB_MODULES, "@stale-scope"));                                          // empty scope dir
 write(path.join(WEB_MODULES, "@dsh-vscode", "stale-bridge.pnpm-old", "package.json"), "{}\n");
-write(path.join(WEB_MODULES, "@canglongcl", ".ignored_dsh-web-review", "package.json"), "{}\n");
+write(path.join(WEB_MODULES, "@canglongcl", ".ignored_removed-preview", "package.json"), "{}\n");
 write(path.join(WEB_MODULES, "dsh-memory-evolve", "package.json"), '{"name":"dsh-memory-evolve"}\n'); // RETIRED plugin: REMOVE
 write(path.join(WEB_MODULES, "user-installed-plugin", "package.json"), '{"name":"user-installed-plugin"}\n'); // real dir, no list mentions it: KEEP
 write(path.join(WEB, "cordis.patch.yml"), "[]\n");
 write(path.join(WEB, "cordis.patch.yml.bak-plugin-manager"), "- id: x\n");
+
+// (f) 0.4.4-era profiles carried the bundled presets (router-standard /
+// router-spec / ppt-master) in `bundles` and their transplanted trees in
+// node_modules. 0.4.5 retires them: the manifest names and package dirs must be
+// pruned on boot, while user state below stays untouched.
+const RETIRED_PRESET_PACKAGES = [
+  "@dsh-vscode/presets",
+  "dsh-ppt-master",
+  "dsh-preset-router-standard-bootstrap",
+  "dsh-preset-router-standard-gitbash",
+  "dsh-preset-router-spec-bootstrap"
+];
+for (const name of RETIRED_PRESET_PACKAGES) {
+  write(path.join(WEB_MODULES, ...name.split("/"), "package.json"), JSON.stringify({ name, version: "0.0.0-legacy" }) + "\n");
+}
+
+// (g) 0.4.7-era profiles carried the bundled web-preview plugin; 0.4.8 retires it.
+write(path.join(WEB_MODULES, "@canglongcl", "dsh-web-review", "package.json"), JSON.stringify({ name: "@canglongcl/dsh-web-review", version: "0.6.0" }) + "\n");
 
 // ------------------------------------------------------------------- the stub
 const disposable = { dispose() {} };
@@ -182,13 +201,19 @@ const isLink = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch {
   check("legacy baked agent-preset directory removed", !exists(path.join(HOME, ".agent-presets", "router-standard")));
   check("a user's own agent-preset directory survives", exists(path.join(HOME, ".agent-presets", "user-own", "agent.cordis.yml")));
   check("*.pnpm-old removed", !exists(path.join(WEB_MODULES, "@dsh-vscode", "stale-bridge.pnpm-old")));
-  check(".ignored_* removed", !exists(path.join(WEB_MODULES, "@canglongcl", ".ignored_dsh-web-review")));
+  check(".ignored_* removed", !exists(path.join(WEB_MODULES, "@canglongcl", ".ignored_removed-preview")));
   check("cordis.patch.yml.bak-* removed", !exists(path.join(WEB, "cordis.patch.yml.bak-plugin-manager")));
 
   const manifest = JSON.parse(fs.readFileSync(path.join(WEB, "package.json"), "utf8"));
   check("retired profile dependency removed", !("dsh-free-search" in (manifest.dependencies ?? {})));
   check("self `link:` profile dependency removed", !("dsh-zh-kit" in (manifest.dependencies ?? {})));
   check("user's own dependency kept", (manifest.dependencies ?? {})["some-user-plugin"] === "^1.0.0");
+  for (const name of RETIRED_PRESET_PACKAGES) {
+    check(`retired preset bundle pruned: ${name}`, !(manifest.dsh?.profile?.bundles ?? []).includes(name));
+    check(`retired preset package removed: ${name}`, !exists(path.join(WEB_MODULES, ...name.split("/"))));
+  }
+  check("retired web-review bundle pruned", !(manifest.dsh?.profile?.bundles ?? []).includes("@canglongcl/dsh-web-review"));
+  check("retired web-review package removed", !exists(path.join(WEB_MODULES, "@canglongcl", "dsh-web-review")));
 
   console.log("\nstill intact");
   // Narrow-rule invariants: only DANGLING links may go.

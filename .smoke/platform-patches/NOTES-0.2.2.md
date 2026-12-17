@@ -218,3 +218,52 @@ evidence and the change each needs:
 - **Model-capability UI**: dropped as superseded (§1). Only the "persist immediately" UX differs.
 - The manifest `_comment` records the two dropped 0.1.5 patches, the retired persistence patch and
   the superseded UI edit so a future `apply`/review cannot silently reintroduce them.
+
+---
+
+## 6. 0.4.6 → 0.4.7: baked plugins are real installed plugins and are controllable
+
+Store files:
+
+- `dsh-plugin-manager/lib/index.js` (package `@deepseek-ai/dsh-plugin-manager`, expected
+  `0.2.2-rc.2`; the 10th stored file / 9th patch group).
+- `dsh-client-ui-plugin-manager/lib/client.js` (package
+  `@deepseek-ai/dsh-client-ui-plugin-manager`, expected `0.2.2-rc.2`; the 9th stored file /
+  8th patch group).
+
+Why: the stock Host's `readBundles` sets `installed = Object.keys(manifest.dependencies).includes(name)`,
+while bundled plugins live in `dsh.profile.bundles` and are transplanted into profile
+`node_modules`. The stock Installed plugins group filters on `installed || official || error`,
+so bundled plugins (`dsh-mnemon`, `@linxin666/dsh-ssh`, ...) disappeared; 0.4.6 only made
+them visible read-only. They must behave like installed bundles: switchable and uninstallable.
+
+Host patch: the extension writes `<profile>/.dsh-vscode-baked.json` (v1:
+`known`/`installed`/`enabled`/`globalEnabled`; never package.json dependencies, because pnpm
+does not manage transplanted trees and `pruneRetiredArtifacts` prunes `link:` dependencies).
+When `globalEnabled !== false`, `readBundles` unions `installed` into the names and reports
+these extension-bundled entries as `removable` when enabled or installed in the state file,
+without claiming `installed === true` (so no pnpm update path opens). `setBundleEnabled` mirrors
+the toggle into `state.enabled`; `removeBundle` for an extension-bundled entry drops the name
+from `state.installed`/`state.enabled` and deletes only its profile `node_modules` tree after
+the stock stop-profile/bundle-in-use checks. Dependency-backed bundles retain the pnpm path,
+and removing one also deletes its name from the state file. The state file is written
+atomically with `writeFileAtomic`. Turning `dsh.enableBakedPlugins` off makes the host ignore
+the state file so the stock read-only visibility cannot resurrect.
+
+Client patch: the `listed` filter adds `pkg.removable` (stock predicate is `installed ||
+official || error`); the 0.4.6 `isBundledProfile` read-only branch is removed, so
+`PackageCard` and `PackageDetail` keep the stock `EnableSwitch` and uninstall button
+(disabled only by `removable` / `readOnlyReason`). Rows, configuration, status and metadata
+errors stay usable. Nothing changes for real dependencies (e.g. `dsh-undo-savepoint`) or
+official bundles.
+
+Known stock limitation kept: without HMR, uninstall of a bundle that started with the current
+host is refused by the stock `stop-profile` guard. Disable the plugin, restart the host
+(`Restart Host`), then uninstall; the uninstall after restart only edits the extension state
+and removes the package directory. Enabling persists in the state file and the manifest.
+
+Guards: `python .smoke/platform-patches.py verify` (byte check + package version),
+`.smoke/ui-boot-test.mjs` (real browser: installed group lists bundled entries, switch and
+uninstall button present/enabled, zero console errors), `.smoke/baked-state-test.cjs`
+(toggle/uninstall/restart persistence). `pack.py` runs the verify before packaging. Re-apply
+after a vendor rebuild: `python .smoke/platform-patches.py apply`.
