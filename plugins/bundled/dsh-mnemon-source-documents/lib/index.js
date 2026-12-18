@@ -5,10 +5,12 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import z from "@deepseek-ai/schemastery";
 import { createHash, randomUUID } from "node:crypto";
 import { COMPOSABLE_MEMORY_API_VERSION } from "dsh-mnemon/contracts";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 //#region src/config.ts
 const Config = z.object({
 	dataDir: z.string(),
+	bm25Recall: z.boolean(),
+	bm25IndexPush: z.boolean(),
 	limitBytes: z.number().step(1).min(1).max(1073741824)
 });
 function documentsSourceConfig(value, instanceKey) {
@@ -17,12 +19,13 @@ function documentsSourceConfig(value, instanceKey) {
 	if (!isAbsolute(dataDir)) throw new Error("Documents Source dataDir must be absolute");
 	return {
 		dataDir,
-		limitBytes: config.limitBytes ?? 10485760
+		limitBytes: config.limitBytes ?? 10485760,
+		bm25Recall: config.bm25Recall ?? false,
+		bm25IndexPush: config.bm25IndexPush ?? false
 	};
 }
 //#endregion
 //#region src/search-tokens.ts
-/** Small deterministic tokenizer shared by local Document and Native recovery. */
 function lexicalSearchTokens(value, maximum = 64) {
 	const normalized = value.normalize("NFKC").toLocaleLowerCase();
 	const tokens = [];
@@ -37,7 +40,6 @@ function lexicalSearchTokens(value, maximum = 64) {
 	}
 	return [...new Set(tokens)].slice(0, maximum);
 }
-/** Require broader coverage only after a query is focused enough to support it. */
 function lexicalRequiredMatchCount(tokens) {
 	if (tokens.length === 0) return 0;
 	if (tokens.length < 4) return 1;
@@ -49,6 +51,8 @@ const MAX_DOCUMENT_BYTES = 2097152;
 const LOCK_TIMEOUT_MS = 5e3;
 const LOCK_RETRY_MS = 20;
 const MAX_EXCERPT_CACHE_ENTRIES = 2048;
+const INDEX_EXCERPT_READ_BYTES = 16384;
+const LEGACY_MANAGED_PREFIX = [".mnemon", DOCUMENTS_DIRECTORY].join("/");
 var DocumentCapacityError = class extends Error {
 	projected;
 	limit;
@@ -92,10 +96,16 @@ function unique(values, maximum) {
 function hash(value) {
 	return createHash("sha256").update(value).digest("hex");
 }
-function indexRevision(index) {
+function indexRevision(index, scope = "management") {
+	const documents = index.documents.map((record) => {
+		const normalized = parseRecord(record);
+		if (scope === "management") return normalized;
+		const { lastAccessedAt: _access, ...projected } = normalized;
+		return projected;
+	});
 	return hash(JSON.stringify({
 		version: index.version,
-		documents: index.documents.map(parseRecord)
+		documents
 	}));
 }
 function copyIndex(index) {
@@ -146,9 +156,24 @@ function excerpt(content, maximum = 220) {
 	const normalized = content.replace(/[#>*_`\[\]]/gu, "").replace(/\s+/gu, " ").trim();
 	return normalized.length <= maximum ? normalized : `${normalized.slice(0, maximum - 1)}…`;
 }
-/** Include ctime and identity so restored mtimes and atomic replacements miss. */
 function diskIdentity(stat) {
 	return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.mode}`;
+}
+function needsIndexExcerpt(record) {
+	return record.status === "active" && record.description.trim() === "";
+}
+function readIndexExcerpt(path, identity) {
+	const descriptor = openSync(path, "r");
+	try {
+		if (diskIdentity(fstatSync(descriptor, { bigint: true })) !== identity) return "";
+		const buffer = Buffer.allocUnsafe(INDEX_EXCERPT_READ_BYTES);
+		const bytes = readSync(descriptor, buffer, 0, buffer.length, 0);
+		const prefix = new TextDecoder().decode(buffer.subarray(0, bytes), { stream: bytes === buffer.length }).replace(/\r\n/gu, "\n");
+		if (prefix.startsWith("---\n") && !prefix.includes("\n---\n", 4)) return "";
+		return excerpt(documentBody(prefix));
+	} finally {
+		closeSync(descriptor);
+	}
 }
 function sleepSync(milliseconds) {
 	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
@@ -179,7 +204,19 @@ function parseRecord(value) {
 		memoryBodyIds: value.memoryBodyIds.filter((entry) => typeof entry === "string")
 	};
 }
-/** Project-scoped control plane for managed active and cold document copies. */
+function codedError(code, message) {
+	return Object.assign(new Error(message), { code });
+}
+function workspaceIdentity(root) {
+	try {
+		const stat = statSync(root, { bigint: true });
+		return stat.isDirectory() ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : void 0;
+	} catch (error) {
+		const code = error.code;
+		if (code === "ENOENT" || code === "ENOTDIR") return void 0;
+		throw error;
+	}
+}
 var DocumentController = class {
 	limitBytes;
 	now;
@@ -191,19 +228,24 @@ var DocumentController = class {
 	indexPath;
 	lockPath;
 	managedRelativePrefix;
+	managedRoot;
 	queue = Promise.resolve();
 	excerpts = /* @__PURE__ */ new Map();
+	indexExcerpts = /* @__PURE__ */ new Map();
+	searchDocuments = /* @__PURE__ */ new Map();
+	recordMeta = /* @__PURE__ */ new Map();
 	indexCache;
 	indexRevisions = /* @__PURE__ */ new WeakMap();
 	constructor(workspaceRoot, limitBytes = DOCUMENTS_ACTIVE_LIMIT_BYTES, now = () => /* @__PURE__ */ new Date(), storageRoot) {
 		this.limitBytes = limitBytes;
 		this.now = now;
 		this.workspaceRoot = resolve(workspaceRoot);
-		if (!existsSync(this.workspaceRoot) || !statSync(this.workspaceRoot).isDirectory()) throw new Error(`document workspace is unavailable: ${this.workspaceRoot}`);
+		if (workspaceIdentity(this.workspaceRoot) === void 0) throw codedError("workspace-unavailable", `document workspace is unavailable: ${this.workspaceRoot}`);
 		if (!Number.isSafeInteger(limitBytes) || limitBytes < 1) throw new Error("active document limit must be a positive integer");
 		this.storageRoot = storageRoot === void 0 ? join(this.workspaceRoot, ".mnemon") : resolve(storageRoot);
-		this.managedRelativePrefix = storageRoot === void 0 ? [".mnemon", DOCUMENTS_DIRECTORY].join("/") : DOCUMENTS_DIRECTORY;
+		this.managedRelativePrefix = storageRoot === void 0 ? LEGACY_MANAGED_PREFIX : DOCUMENTS_DIRECTORY;
 		this.directory = join(this.storageRoot, DOCUMENTS_DIRECTORY);
+		this.managedRoot = `${resolve(this.directory)}${sep}`;
 		this.activeDirectory = join(this.directory, "active");
 		this.archivedDirectory = join(this.directory, "archived");
 		this.indexPath = join(this.directory, DOCUMENTS_INDEX_FILE);
@@ -213,9 +255,17 @@ var DocumentController = class {
 	snapshot() {
 		return this.withLock(() => this.snapshotUnlocked(this.readIndex()));
 	}
-	/** Source facts and read-grant membership need metadata, not every document body. */
-	catalog() {
-		return this.withLock(() => this.snapshotUnlocked(this.readIndex(), false));
+	catalog(includeIndexExcerpts = false) {
+		return this.withLock(() => {
+			const index = this.readIndex();
+			const snapshot = this.snapshotUnlocked(index, includeIndexExcerpts ? "index" : false);
+			const projectionRevision = this.indexCache?.projectionRevision ?? indexRevision(index, "projection");
+			if (this.indexCache) this.indexCache.projectionRevision = projectionRevision;
+			return {
+				...snapshot,
+				projectionRevision
+			};
+		});
 	}
 	revision() {
 		return this.withLock(() => this.revisionOf(this.readIndex()));
@@ -290,16 +340,21 @@ var DocumentController = class {
 		const operation = this.queue.then(() => this.withLock(() => {
 			const index = this.readIndex();
 			const normalized = query.trim().normalize("NFKC").toLocaleLowerCase();
-			const tokens = lexicalSearchTokens(normalized);
+			const tokens = normalized === "" ? [] : lexicalSearchTokens(normalized);
 			const requiredTokenMatches = lexicalRequiredMatchCount(tokens);
 			const includeArchived = options.includeArchived === true;
 			const limit = Math.max(1, Math.min(50, Math.trunc(options.limit ?? 20)));
 			const allowedIds = options.allowedIds === void 0 ? void 0 : new Set(options.allowedIds);
-			const ranked = index.documents.filter((record) => allowedIds === void 0 || allowedIds.has(record.id)).filter((record) => includeArchived || record.status === "active").map((record) => {
-				const view = this.view(record);
-				const title = view.title.normalize("NFKC").toLocaleLowerCase();
-				const description = view.description.normalize("NFKC").toLocaleLowerCase();
-				const content = view.content.normalize("NFKC").toLocaleLowerCase();
+			const candidates = [];
+			for (const record of index.documents) {
+				if (allowedIds !== void 0 && !allowedIds.has(record.id)) continue;
+				if (!includeArchived && record.status !== "active") continue;
+				const body = this.searchEntry(record);
+				if (body === void 0) continue;
+				const meta = this.metaFor(record);
+				const title = meta.normalizedTitle;
+				const description = meta.normalizedDescription;
+				const content = body.normalizedContent;
 				let score = normalized === "" ? 1 : title.includes(normalized) ? 12 : description.includes(normalized) ? 7 : content.includes(normalized) ? 4 : 0;
 				let tokenMatches = 0;
 				for (const token of tokens) {
@@ -309,25 +364,35 @@ var DocumentController = class {
 					if (titleMatch || descriptionMatch || contentMatch) tokenMatches += 1;
 					score += titleMatch ? 4 : descriptionMatch ? 2 : contentMatch ? 1 : 0;
 				}
-				return {
-					result: {
-						...view,
-						score
-					},
-					tokenMatches
-				};
-			}).filter((candidate) => normalized === "" || candidate.result.score > 0 && candidate.tokenMatches >= requiredTokenMatches).sort((left, right) => right.result.score - left.result.score || Date.parse(right.result.updatedAt) - Date.parse(left.result.updatedAt)).slice(0, limit).map(({ result }) => ({
-				...result,
-				excerpt: excerpt(result.content)
+				if (normalized !== "" && (score <= 0 || tokenMatches < requiredTokenMatches)) continue;
+				candidates.push({
+					record,
+					body,
+					score,
+					updatedAtMs: meta.updatedAtMs
+				});
+			}
+			candidates.sort((left, right) => right.score - left.score || right.updatedAtMs - left.updatedAtMs);
+			const ranked = candidates.slice(0, limit).map(({ record, body, score }) => ({
+				...record,
+				content: body.content,
+				fileRevision: body.fileRevision,
+				score,
+				excerpt: body.excerpt
 			}));
 			if (ranked.length > 0) {
 				const accessedAt = this.now().toISOString();
 				const ids = new Set(ranked.map((result) => result.id));
-				index.documents = index.documents.map((record) => ids.has(record.id) ? {
-					...record,
-					lastAccessedAt: accessedAt
-				} : record);
-				this.persistIndex(index);
+				let changed = false;
+				index.documents = index.documents.map((record) => {
+					if (!ids.has(record.id) || record.lastAccessedAt === accessedAt) return record;
+					changed = true;
+					return {
+						...record,
+						lastAccessedAt: accessedAt
+					};
+				});
+				if (changed) this.persistIndex(index);
 			}
 			return {
 				query: query.trim(),
@@ -375,15 +440,17 @@ var DocumentController = class {
 			const rendered = renderDocument(updated, content);
 			updated.sizeBytes = Buffer.byteLength(rendered, "utf8");
 			const destination = this.pathFor(updated);
-			renameSync(source, destination);
+			this.atomicWrite(destination, rendered);
 			try {
-				writeFileSync(destination, rendered, "utf8");
 				index.documents = index.documents.map((record) => record.id === id ? updated : record);
 				this.persistIndex(index);
 			} catch (error) {
-				if (existsSync(destination)) renameSync(destination, source);
+				rmSync(destination, { force: true });
 				throw error;
 			}
+			rmSync(source, { force: true });
+			this.excerpts.delete(source);
+			this.searchDocuments.delete(source);
 			return {
 				success: true,
 				action: "archived",
@@ -421,6 +488,8 @@ var DocumentController = class {
 				throw error;
 			}
 			this.excerpts.delete(path);
+			this.searchDocuments.delete(path);
+			this.recordMeta.delete(current.id);
 			return {
 				success: true,
 				action: "deleted",
@@ -459,7 +528,7 @@ var DocumentController = class {
 			const rendered = renderDocument(record, content);
 			record.sizeBytes = Buffer.byteLength(rendered, "utf8");
 			this.assertCapacity(index, record.sizeBytes);
-			this.persistDocument(record, content);
+			this.persistDocument(record, rendered);
 			index.documents.push(record);
 			this.persistIndex(index);
 			return {
@@ -490,7 +559,7 @@ var DocumentController = class {
 		const rendered = renderDocument(updated, content);
 		updated.sizeBytes = Buffer.byteLength(rendered, "utf8");
 		this.assertCapacity(index, updated.sizeBytes - current.sizeBytes, current.id);
-		this.persistDocument(updated, content);
+		this.persistDocument(updated, rendered);
 		index.documents = index.documents.map((record) => record.id === current.id ? updated : record);
 		this.persistIndex(index);
 		return {
@@ -522,9 +591,9 @@ var DocumentController = class {
 		}
 		this.indexCache = void 0;
 		const raw = JSON.parse(readFileSync(this.indexPath, "utf8"));
-		if (!isRecord(raw) || raw.version !== 1 || !Array.isArray(raw.documents)) throw new Error(`invalid document index: ${this.indexPath}`);
+		if (!isRecord(raw) || raw.version !== 1 || !Array.isArray(raw.documents)) throw codedError("invalid-index", `invalid document index: ${this.indexPath}`);
 		const documents = raw.documents.map(parseRecord);
-		if (documents.some((record) => record === void 0)) throw new Error(`invalid document record in ${this.indexPath}`);
+		if (documents.some((record) => record === void 0)) throw codedError("invalid-index", `invalid document record in ${this.indexPath}`);
 		const index = {
 			version: 1,
 			documents
@@ -544,28 +613,32 @@ var DocumentController = class {
 		return this.indexRevisions.get(index) ?? indexRevision(index);
 	}
 	snapshotUnlocked(index, includeExcerpts = true) {
-		const cachedPaths = includeExcerpts ? index.documents.slice(0, MAX_EXCERPT_CACHE_ENTRIES).map((record) => this.pathFor(record)) : void 0;
+		const cache = includeExcerpts === "index" ? this.indexExcerpts : this.excerpts;
+		const excerptRecords = includeExcerpts === "index" ? index.documents.filter(needsIndexExcerpt) : index.documents;
+		const cachedPaths = includeExcerpts === false ? void 0 : excerptRecords.slice(0, MAX_EXCERPT_CACHE_ENTRIES).map((record) => this.pathFor(record));
 		const eligiblePaths = cachedPaths === void 0 ? void 0 : new Set(cachedPaths);
 		if (eligiblePaths !== void 0) {
-			for (const path of this.excerpts.keys()) if (!eligiblePaths.has(path)) this.excerpts.delete(path);
+			for (const path of cache.keys()) if (!eligiblePaths.has(path)) cache.delete(path);
 		}
 		const documents = index.documents.map((record, position) => {
-			const path = cachedPaths?.[position] ?? this.pathFor(record);
+			const path = (includeExcerpts === true ? cachedPaths?.[position] : void 0) ?? this.pathFor(record);
+			const indexExcerpt = includeExcerpts === "index" && needsIndexExcerpt(record);
 			let stat;
 			try {
-				stat = statSync(path, { bigint: true });
+				stat = indexExcerpt ? lstatSync(path, { bigint: true }) : statSync(path, { bigint: true });
 			} catch {
-				this.excerpts.delete(path);
+				cache.delete(path);
 				return {
 					...record,
 					healthy: false,
 					excerpt: ""
 				};
 			}
+			const sample = includeExcerpts === true || indexExcerpt && stat.isFile();
 			return {
 				...record,
 				healthy: true,
-				excerpt: includeExcerpts ? this.bodyExcerpt(record, path, stat, eligiblePaths.has(path)) : ""
+				excerpt: sample ? this.bodyExcerpt(record, path, stat, eligiblePaths.has(path), indexExcerpt) : ""
 			};
 		});
 		const active = documents.filter((record) => record.status === "active");
@@ -583,16 +656,22 @@ var DocumentController = class {
 			documents
 		};
 	}
-	/** Cache only presentation excerpts; reads/search and each health check stay live. */
-	bodyExcerpt(record, path, stat, cacheable) {
-		if (!cacheable) return excerpt(this.readBody(record));
+	bodyExcerpt(record, path, stat, cacheable, indexExcerpt) {
 		const identity = diskIdentity(stat);
-		const cached = this.excerpts.get(path);
+		const cache = indexExcerpt ? this.indexExcerpts : this.excerpts;
+		const cached = cacheable ? cache.get(path) : void 0;
 		if (cached?.identity === identity) return cached.value;
-		this.excerpts.delete(path);
-		const value = excerpt(this.readBody(record));
+		cache.delete(path);
+		let value;
 		try {
-			if (diskIdentity(statSync(path, { bigint: true })) === identity) this.excerpts.set(path, {
+			value = indexExcerpt ? readIndexExcerpt(path, identity) : excerpt(this.readBody(record));
+		} catch (error) {
+			if (indexExcerpt) return "";
+			throw error;
+		}
+		if (!cacheable) return value;
+		try {
+			if (diskIdentity(statSync(path, { bigint: true })) === identity) cache.set(path, {
 				identity,
 				value
 			});
@@ -628,12 +707,89 @@ var DocumentController = class {
 			basename(filename)
 		].join("/");
 	}
+	metaFor(record) {
+		const cached = this.recordMeta.get(record.id);
+		if (cached !== void 0 && cached.title === record.title && cached.description === record.description && cached.updatedAt === record.updatedAt) return cached;
+		const computed = {
+			title: record.title,
+			description: record.description,
+			updatedAt: record.updatedAt,
+			normalizedTitle: record.title.normalize("NFKC").toLocaleLowerCase(),
+			normalizedDescription: record.description.normalize("NFKC").toLocaleLowerCase(),
+			updatedAtMs: Date.parse(record.updatedAt)
+		};
+		if (!this.recordMeta.has(record.id) && this.recordMeta.size >= MAX_EXCERPT_CACHE_ENTRIES) {
+			const oldest = this.recordMeta.keys().next().value;
+			if (oldest !== void 0) this.recordMeta.delete(oldest);
+		}
+		this.recordMeta.set(record.id, computed);
+		return computed;
+	}
+	searchEntry(record) {
+		const path = this.pathFor(record);
+		let stat;
+		try {
+			stat = statSync(path, { bigint: true });
+		} catch (error) {
+			if (error.code === "ENOENT") {
+				this.excerpts.delete(path);
+				this.searchDocuments.delete(path);
+				return;
+			}
+			throw error;
+		}
+		if (!stat.isFile()) {
+			this.searchDocuments.delete(path);
+			const view = this.view(record);
+			return {
+				identity: "",
+				content: view.content,
+				normalizedContent: view.content.normalize("NFKC").toLocaleLowerCase(),
+				excerpt: excerpt(view.content),
+				fileRevision: view.fileRevision
+			};
+		}
+		const identity = diskIdentity(stat);
+		const cached = this.searchDocuments.get(path);
+		if (cached?.identity === identity) {
+			this.searchDocuments.delete(path);
+			this.searchDocuments.set(path, cached);
+			return cached;
+		}
+		this.searchDocuments.delete(path);
+		let raw;
+		try {
+			raw = readFileSync(path);
+		} catch (error) {
+			if (error.code === "ENOENT") {
+				this.excerpts.delete(path);
+				return;
+			}
+			throw error;
+		}
+		const content = this.readBody(record, raw);
+		const loaded = {
+			identity,
+			content,
+			normalizedContent: content.normalize("NFKC").toLocaleLowerCase(),
+			excerpt: excerpt(content),
+			fileRevision: hash(raw)
+		};
+		try {
+			if (diskIdentity(statSync(path, { bigint: true })) === identity) {
+				if (this.searchDocuments.size >= MAX_EXCERPT_CACHE_ENTRIES) {
+					const oldest = this.searchDocuments.keys().next().value;
+					if (oldest !== void 0) this.searchDocuments.delete(oldest);
+				}
+				this.searchDocuments.set(path, loaded);
+			}
+		} catch {}
+		return loaded;
+	}
 	pathFor(record) {
-		const legacyPrefix = [".mnemon", DOCUMENTS_DIRECTORY].join("/");
-		const relativePath = record.relativePath === legacyPrefix || record.relativePath.startsWith(`${legacyPrefix}/`) ? record.relativePath.slice(8) : record.relativePath;
+		const relativePath = record.relativePath === LEGACY_MANAGED_PREFIX || record.relativePath.startsWith(`${LEGACY_MANAGED_PREFIX}/`) ? record.relativePath.slice(8) : record.relativePath;
 		const path = resolve(this.storageRoot, relativePath);
-		const managedRoot = `${resolve(this.directory)}${sep}`;
-		if (!path.startsWith(managedRoot)) throw new Error("document index contains an unsafe managed path");
+		if (!path.startsWith(this.managedRoot)) throw new Error("document index contains an unsafe managed path");
 		return path;
 	}
 	readBody(record, raw = readFileSync(this.pathFor(record))) {
@@ -647,21 +803,36 @@ var DocumentController = class {
 			fileRevision: hash(raw)
 		};
 	}
-	persistDocument(record, content) {
-		this.atomicWrite(this.pathFor(record), renderDocument(record, content));
+	persistDocument(record, rendered) {
+		this.atomicWrite(this.pathFor(record), rendered);
 	}
 	persistIndex(index) {
 		this.indexCache = void 0;
 		this.indexRevisions.delete(index);
 		this.atomicWrite(this.indexPath, `${JSON.stringify(index, null, 2)}\n`);
+		const revision = indexRevision(index);
+		this.indexRevisions.set(index, revision);
+		try {
+			const identity = diskIdentity(statSync(this.indexPath, { bigint: true }));
+			this.indexCache = {
+				identity,
+				index: copyIndex(index),
+				revision
+			};
+		} catch {}
 	}
 	atomicWrite(path, content) {
 		const temporary = `${path}.${process.pid}.${crypto.randomUUID()}.tmp`;
-		writeFileSync(temporary, content, {
-			encoding: "utf8",
-			mode: 384
-		});
-		renameSync(temporary, path);
+		try {
+			if (typeof content === "string") writeFileSync(temporary, content, {
+				encoding: "utf8",
+				mode: 384
+			});
+			else writeFileSync(temporary, content, { mode: 384 });
+			renameSync(temporary, path);
+		} finally {
+			rmSync(temporary, { force: true });
+		}
 	}
 	withLock(callback) {
 		const deadline = Date.now() + LOCK_TIMEOUT_MS;
@@ -673,7 +844,7 @@ var DocumentController = class {
 			try {
 				if (Date.now() - statSync(this.lockPath).mtimeMs > 3e4) rmSync(this.lockPath, { force: true });
 			} catch {}
-			if (Date.now() >= deadline) throw new Error(`timed out waiting for document lock: ${this.lockPath}`);
+			if (Date.now() >= deadline) throw codedError("lock-timeout", `timed out waiting for document lock: ${this.lockPath}`);
 			sleepSync(LOCK_RETRY_MS);
 		}
 		try {
@@ -684,7 +855,6 @@ var DocumentController = class {
 		}
 	}
 };
-/** Resolves one cached controller per canonical DSH workspace. */
 var DocumentManager = class {
 	limitBytes;
 	now;
@@ -696,20 +866,31 @@ var DocumentManager = class {
 		this.storageRoot = storageRoot;
 	}
 	forWorkspace(workspaceRoot) {
+		const controller = this.findWorkspace(workspaceRoot);
+		if (controller === void 0) throw codedError("workspace-unavailable", `document workspace is unavailable: ${resolve(workspaceRoot)}`);
+		return controller;
+	}
+	findWorkspace(workspaceRoot) {
 		const root = resolve(workspaceRoot);
 		const storageRoot = this.storageRoot?.();
 		const key = storageRoot === void 0 ? root : `${resolve(storageRoot)}\0${root}`;
-		let controller = this.controllers.get(key);
-		if (controller === void 0) {
-			controller = new DocumentController(root, this.limitBytes, this.now, storageRoot);
-			this.controllers.set(key, controller);
+		const identity = workspaceIdentity(root);
+		if (identity === void 0) {
+			this.controllers.delete(key);
+			return;
 		}
+		const cached = this.controllers.get(key);
+		if (cached?.identity === identity) return cached.controller;
+		const controller = new DocumentController(root, this.limitBytes, this.now, storageRoot);
+		this.controllers.set(key, {
+			identity,
+			controller
+		});
 		return controller;
 	}
 };
 //#endregion
 //#region src/evidence.ts
-/** Preserve query-local evidence under the Source's per-document budget. */
 function documentEvidence(content, query, maximum) {
 	if (maximum <= 0) return "";
 	if (content.length <= maximum) return content;
@@ -729,8 +910,8 @@ function documentEvidence(content, query, maximum) {
 //#endregion
 //#region src/source.ts
 function workspace(scope) {
-	const value = scope.workspaceId?.trim();
-	return value === void 0 || value === "" ? void 0 : value;
+	const value = scope.workspaceId;
+	return value === void 0 || value.trim() === "" ? void 0 : value;
 }
 function grantIds(grant, includeArchived = false) {
 	const value = memoryInputRecord(grant.value, "Documents ReadGrant");
@@ -755,29 +936,34 @@ function documentMutation(value, allowedIds) {
 	const input = memoryInputRecord(value, "Documents mutation");
 	const action = memoryInputText(input.action, "action", 20);
 	let mutation;
-	if (action === "create") mutation = {
-		action,
-		title: memoryInputText(input.title, "title", 160),
-		content: memoryInputText(input.content, "content", 1e6),
-		...memoryInputText(input.description, "description", 600, false) === void 0 ? {} : { description: memoryInputText(input.description, "description", 600, false) },
-		...input.sourcePaths === void 0 ? {} : { sourcePaths: memoryInputStringArray(input.sourcePaths, "sourcePaths") ?? [] },
-		...input.sessionIds === void 0 ? {} : { sessionIds: memoryInputStringArray(input.sessionIds, "sessionIds", 20) ?? [] }
-	};
-	else if (action === "update") {
+	if (action === "create") {
+		const description = memoryInputText(input.description, "description", 600, false);
+		mutation = {
+			action,
+			title: memoryInputText(input.title, "title", 160),
+			content: memoryInputText(input.content, "content", 1e6),
+			...description === void 0 ? {} : { description },
+			...input.sourcePaths === void 0 ? {} : { sourcePaths: memoryInputStringArray(input.sourcePaths, "sourcePaths") ?? [] },
+			...input.sessionIds === void 0 ? {} : { sessionIds: memoryInputStringArray(input.sessionIds, "sessionIds", 20) ?? [] }
+		};
+	} else if (action === "update") {
 		const id = memoryInputText(input.id, "id", 300);
-		if (allowedIds !== void 0 && !allowedIds.includes(id)) throw new Error("Documents update target is outside this View ReadGrant");
+		if (allowedIds !== void 0 && !allowedIds.has(id)) throw new Error("Documents update target is outside this View ReadGrant");
+		const title = memoryInputText(input.title, "title", 160, false);
+		const description = memoryInputText(input.description, "description", 600, false);
+		const content = memoryInputText(input.content, "content", 1e6, false);
 		mutation = {
 			action,
 			id,
-			...memoryInputText(input.title, "title", 160, false) === void 0 ? {} : { title: memoryInputText(input.title, "title", 160, false) },
-			...memoryInputText(input.description, "description", 600, false) === void 0 ? {} : { description: memoryInputText(input.description, "description", 600, false) },
-			...memoryInputText(input.content, "content", 1e6, false) === void 0 ? {} : { content: memoryInputText(input.content, "content", 1e6, false) },
+			...title === void 0 ? {} : { title },
+			...description === void 0 ? {} : { description },
+			...content === void 0 ? {} : { content },
 			...input.sourcePaths === void 0 ? {} : { sourcePaths: memoryInputStringArray(input.sourcePaths, "sourcePaths") ?? [] },
 			...input.sessionIds === void 0 ? {} : { sessionIds: memoryInputStringArray(input.sessionIds, "sessionIds", 20) ?? [] }
 		};
 	} else if (action === "delete") {
 		const id = memoryInputText(input.id, "id", 300);
-		if (allowedIds !== void 0 && !allowedIds.includes(id)) throw new Error("Documents delete target is outside this View ReadGrant");
+		if (allowedIds !== void 0 && !allowedIds.has(id)) throw new Error("Documents delete target is outside this View ReadGrant");
 		mutation = {
 			action,
 			id,
@@ -867,7 +1053,7 @@ function createDocumentsMemorySource(config = {}) {
 				...configured
 			}, context.sourceInstanceKey);
 			const documents = new DocumentManager(effective.limitBytes, void 0, () => effective.dataDir);
-			const snapshot = (workspaceId) => workspaceId === void 0 ? void 0 : documents.forWorkspace(workspaceId).catalog();
+			const snapshot = (workspaceId, indexExcerpts = false) => documents.forWorkspace(workspaceId).catalog(indexExcerpts);
 			const prepared = /* @__PURE__ */ new WeakMap();
 			const created = /* @__PURE__ */ new WeakMap();
 			return {
@@ -884,12 +1070,24 @@ function createDocumentsMemorySource(config = {}) {
 						actionIds: [],
 						hints: { reason: "no-workspace" }
 					};
+					const controller = documents.findWorkspace(root);
+					if (controller === void 0) return {
+						sourceInstanceKey: context.sourceInstanceKey,
+						sourceTypeId: "documents",
+						role: "narrative",
+						availability: "unavailable",
+						revision: "unavailable:workspace-unavailable",
+						capabilities: ["status"],
+						routeIds: [],
+						actionIds: [],
+						hints: { reason: "workspace-unavailable" }
+					};
 					if (request.scenario.startsWith("management.") && request.scenario !== "management.catalog") return {
 						sourceInstanceKey: context.sourceInstanceKey,
 						sourceTypeId: "documents",
 						role: "narrative",
 						availability: "ready",
-						revision: documents.forWorkspace(root).revision(),
+						revision: controller.revision(),
 						capabilities: [
 							"status",
 							"project",
@@ -900,7 +1098,7 @@ function createDocumentsMemorySource(config = {}) {
 						routeIds: ["search"],
 						actionIds: ["manage", "create"]
 					};
-					const current = snapshot(root);
+					const current = controller.catalog(effective.bm25IndexPush && request.scenario === "agent.root-turn");
 					prepared.set(request.scope, current);
 					const active = current.documents.filter((document) => document.status === "active" && document.healthy);
 					return {
@@ -924,20 +1122,38 @@ function createDocumentsMemorySource(config = {}) {
 				project(request) {
 					const root = workspace(request.scope);
 					if (root === void 0) return { fragments: [] };
-					const current = prepared.get(request.scope) ?? snapshot(root);
+					const indexPush = request.includeProjection && effective.bm25IndexPush;
+					const current = prepared.get(request.scope) ?? snapshot(root, indexPush);
 					prepared.delete(request.scope);
 					if (current.revision !== request.expectedRevision) throw new Error("Documents projection revision changed during composition");
 					const active = current.documents.filter((document) => document.status === "active" && document.healthy).sort((a, b) => a.id.localeCompare(b.id));
 					const readGrant = {
-						id: `${context.sourceInstanceKey}/grant/${current.revision}`,
+						id: `${context.sourceInstanceKey}/grant/${current.projectionRevision}`,
 						sourceInstanceKey: context.sourceInstanceKey,
 						schema: "dsh-mnemon.documents/v1",
 						value: {
 							workspaceRoot: root,
 							documentIds: active.map((document) => document.id),
-							archivedDocumentIds: current.documents.filter((document) => document.status === "archived" && document.healthy).map((document) => document.id).sort()
+							archivedDocumentIds: current.documents.filter((document) => document.status === "archived" && document.healthy).map((document) => document.id).sort(),
+							...request.includeProjection && (effective.bm25Recall || indexPush) ? { bm25: {
+								scope: createHash("sha256").update(JSON.stringify(indexPush ? [
+									effective.dataDir,
+									root,
+									true
+								] : [effective.dataDir, root])).digest("hex"),
+								text: truncateMemoryText("Project Documents can be searched by title or topic.", request.maxCharacters),
+								...indexPush ? { indexPush: true } : {},
+								titles: active.map((document) => {
+									const summary = indexPush ? truncateMemoryText(document.description.trim() || document.excerpt, 240) : "";
+									return {
+										id: document.id,
+										title: document.title,
+										...summary === "" ? {} : { summary }
+									};
+								})
+							} } : {}
 						},
-						revision: current.revision,
+						revision: current.projectionRevision,
 						consistency: "namespace-pinned-live-read"
 					};
 					return {
@@ -946,14 +1162,17 @@ function createDocumentsMemorySource(config = {}) {
 							sourceInstanceKey: context.sourceInstanceKey,
 							mode: request.mode,
 							text: truncateMemoryText(`${active.length} active project Document${active.length === 1 ? "" : "s"} available through the documents/search route.`, request.maxCharacters),
-							revision: current.revision,
+							revision: current.projectionRevision,
 							provenance: { sourceTypeId: "documents" }
 						}] : [],
 						readGrant,
 						presentation: {
 							visibleItems: active.length,
 							totalItems: current.documents.length,
-							items: [...active].sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt) || left.id.localeCompare(right.id)).slice(0, 24).map((document) => ({
+							items: active.map((document) => ({
+								document,
+								updatedAtMs: Date.parse(document.updatedAt)
+							})).sort((left, right) => right.updatedAtMs - left.updatedAtMs || left.document.id.localeCompare(right.document.id)).slice(0, 24).map(({ document }) => ({
 								id: document.id,
 								title: truncateMemoryText(document.title, 160),
 								...(document.description || document.excerpt).trim() === "" ? {} : { excerpt: truncateMemoryText(document.description || document.excerpt, 600) }
@@ -975,7 +1194,14 @@ function createDocumentsMemorySource(config = {}) {
 						allowedIds,
 						includeArchived: input.includeArchived === true
 					});
-					const suggestions = result.results.length === 0 && query !== "" ? controller.snapshot().documents.filter((document) => allowedIds.includes(document.id) && (input.includeArchived === true || document.status === "active")).sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt)).slice(0, Math.min(3, limit)) : [];
+					let suggestions = [];
+					if (result.results.length === 0 && query !== "") {
+						const allowedSet = new Set(allowedIds);
+						suggestions = controller.snapshot().documents.filter((document) => allowedSet.has(document.id) && (input.includeArchived === true || document.status === "active")).map((document) => ({
+							document,
+							updatedAtMs: Date.parse(document.updatedAt)
+						})).sort((left, right) => right.updatedAtMs - left.updatedAtMs).slice(0, Math.min(3, limit)).map((item) => item.document);
+					}
 					let remaining = request.route.maxCharacters ?? 16e3;
 					const items = [];
 					let truncated = result.total > limit;
@@ -1091,7 +1317,7 @@ function createDocumentsMemorySource(config = {}) {
 					const input = memoryInputRecord(request.input, "Documents Action");
 					const deleting = request.offer.sourceActionId === "manage" && input.action === "delete";
 					if (deleting && input.confirmed !== true) throw new Error("Documents deletion requires explicit user confirmation");
-					const mutation = request.offer.sourceActionId === "create" ? documentCreation(request.input) : documentMutation(request.input, deleting ? grant === void 0 ? [] : grantIds(grant, true) : [...grant === void 0 ? [] : grantIds(grant), ...created.get(request.view) ?? []]);
+					const mutation = request.offer.sourceActionId === "create" ? documentCreation(request.input) : documentMutation(request.input, new Set(deleting ? grant === void 0 ? [] : grantIds(grant, true) : [...grant === void 0 ? [] : grantIds(grant), ...created.get(request.view) ?? []]));
 					const expectedRevision = deleting ? memoryInputText(input.expectedRevision, "expectedRevision", 100) : void 0;
 					const result = await documents.forWorkspace(root).mutate(mutation, expectedRevision);
 					if (mutation.action === "create") {
@@ -1117,11 +1343,23 @@ const memoryPlugin = defineMemoryPlugin({
 	packageName: name,
 	label: {
 		en: "Project Documents",
-		"zh-CN": "项目档案"
+		"zh-CN": "项目档案",
+		ja: "プロジェクトドキュメント",
+		es: "Documentos del proyecto",
+		fr: "Documents du projet",
+		de: "Projektdokumente",
+		ru: "Документы проекта",
+		pt: "Documentos do projeto"
 	},
 	description: {
 		en: "Versioned narrative documents searched first and read in full on demand.",
-		"zh-CN": "可版本化的叙事文档，先检索，再按需阅读全文。"
+		"zh-CN": "可版本化的叙事文档，先检索，再按需阅读全文。",
+		ja: "先に検索し、必要に応じて全文を読み込むバージョン管理付きドキュメント。",
+		es: "Documentos narrativos versionados que se buscan primero y se leen completos bajo demanda.",
+		fr: "Documents narratifs versionnés, d'abord recherchés puis lus intégralement à la demande.",
+		de: "Versionierte narrative Dokumente, die zuerst durchsucht und bei Bedarf vollständig gelesen werden.",
+		ru: "Версионируемые повествовательные документы: сначала поиск, затем чтение полного текста по запросу.",
+		pt: "Documentos narrativos versionados, pesquisados primeiro e lidos na íntegra sob demanda."
 	},
 	roles: ["source"],
 	provides: [{ id: "source" }, { id: "source.narrative" }]

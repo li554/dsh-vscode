@@ -44,6 +44,11 @@ export const loadGitHubCopilotOAuth = async () => {
         return bundledLoaders.githubCopilot();
     return (await importOAuthModule("./github-copilot.ts")).githubCopilotOAuth;
 };
+export const loadGoogleAiUltraOAuth = async (client) => {
+    if (bundledLoaders)
+        return bundledLoaders.googleAiUltra(client);
+    return (await importOAuthModule("./google-ai-ultra.ts")).createGoogleAiUltraOAuth(client);
+};
 export const loadOpenRouterOAuth = async () => {
     if (bundledLoaders)
         return bundledLoaders.openrouter();

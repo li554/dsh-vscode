@@ -1,4 +1,4 @@
-import type { SidebarStore } from '../state.ts';
+import type { SidebarStore } from '../shell/state.ts';
 /** Persist one patch of start-page preferences. */
 export declare function writeGuidePrefs(store: SidebarStore, patch: Record<string, unknown>): void;
 /** Persist the full explicit order. */

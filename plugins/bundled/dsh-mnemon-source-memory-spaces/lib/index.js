@@ -1,7 +1,8 @@
-import { findMnemonCommand, isMnemonExecutable, resolveMnemonInvocation } from "./native-cli.js";
+import { i as runProcess, n as ProcessError } from "./process-sJKtjE73.js";
+import { findMnemonCommand, invalidateMnemonCommandCache, isMnemonExecutable, mnemonNpmPackageVersion, resolveMnemonInvocation } from "./native-cli.js";
 import { CATEGORIES, EDGE_TYPES, EMBEDDING_CREDENTIAL_REFERENCE, EMBEDDING_ENVIRONMENT_NAME, INTENTS, MEMORY_PLACEMENT_CAPABILITIES, MEMORY_PROVIDER_REGISTRY_FILE, MEMORY_SPACES_DIRECTORY, MEMORY_SPACE_DATABASE_FILE, MEMORY_SPACE_DESCRIPTION_MAX_LENGTH, MEMORY_SPACE_ID_PATTERN, MEMORY_SPACE_REGISTRY_FILE, MNEMON_ACTIVE_STORE_FILE, MNEMON_EMBEDDING_PROTOCOLS, NATIVE_PROVIDER_ID, SOURCES, isNativeProvider, normalizeEntityKey } from "./contracts.js";
-import { a as MemoryProviderCatalog, i as EMPTY_MEMORY_PROVIDER_CATALOG, n as PrivateMemorySpaceProviderHost, r as MemoryProviderAdapterRegistry, t as createMemorySpaceProviderPlugin } from "./plugin-m1PeU1IE.js";
-import { i as runProcess, r as ProcessError } from "./adapter-D-BnWkko.js";
+import { a as MemoryProviderCatalog, i as EMPTY_MEMORY_PROVIDER_CATALOG, n as PrivateMemorySpaceProviderHost, r as MemoryProviderAdapterRegistry, t as createMemorySpaceProviderPlugin } from "./plugin-behXNLZs.js";
+import "./adapter-WAp2kzf6.js";
 import { r as defineMemorySpaceProvider } from "./definitions-DfmOqJjR.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -15,7 +16,6 @@ const MODEL_MEMORY_BODY_LIMIT = 16;
 function boundedToolText(value, maximum) {
 	return value.length <= maximum ? value : `${value.slice(0, maximum - 1)}…`;
 }
-/** Strip control-plane paths, provider settings, and statistics from model output. */
 function modelSpaceCatalog(catalog) {
 	const items = catalog.items.slice(0, MODEL_MEMORY_BODY_LIMIT);
 	return {
@@ -39,7 +39,6 @@ function modelSpaceCatalog(catalog) {
 		omittedCount: Math.max(0, catalog.items.length - items.length)
 	};
 }
-/** Keep health diagnostics useful without exposing complete control-plane state. */
 function modelStatus(status) {
 	const active = status.memoryBodies.filter((body) => body.active && body.providerEnabled !== false);
 	const unhealthy = active.filter((body) => !body.healthy);
@@ -47,7 +46,7 @@ function modelStatus(status) {
 	const relevantProviders = status.providerServices?.filter((provider) => provider.enabled || provider.configured || provider.memoryBodyCount > 0 || provider.status === "unhealthy") ?? [];
 	const providers = relevantProviders.slice(0, 16);
 	const providerReady = status.commandFound === true || (status.providerServices ?? []).some((provider) => provider.enabled && provider.configured);
-	const notice = status.memoryBodies.length > 0 ? void 0 : providerReady ? "No Memory Space exists yet, so durable memory has nowhere to go and a full MEMORY.md archives to a local file. Create and activate a Memory Space to keep durable memory." : "No Memory Space exists, and none can be created until a memory Provider is ready, so durable memory has nowhere to go and a full MEMORY.md archives to a local file. Install the Mnemon CLI for Mnemon Native, or connect another Provider on the dsh-mnemon page under Plugins, then create and activate a Memory Space.";
+	const notice = status.memoryBodies.length > 0 ? void 0 : providerReady ? "No Memory Space exists yet, so durable memory has nowhere to go and a full MEMORY.md archives to a local file. Create and activate a Memory Space to keep durable memory." : "No Memory Space exists, and none can be created until a memory Provider is ready, so durable memory has nowhere to go and a full MEMORY.md archives to a local file. Install the Mnemon CLI for Mnemon Native, or connect another Provider on the DSH Mnemon page under Plugins, then create and activate a Memory Space.";
 	return {
 		healthy: status.healthy && unhealthy.length === 0,
 		...notice === void 0 ? {} : { notice },
@@ -84,7 +83,6 @@ function modelStatus(status) {
 		} }
 	};
 }
-/** Preserve valid JSON when the Route's evidence budget is smaller than a directory. */
 function modelJson(value, maximum) {
 	const bounded = structuredClone(value);
 	let result = JSON.stringify(bounded);
@@ -106,7 +104,6 @@ const NATIVE_REGISTRY_VERSION = 1;
 const PROVIDER_REGISTRY_VERSION = 4;
 const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]{0,127}$/u;
 const DISCONNECTS_VERSION = 1;
-/** Settings whose value can name a namespace: a bank, workspace, user, tag, URI or folder. */
 const IDENTITY_INPUTS = /* @__PURE__ */ new Set([
 	"text",
 	"url",
@@ -115,7 +112,6 @@ const IDENTITY_INPUTS = /* @__PURE__ */ new Set([
 function storedProviderId(value) {
 	return typeof value === "string" && PROVIDER_ID_PATTERN.test(value);
 }
-/** Disconnected namespaces as a file holds them: sound entries only, newest last. */
 function storedDisconnects(value) {
 	if (!Array.isArray(value)) return [];
 	return value.flatMap((item) => {
@@ -130,7 +126,6 @@ function storedDisconnects(value) {
 		return Object.keys(entry).length === 0 ? [] : [entry];
 	}).slice(-1e3);
 }
-/** JSON with every object's keys in order, so two equal connections compare equal. */
 function canonicalJson(value) {
 	if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
 	if (value !== null && typeof value === "object") {
@@ -176,20 +171,21 @@ function compactProviderMetadataValue(value) {
 	if (normalized === "" || normalized === "*") return void 0;
 	return (normalized.split(/[/:\\]+/u).filter(Boolean).at(-1) ?? normalized).trim() || void 0;
 }
-/**
-* Normalize uneven provider discovery metadata at the projection boundary.
-* Adapters map the richest native fields they know; the registry then tries
-* the nearest namespace setting before falling back to a stable provider
-* identity. This keeps every discovered namespace usable without teaching the
-* Web UI each provider's response shape.
-*/
-function providerProjectionMetadata(providerCatalog, providerId, candidate) {
-	const descriptor = providerCatalog.descriptor(providerId);
-	const externalId = requiredText(candidate.externalId, "provider externalId", 2e3);
-	const mappedName = String(candidate.name ?? "").trim();
-	const nearestName = PROVIDER_METADATA_KEYS.map((key) => compactProviderMetadataValue(candidate.connection[key])).find((value) => value !== void 0);
-	const fallbackId = compactProviderMetadataValue(externalId) ?? externalId;
-	const name = (mappedName || nearestName || `${descriptor.label} ${fallbackId}`).slice(0, 100);
+function providerProjectionMetadata(descriptor, externalId, candidate) {
+	let resolvedName = String(candidate.name ?? "").trim();
+	if (resolvedName === "") {
+		let nearestName;
+		for (const key of PROVIDER_METADATA_KEYS) {
+			nearestName = compactProviderMetadataValue(candidate.connection[key]);
+			if (nearestName !== void 0) break;
+		}
+		if (nearestName !== void 0) resolvedName = nearestName;
+		else {
+			const fallbackId = compactProviderMetadataValue(externalId) ?? externalId;
+			resolvedName = `${descriptor.label} ${fallbackId}`;
+		}
+	}
+	const name = resolvedName.slice(0, 100);
 	const description = (String(candidate.description ?? "").trim() || `${descriptor.label} memory namespace mapped from ${externalId}.`).slice(0, MEMORY_SPACE_DESCRIPTION_MAX_LENGTH);
 	return {
 		name: requiredText(name, "name", 100),
@@ -234,13 +230,21 @@ function validateMemorySpaceId(value) {
 	if (!MEMORY_SPACE_ID_PATTERN.test(normalized)) throw new Error("memoryBodyId must match [a-zA-Z0-9][a-zA-Z0-9_-]*");
 	return normalized;
 }
-/**
-* Persistent metadata layered over Mnemon's native named stores.
-*
-* Native metadata lives beside Store directories so existing Mnemon Packs stay
-* compatible. External connection metadata lives under state and is never
-* included in Memory Space Packs.
-*/
+function cloneMemorySpaceView(view) {
+	return {
+		...view,
+		...view.placement === void 0 ? {} : { placement: {
+			...view.placement,
+			candidateProviderIds: [...view.placement.candidateProviderIds],
+			appliedRules: [...view.placement.appliedRules]
+		} },
+		provider: {
+			...view.provider,
+			settings: { ...view.provider.settings },
+			configuredSecrets: [...view.provider.configuredSecrets]
+		}
+	};
+}
 var MemorySpaceRegistry = class MemorySpaceRegistry {
 	runner;
 	persistent;
@@ -249,10 +253,12 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 	directory;
 	registryPath;
 	providerRegistryPath;
-	/** The namespaces a person disconnected, which asking a Provider again leaves out (#373). */
 	disconnectsPath;
+	activeStorePath;
 	refreshing = false;
+	refreshPinnedDepth = 0;
 	state;
+	viewCache = /* @__PURE__ */ new WeakMap();
 	constructor(runner, persistent = true, now = () => /* @__PURE__ */ new Date(), providerCatalog = EMPTY_MEMORY_PROVIDER_CATALOG, sharedState) {
 		this.runner = runner;
 		this.persistent = persistent;
@@ -265,6 +271,7 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 			disconnected: {}
 		};
 		this.directory = join(runner.effectiveDataDir(), MEMORY_SPACES_DIRECTORY);
+		this.activeStorePath = join(runner.effectiveDataDir(), MNEMON_ACTIVE_STORE_FILE);
 		this.registryPath = join(this.directory, MEMORY_SPACE_REGISTRY_FILE);
 		this.providerRegistryPath = join(runner.effectiveDataDir(), "state", MEMORY_PROVIDER_REGISTRY_FILE);
 		this.disconnectsPath = join(runner.effectiveDataDir(), "state", "memory-provider-disconnects.json");
@@ -275,6 +282,7 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 	}
 	set spaces(value) {
 		this.state.spaces = value;
+		this.state.byId = void 0;
 	}
 	get services() {
 		return this.state.services;
@@ -294,7 +302,25 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 	set disconnected(value) {
 		this.state.disconnected = value;
 	}
-	/** One generation-local descriptor view over the same persistent authority. */
+	invalidateSpacesIndex() {
+		this.state.byId = void 0;
+	}
+	spaceMap() {
+		if (this.state.byId !== void 0) return this.state.byId;
+		const map = /* @__PURE__ */ new Map();
+		for (const body of this.spaces) if (!map.has(body.id)) map.set(body.id, body);
+		this.state.byId = map;
+		return map;
+	}
+	withPinnedRefresh(callback) {
+		if (this.refreshPinnedDepth === 0) this.refreshIfChanged();
+		this.refreshPinnedDepth += 1;
+		try {
+			return callback();
+		} finally {
+			this.refreshPinnedDepth -= 1;
+		}
+	}
 	withProviderCatalog(providerCatalog) {
 		return new MemorySpaceRegistry(this.runner, this.persistent, this.now, providerCatalog, this.state);
 	}
@@ -307,27 +333,26 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 	}
 	list() {
 		this.refreshIfChanged();
-		this.reconcileDiscoveredStores();
 		return this.spaces.filter((body) => this.providerCatalog.has(body.providerId)).map((body) => this.view(body));
 	}
 	active() {
-		return this.list().filter((body) => body.active && (this.isNative(body.provider.id) || Object.hasOwn(this.services, body.provider.id) && this.serviceEnabled[body.provider.id] === true));
+		return this.list().filter((body) => body.active && this.isProviderEnabledCurrent(body.provider.id));
 	}
 	get(id) {
 		const normalized = validateMemorySpaceId(id);
-		const body = this.list().find((entry) => entry.id === normalized);
-		if (body === void 0) throw new Error(`unknown memory space: ${normalized}`);
-		return body;
+		this.refreshIfChanged();
+		const body = this.spaceMap().get(normalized);
+		if (body === void 0 || !this.providerCatalog.has(body.providerId)) throw new Error(`unknown memory space: ${normalized}`);
+		return this.view(body);
 	}
 	providerConnection(id, expectedProviderId) {
 		this.refreshIfChanged();
 		const normalized = validateMemorySpaceId(id);
-		const body = this.spaces.find((entry) => entry.id === normalized);
+		const body = this.spaceMap().get(normalized);
 		if (body === void 0 || this.isNative(body.providerId)) throw new Error(`memory space has no external provider connection: ${normalized}`);
 		if (expectedProviderId !== void 0 && body.providerId !== expectedProviderId) throw new Error(`memory space ${normalized} uses ${body.providerId}, not ${expectedProviderId}`);
 		return this.connectionFor(body);
 	}
-	/** Used only after a public operation has refreshed the registry authority. */
 	connectionFor(body) {
 		const legacy = this.providerTypeId(body.providerId) === "openviking" && body.openViking !== void 0 ? legacyOpenVikingConnection(body.openViking) : void 0;
 		return this.providerCatalog.normalize(body.providerId, {
@@ -336,36 +361,42 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 			...body.connection ?? {}
 		});
 	}
-	providerServiceConfigured(providerId) {
-		this.refreshIfChanged();
+	isProviderConfiguredCurrent(providerId) {
 		return this.isNative(providerId) ? this.runner.commandFound : Object.hasOwn(this.services, providerId);
 	}
-	providerServiceEnabled(providerId) {
-		return this.isNative(providerId) ? this.runner.commandFound : this.providerServiceConfigured(providerId) && this.serviceEnabled[providerId] === true;
+	isProviderEnabledCurrent(providerId) {
+		return this.isNative(providerId) ? this.runner.commandFound : Object.hasOwn(this.services, providerId) && this.serviceEnabled[providerId] === true;
 	}
-	/**
-	* The provider used when none is named: Mnemon Native while its CLI is
-	* available, which keeps the long-standing default, otherwise the first
-	* other provider, in catalog order, that can take writes now.
-	*/
+	providerServiceConfigured(providerId) {
+		this.refreshIfChanged();
+		return this.isProviderConfiguredCurrent(providerId);
+	}
+	providerServiceEnabled(providerId) {
+		if (this.isNative(providerId)) return this.runner.commandFound;
+		this.refreshIfChanged();
+		return this.isProviderEnabledCurrent(providerId);
+	}
 	defaultProviderId() {
-		const ready = this.providerCatalog.providers.filter((provider) => this.providerServiceEnabled(provider.id));
+		this.refreshIfChanged();
+		const ready = this.providerCatalog.providers.filter((provider) => this.isProviderEnabledCurrent(provider.id));
 		return (ready.find((provider) => this.isNative(provider.id)) ?? ready[0])?.id;
+	}
+	providerServiceViewUnlocked(providerId, includeSecrets = false) {
+		const connection = this.services[providerId];
+		const publicConnection = this.providerCatalog.publicScoped(providerId, "service", connection ?? {});
+		return {
+			providerId,
+			enabled: Object.hasOwn(this.services, providerId) && this.serviceEnabled[providerId] === true,
+			configured: connection !== void 0,
+			...publicConnection,
+			...includeSecrets && connection !== void 0 ? { secretValues: Object.fromEntries(publicConnection.configuredSecrets.map((key) => [key, connection[key]])) } : {}
+		};
 	}
 	providerServices(options = {}) {
 		this.refreshIfChanged();
 		const providers = this.providerCatalog.providers.filter((provider) => !isNativeProvider(provider));
-		const items = providers.map((provider) => {
-			const connection = this.services[provider.id];
-			const publicConnection = this.providerCatalog.publicScoped(provider.id, "service", connection ?? {});
-			return {
-				providerId: provider.id,
-				enabled: Object.hasOwn(this.services, provider.id) && this.serviceEnabled[provider.id] === true,
-				configured: connection !== void 0,
-				...publicConnection,
-				...options.includeSecrets === true && connection !== void 0 ? { secretValues: Object.fromEntries(publicConnection.configuredSecrets.map((key) => [key, connection[key]])) } : {}
-			};
-		});
+		const includeSecrets = options.includeSecrets === true;
+		const items = providers.map((provider) => this.providerServiceViewUnlocked(provider.id, includeSecrets));
 		return {
 			providers: [...providers],
 			items,
@@ -380,33 +411,35 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 		this.serviceEnabled[providerId] = enabled;
 		if (!enabled) this.spaces = this.spaces.filter((body) => body.providerId !== providerId);
 		this.save();
-		return this.providerServices().items.find((item) => item.providerId === providerId);
+		return this.providerServiceViewUnlocked(providerId);
 	}
 	resolveProviderService(providerId, settings, clearSecrets = []) {
 		this.refreshIfChanged();
 		if (this.isNative(providerId)) throw new Error("Mnemon Native service settings are managed by the native configuration");
 		return this.providerCatalog.normalizeService(providerId, settings, this.services[providerId] ?? {}, clearSecrets);
 	}
-	/** Atomically replace one provider's local projections after authoritative discovery. */
 	syncProviderService(providerId, service, discovered) {
 		this.refreshIfChanged();
 		if (this.isNative(providerId)) throw new Error("Mnemon Native Stores are discovered from disk");
+		const descriptor = this.providerCatalog.descriptor(providerId);
 		let normalizedService = this.providerCatalog.normalizeService(providerId, service);
 		const seen = /* @__PURE__ */ new Set();
-		const existing = this.spaces.filter((body) => body.providerId === providerId);
 		const existingByExternalId = /* @__PURE__ */ new Map();
-		for (const body of existing) if (!existingByExternalId.has(body.externalId)) existingByExternalId.set(body.externalId, body);
-		const reservedIds = new Set(this.spaces.filter((body) => body.providerId !== providerId).map((body) => body.id));
+		const retainedSpaces = [];
+		const reservedIds = /* @__PURE__ */ new Set();
+		for (const body of this.spaces) if (body.providerId === providerId) {
+			if (!existingByExternalId.has(body.externalId)) existingByExternalId.set(body.externalId, body);
+		} else {
+			retainedSpaces.push(body);
+			reservedIds.add(body.id);
+		}
 		const timestamp = this.now().toISOString();
+		const timestampMs = Date.parse(timestamp);
 		const projections = discovered.map((candidate) => {
 			const externalId = requiredText(candidate.externalId, "provider externalId", 2e3);
-			if (seen.has(externalId)) throw new Error(`${this.providerCatalog.descriptor(providerId).label} returned a duplicate memory namespace: ${externalId}`);
+			if (seen.has(externalId)) throw new Error(`${descriptor.label} returned a duplicate memory namespace: ${externalId}`);
 			seen.add(externalId);
 			const connection = this.providerCatalog.normalizeMemory(providerId, candidate.connection);
-			this.providerCatalog.normalize(providerId, {
-				...normalizedService,
-				...connection
-			});
 			const previous = existingByExternalId.get(externalId);
 			let id = previous?.id ?? validateMemorySpaceId(`${providerId}-${createHash("sha256").update(externalId).digest("hex").slice(0, 24)}`);
 			let suffix = 1;
@@ -415,9 +448,9 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 				suffix += 1;
 			}
 			reservedIds.add(id);
-			const metadata = providerProjectionMetadata(this.providerCatalog, providerId, candidate);
 			const metadataSource = previous?.metadataSource ?? (previous === void 0 ? "provider" : "manual");
 			const preserveLocalMetadata = previous !== void 0 && metadataSource !== "provider";
+			const metadata = preserveLocalMetadata ? void 0 : providerProjectionMetadata(descriptor, externalId, candidate);
 			return {
 				id,
 				externalId,
@@ -428,7 +461,7 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 				providerId,
 				connection,
 				createdAt: previous?.createdAt ?? timestamp,
-				updatedAt: this.nextTimestamp(previous?.updatedAt, timestamp)
+				updatedAt: previous === void 0 ? timestamp : this.nextTimestamp(previous.updatedAt, timestamp, timestampMs)
 			};
 		});
 		for (const field of this.providerCatalog.serviceFields(providerId)) {
@@ -441,29 +474,20 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 		}
 		this.services[providerId] = normalizedService;
 		this.serviceEnabled[providerId] = true;
-		this.spaces = [...this.spaces.filter((body) => body.providerId !== providerId), ...projections];
+		this.spaces = [...retainedSpaces, ...projections];
 		this.save();
-		this.forgetDisconnected(providerId, this.reportedNamespaces(providerId, normalizedService, discovered));
-		return this.providerServices().items.find((item) => item.providerId === providerId);
+		if ((this.disconnected[providerId]?.length ?? 0) > 0) this.forgetDisconnected(providerId, this.reportedNamespaces(providerId, normalizedService, discovered));
+		return this.providerServiceViewUnlocked(providerId);
 	}
-	/**
-	* Mount the namespaces a Provider reports that this directory has never held, as asking a
-	* Provider again finds them (#373). A space already mounted is left exactly as it is, and so is
-	* a namespace a person disconnected. A new space starts inactive: recall reads it only once a
-	* person turns it on. A space counts as a reported namespace when it has its externalId, or the
-	* settings that name it (see `holds`): a space made by hand for the same bank, or one whose
-	* externalId the Provider now writes differently. A Provider switched off, or saved with other
-	* settings since `service` was read, gets nothing: that save decides. Nothing is written when
-	* nothing is new.
-	*/
 	mountDiscovered(providerId, service, discovered) {
 		this.refreshIfChanged();
 		if (this.isNative(providerId)) throw new Error("Mnemon Native Stores are discovered from disk");
 		const current = this.services[providerId];
-		if (current === void 0 || !this.providerServiceEnabled(providerId) || canonicalJson(current) !== canonicalJson(this.providerCatalog.normalizeService(providerId, service))) return {
+		if (current === void 0 || !this.isProviderEnabledCurrent(providerId) || canonicalJson(current) !== canonicalJson(this.providerCatalog.normalizeService(providerId, service))) return {
 			added: [],
 			disconnected: 0
 		};
+		const descriptor = this.providerCatalog.descriptor(providerId);
 		const held = this.spaces.filter((body) => body.providerId === providerId).map((body) => ({
 			...body.externalId === void 0 ? {} : { externalId: body.externalId },
 			...body.connection === void 0 ? {} : { connection: body.connection }
@@ -486,7 +510,7 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 				id = validateMemorySpaceId(`${providerId}-${createHash("sha256").update(`${externalId}:${suffix}`).digest("hex").slice(0, 24)}`);
 				suffix += 1;
 			}
-			const metadata = providerProjectionMetadata(this.providerCatalog, providerId, candidate);
+			const metadata = providerProjectionMetadata(descriptor, externalId, candidate);
 			added.push({
 				id,
 				externalId,
@@ -510,7 +534,6 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 			disconnected: stillDisconnected
 		};
 	}
-	/** The namespaces in one Provider answer this directory could hold; the others are left out. */
 	reportedNamespaces(providerId, service, discovered) {
 		const reported = discovered.flatMap((candidate) => {
 			try {
@@ -546,11 +569,6 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 		}
 		return reported;
 	}
-	/**
-	* What names a namespace in a space's own settings: each text, address or path set for it. A
-	* wildcard (`*`) names nothing, and neither does a choice, a switch, a number such as a recall
-	* budget or a trust floor, or a secret.
-	*/
 	namespaceIdentity(providerId, connection) {
 		if (connection === void 0) return void 0;
 		const identity = {};
@@ -564,7 +582,6 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 		}
 		return Object.keys(identity).length === 0 ? void 0 : identity;
 	}
-	/** A whole connection, defaults filled in; one whose own part is empty compares by externalId alone. */
 	wholeConnection(providerId, service, memory) {
 		if (memory === void 0 || Object.keys(memory).length === 0) return void 0;
 		try {
@@ -576,13 +593,6 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 			return;
 		}
 	}
-	/**
-	* Whether `held`, a mounted space or a namespace a person disconnected, already reads the
-	* namespace a Provider reported: the same externalId, or every setting that names the namespace,
-	* whatever else differs; a `*` held reads every value. A hand-made Hindsight space for bank
-	* `team` with another recall budget reads bank `team`; a Honcho space for one peer of workspace
-	* `w1` reads workspace `w1`. Asking again only adds what nothing here reads yet.
-	*/
 	holds(providerId, service, held, reported) {
 		if (held.externalId !== void 0 && held.externalId === reported.externalId) return true;
 		if (!reported.distinct || held.connection === void 0) return false;
@@ -595,7 +605,6 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 		}
 		return reported.whole !== void 0 && this.wholeConnection(providerId, service, held.connection) === reported.whole;
 	}
-	/** Remember a namespace a person disconnected, so asking its Provider again leaves it out. */
 	rememberDisconnected(providerId, body) {
 		const connection = body.connection === void 0 ? {} : this.providerCatalog.publicScoped(providerId, "memory", body.connection).settings;
 		const entry = {
@@ -607,7 +616,6 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 		this.disconnected[providerId] = [...(this.disconnected[providerId] ?? []).filter((item) => canonicalJson(item) !== key), entry].slice(-1e3);
 		this.saveDisconnects();
 	}
-	/** Forget the disconnected namespaces a save of the Provider's settings mounted again. */
 	forgetDisconnected(providerId, reported) {
 		const remembered = this.disconnected[providerId];
 		if (remembered === void 0) return;
@@ -619,18 +627,19 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 		this.saveDisconnects();
 	}
 	placementCandidates(request) {
+		this.refreshIfChanged();
 		return this.providerCatalog.providers.map((descriptor) => {
 			const providerTypeId = descriptor.typeId ?? descriptor.id;
 			const requestConnection = request.providerConnections?.[descriptor.id] ?? (providerTypeId === "openviking" && request.connection === void 0 && request.openViking !== void 0 ? request.openViking : request.connection);
 			let configured = providerTypeId === "mnemon-native" ? this.runner.commandFound : false;
-			if (providerTypeId !== "mnemon-native" && (requestConnection !== void 0 || this.providerServiceConfigured(descriptor.id))) try {
+			if (providerTypeId !== "mnemon-native" && (requestConnection !== void 0 || this.isProviderConfiguredCurrent(descriptor.id))) try {
 				const split = this.providerCatalog.split(descriptor.id, requestConnection);
 				this.providerCatalog.normalize(descriptor.id, {
 					...this.services[descriptor.id] ?? {},
 					...split.service,
 					...split.memory
 				});
-				configured = Object.keys(split.service).length > 0 || this.providerServiceEnabled(descriptor.id);
+				configured = Object.keys(split.service).length > 0 || this.isProviderEnabledCurrent(descriptor.id);
 			} catch {
 				configured = false;
 			}
@@ -650,7 +659,7 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 		if (request.placement !== void 0 && placement === void 0) throw new Error("automatic provider placement must be resolved before creating a Memory Space");
 		if (placement !== void 0 && request.providerId !== void 0 && request.providerId !== placement.providerId) throw new Error("resolved provider placement conflicts with providerId");
 		const providerId = placement?.providerId ?? request.providerId ?? this.defaultProviderId();
-		if (providerId === void 0) throw new Error("No memory provider is ready: install the Mnemon CLI to use Mnemon Native, or connect another provider on the dsh-mnemon page under Plugins");
+		if (providerId === void 0) throw new Error("No memory provider is ready: install the Mnemon CLI to use Mnemon Native, or connect another provider on the DSH Mnemon page under Plugins");
 		if (!this.providerCatalog.has(providerId)) throw new Error(`unsupported memory provider: ${String(providerId)}`);
 		const normalizedPlacement = placement === void 0 ? void 0 : normalizePlacementDecision(placement, providerId, this.providerCatalog);
 		if (placement !== void 0 && normalizedPlacement === void 0) throw new Error("resolved provider placement is invalid");
@@ -667,7 +676,7 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 				this.services[providerId] = this.providerCatalog.normalizeService(providerId, split.service, this.services[providerId] ?? {});
 				this.serviceEnabled[providerId] = true;
 			}
-			if (!this.providerServiceEnabled(providerId)) throw new Error(`${this.providerCatalog.descriptor(providerId).label} service is not enabled; enable it on the dsh-mnemon page under Plugins first`);
+			if (!this.providerServiceEnabled(providerId)) throw new Error(`${this.providerCatalog.descriptor(providerId).label} service is not enabled; enable it on the DSH Mnemon page under Plugins first`);
 			connection = this.providerCatalog.normalizeMemory(providerId, split.memory);
 			this.providerCatalog.normalize(providerId, {
 				...this.services[providerId],
@@ -695,9 +704,16 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 			createdAt: timestamp,
 			updatedAt: timestamp
 		};
-		this.spaces.push(body);
-		this.save();
-		return this.view(body);
+		const commit = () => {
+			if (nativeProvider) this.refreshIfChanged();
+			const existing = this.spaces.findIndex((entry) => entry.id === id);
+			if (existing >= 0) this.spaces[existing] = body;
+			else this.spaces.push(body);
+			this.invalidateSpacesIndex();
+			this.save();
+			return this.view(body);
+		};
+		return nativeProvider && this.persistent ? await withMemoryStorageLock(this.runner.effectiveDataDir(), async () => commit()) : commit();
 	}
 	update(id, request) {
 		this.refreshIfChanged();
@@ -722,7 +738,7 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 				this.services[current.providerId] = this.providerCatalog.normalizeService(current.providerId, split.service, this.services[current.providerId] ?? {}, clearSecrets);
 				this.serviceEnabled[current.providerId] = true;
 			}
-			if (!this.providerServiceEnabled(current.providerId)) throw new Error(`${this.providerCatalog.descriptor(current.providerId).label} service is not enabled; enable it on the dsh-mnemon page under Plugins first`);
+			if (!this.providerServiceEnabled(current.providerId)) throw new Error(`${this.providerCatalog.descriptor(current.providerId).label} service is not enabled; enable it on the DSH Mnemon page under Plugins first`);
 			connection = this.providerCatalog.normalizeMemory(current.providerId, split.memory, previousConnection);
 			this.providerCatalog.normalize(current.providerId, {
 				...this.services[current.providerId],
@@ -740,10 +756,10 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 			updatedAt: this.nextTimestamp(current.updatedAt)
 		};
 		this.spaces[index] = body;
+		this.invalidateSpacesIndex();
 		this.save();
 		return this.view(body);
 	}
-	/** Validate every model-authored update before committing the batch. */
 	updateMetadata(updates) {
 		this.refreshIfChanged();
 		if (updates.length === 0 || updates.length > 20) throw new Error("metadata maintenance requires 1 through 20 Memory Spaces");
@@ -766,6 +782,7 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 			};
 		});
 		for (const replacement of replacements) this.spaces[replacement.index] = replacement.body;
+		this.invalidateSpacesIndex();
 		this.save();
 		return replacements.map((replacement) => this.view(replacement.body));
 	}
@@ -812,14 +829,50 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 			}
 		});
 		await this.runner.runTextBatch(commands);
-		this.spaces = this.spaces.filter((entry) => entry.id !== body.id);
-		this.save();
+		const commit = () => {
+			this.refreshIfChanged();
+			this.spaces = this.spaces.filter((entry) => entry.id !== body.id);
+			this.save();
+		};
+		if (this.persistent) await withMemoryStorageLock(this.runner.effectiveDataDir(), async () => commit());
+		else commit();
 		return body;
 	}
 	setActive(id, active) {
 		return this.update(id, { active });
 	}
-	/** Advance the safe catalog checkpoint after provider-backed content changes. */
+	setActiveMany(ids, active) {
+		this.refreshIfChanged();
+		const normalizedIds = [...new Set(ids.map(validateMemorySpaceId))];
+		if (normalizedIds.length === 0) return [];
+		const indices = normalizedIds.map((id) => {
+			const index = this.spaces.findIndex((body) => body.id === id);
+			if (index < 0) throw new Error(`unknown memory space: ${id}`);
+			return index;
+		});
+		let changed = false;
+		const updated = [];
+		for (const index of indices) {
+			const current = this.spaces[index];
+			if (current.active === active) {
+				updated.push(current);
+				continue;
+			}
+			const next = {
+				...current,
+				active,
+				updatedAt: this.nextTimestamp(current.updatedAt)
+			};
+			this.spaces[index] = next;
+			updated.push(next);
+			changed = true;
+		}
+		if (changed) {
+			this.invalidateSpacesIndex();
+			this.save();
+		}
+		return updated.map((body) => this.view(body));
+	}
 	touch(id) {
 		const normalized = validateMemorySpaceId(id);
 		const index = this.spaces.findIndex((body) => body.id === normalized);
@@ -829,10 +882,10 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 			updatedAt: this.nextTimestamp(this.spaces[index].updatedAt)
 		};
 		this.spaces[index] = body;
+		this.invalidateSpacesIndex();
 		this.save();
 		return this.view(body);
 	}
-	/** Refresh metadata after an atomic Pack import replaced the data component. */
 	reload() {
 		this.refreshing = true;
 		try {
@@ -848,23 +901,27 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 	}
 	diskRevision() {
 		if (!this.persistent) return "ephemeral";
-		return [
+		const stamps = [
 			this.registryPath,
 			this.providerRegistryPath,
-			this.disconnectsPath
+			this.disconnectsPath,
+			this.directory,
+			this.activeStorePath,
+			...this.state.pendingStoreDirs ?? []
 		].map((path) => {
 			try {
 				const stat = statSync(path, { bigint: true });
-				return `${stat.ino}:${stat.mtimeNs}:${stat.size}`;
+				return `${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.nlink}`;
 			} catch (error) {
 				if (error.code === "ENOENT") return "missing";
 				throw error;
 			}
-		}).join("/");
+		});
+		stamps.push(process.env.MNEMON_STORE?.trim() ?? "");
+		return stamps.join("/");
 	}
-	/** Separate generations and legacy facades observe the same durable authority. */
 	refreshIfChanged() {
-		if (!this.refreshing && this.persistent && this.state.diskRevision !== this.diskRevision()) this.reload();
+		if (!this.refreshing && this.refreshPinnedDepth === 0 && this.persistent && this.state.diskRevision !== this.diskRevision()) this.reload();
 	}
 	loadAndReconcile() {
 		let migratedSyntheticDefault = false;
@@ -969,6 +1026,7 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 						updatedAt: body.updatedAt
 					};
 				}));
+				this.invalidateSpacesIndex();
 			}
 		} catch {}
 		if (this.persistent && existsSync(this.disconnectsPath)) try {
@@ -987,13 +1045,34 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 		if (migratedSyntheticDefault || migratedProviderRegistry) this.save();
 	}
 	reconcileDiscoveredStores() {
-		if (!this.persistent || !existsSync(this.directory)) return;
+		if (!this.persistent) return;
+		try {
+			this.state.activeFileMtimeMs = statSync(this.activeStorePath).mtimeMs;
+		} catch {
+			this.state.activeFileMtimeMs = void 0;
+		}
+		if (!existsSync(this.directory)) {
+			this.state.directoryMtimeMs = void 0;
+			this.state.pendingStoreDirs = void 0;
+			return;
+		}
+		try {
+			this.state.directoryMtimeMs = statSync(this.directory).mtimeMs;
+		} catch {
+			this.state.directoryMtimeMs = void 0;
+		}
 		const timestamp = this.now().toISOString();
 		const legacyActive = this.runner.effectiveStore();
 		let changed = false;
 		const knownIds = new Set(this.spaces.map((body) => body.id));
+		const pendingStoreDirs = [];
 		for (const entry of readdirSync(this.directory, { withFileTypes: true })) {
-			if (!entry.isDirectory() || !MEMORY_SPACE_ID_PATTERN.test(entry.name) || !existsSync(join(this.directory, entry.name, "mnemon.db"))) continue;
+			if (!entry.isDirectory() || !MEMORY_SPACE_ID_PATTERN.test(entry.name)) continue;
+			const storeDir = join(this.directory, entry.name);
+			if (!existsSync(join(storeDir, "mnemon.db"))) {
+				pendingStoreDirs.push(storeDir);
+				continue;
+			}
 			if (knownIds.has(entry.name)) continue;
 			this.spaces.push({
 				id: entry.name,
@@ -1007,20 +1086,27 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 			knownIds.add(entry.name);
 			changed = true;
 		}
-		if (changed) this.save();
+		this.state.pendingStoreDirs = pendingStoreDirs.length === 0 ? void 0 : pendingStoreDirs;
+		if (changed) {
+			this.invalidateSpacesIndex();
+			this.save();
+		}
 	}
 	nativeStoreIds() {
 		if (!existsSync(this.directory)) return [];
 		return readdirSync(this.directory, { withFileTypes: true }).filter((entry) => entry.isDirectory() && MEMORY_SPACE_ID_PATTERN.test(entry.name)).map((entry) => entry.name).sort();
 	}
-	nextTimestamp(previous, candidate = this.now().toISOString()) {
+	nextTimestamp(previous, candidate = this.now().toISOString(), candidateMs) {
 		if (previous === void 0) return candidate;
 		const previousTime = Date.parse(previous);
-		const candidateTime = Date.parse(candidate);
+		const candidateTime = candidateMs ?? Date.parse(candidate);
 		if (!Number.isFinite(previousTime) || !Number.isFinite(candidateTime) || candidateTime > previousTime) return candidate;
 		return new Date(previousTime + 1).toISOString();
 	}
 	view(body) {
+		const serviceRef = this.services[body.providerId];
+		const cached = this.viewCache.get(body);
+		if (cached !== void 0 && cached.serviceRef === serviceRef) return cloneMemorySpaceView(cached.view);
 		const descriptor = this.providerCatalog.descriptor(body.providerId);
 		const nativeProvider = this.isNative(body.providerId);
 		const connection = nativeProvider ? {} : this.connectionFor(body);
@@ -1044,11 +1130,16 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 			capabilities: descriptor.capabilities
 		};
 		const { providerId: _providerId, externalId: _externalId, metadataSource: _metadataSource, connection: _connection, openViking: _openViking, ...metadata } = body;
-		return {
+		const built = {
 			...metadata,
 			dbPath: nativeProvider ? provider.location : "",
 			provider
 		};
+		this.viewCache.set(body, {
+			serviceRef,
+			view: built
+		});
+		return cloneMemorySpaceView(built);
 	}
 	save() {
 		if (!this.persistent) return;
@@ -1096,17 +1187,20 @@ var MemorySpaceRegistry = class MemorySpaceRegistry {
 		this.state.diskRevision = this.diskRevision();
 	}
 	writeRegistry(path, file) {
-		const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.tmp`);
-		writeFileSync(temporary, `${JSON.stringify(file, null, 2)}\n`, {
-			encoding: "utf8",
-			mode: 384
-		});
-		renameSync(temporary, path);
+		const temporary = join(dirname(path), `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
+		try {
+			writeFileSync(temporary, `${JSON.stringify(file, null, 2)}\n`, {
+				encoding: "utf8",
+				mode: 384
+			});
+			renameSync(temporary, path);
+		} finally {
+			rmSync(temporary, { force: true });
+		}
 	}
 };
 //#endregion
 //#region src/embedding-credentials.ts
-/** The Host never exports this value to the browser or serializes it into configuration. */
 async function embeddingApiKey(config, read, environment = process.env) {
 	if (config.apiKeyEnv) {
 		const key = environment[config.apiKeyEnv]?.trim();
@@ -1147,11 +1241,69 @@ const EMBEDDING_ENVIRONMENT_KEYS = /* @__PURE__ */ new Set([
 	"MNEMON_EMBED_API_KEY",
 	"MNEMON_EMBED_PROTOCOL"
 ]);
-/**
-* Explain a CLI call that produced no result. Only a failed launch means the
-* executable is missing or unusable, so only that case carries the install
-* hint; a timeout, a cancellation or an oversized output names its own cause.
-*/
+const VERSION_PROBE_TIMEOUT_MS = 3e3;
+const UPGRADE_CLI_HINT = "Upgrade @mnemon-dev/mnemon (npm install -g @mnemon-dev/mnemon@latest) or point MNEMON_CLI_PATH or mnemon.cliPath to a working binary.";
+const WINDOWS_NTSTATUS_NAMES = /* @__PURE__ */ new Map([
+	[3221225477, "STATUS_ACCESS_VIOLATION"],
+	[3221225501, "STATUS_ILLEGAL_INSTRUCTION"],
+	[3221225595, "STATUS_INVALID_IMAGE_FORMAT"],
+	[3221225725, "STATUS_STACK_OVERFLOW"],
+	[3221225781, "STATUS_DLL_NOT_FOUND"],
+	[3221225785, "STATUS_ENTRYPOINT_NOT_FOUND"],
+	[3221225794, "STATUS_DLL_INIT_FAILED"],
+	[3221226505, "STATUS_STACK_BUFFER_OVERRUN"]
+]);
+function windowsNtStatus(exitCode) {
+	if (exitCode === null || !Number.isInteger(exitCode)) return void 0;
+	if (exitCode >= 0 && exitCode < 3221225472) return void 0;
+	if (exitCode < 0 && (exitCode < -1073741824 || exitCode > -805306369)) return void 0;
+	const code = exitCode >>> 0;
+	if (code < 3221225472 || code > 3489660927) return void 0;
+	const hex = `0x${code.toString(16).toUpperCase().padStart(8, "0")}`;
+	const name = WINDOWS_NTSTATUS_NAMES.get(code);
+	return name === void 0 ? { hex } : {
+		hex,
+		name
+	};
+}
+function parseCliVersion(stdout) {
+	const first = stdout.trim().split(/\r?\n/u)[0]?.trim();
+	if (first === void 0 || first === "") return void 0;
+	const version = first.replace(/^mnemon version\s+/iu, "").trim();
+	return /^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/u.test(version) ? version.replace(/^v/u, "") : void 0;
+}
+function singleLineExcerpt(value, maxChars = 200) {
+	const line = value.split(/\r?\n/u).map((part) => part.trim()).find((part) => part !== "") ?? "";
+	return line.length <= maxChars ? line : `${line.slice(0, maxChars - 1)}…`;
+}
+function formatExitSummary(exitCode, signal) {
+	if (signal !== void 0 && signal !== null) return {
+		summary: `signal ${signal}`,
+		crashed: true
+	};
+	const ntStatus = windowsNtStatus(exitCode);
+	if (ntStatus !== void 0) {
+		const decoded = ntStatus.name === void 0 ? ntStatus.hex : `${ntStatus.hex} ${ntStatus.name}`;
+		return {
+			summary: `exit ${String(exitCode)} (${decoded})`,
+			crashed: true
+		};
+	}
+	if (exitCode === null) return {
+		summary: "no exit code",
+		crashed: true
+	};
+	return {
+		summary: `exit ${String(exitCode)}`,
+		crashed: false
+	};
+}
+function throwIfAborted(signal) {
+	if (signal?.aborted) throw new MnemonCliError(`mnemon command aborted: ${String(signal.reason ?? "cancelled")}`, "aborted");
+}
+function formatCliIdentity(command, version) {
+	return version === void 0 ? `CLI: ${JSON.stringify(command)}` : `CLI: ${JSON.stringify(command)}, version ${version}`;
+}
 function processFailureMessage(error, args) {
 	const detail = error instanceof Error ? error.message : String(error);
 	const reason = error instanceof ProcessError ? error.reason : "launch";
@@ -1161,11 +1313,17 @@ function processFailureMessage(error, args) {
 	if (reason !== "launch") return detail;
 	return `${detail}. ${process.platform === "win32" ? "Install Mnemon with npm install -g @mnemon-dev/mnemon or pnpm add -g @mnemon-dev/mnemon, or use the official Windows release. Ensure DSH can see PATH or PNPM_HOME, or set MNEMON_CLI_PATH or mnemon.cliPath to its absolute path." : "Install Mnemon and ensure \"mnemon\" is on PATH, or set MNEMON_CLI_PATH or mnemon.cliPath."}`;
 }
-/** Preserve the Host environment while making saved embedding overrides authoritative. */
+function withoutEmbeddingSettings(apiKeyEnv) {
+	const credential = apiKeyEnv?.toUpperCase();
+	return Object.fromEntries(Object.entries(process.env).filter(([key]) => {
+		const name = key.toUpperCase();
+		return name !== credential && !EMBEDDING_ENVIRONMENT_KEYS.has(name);
+	}));
+}
 async function processEnvironment(config, read) {
 	if (!config.embedding.enabled) return void 0;
 	return {
-		...Object.fromEntries(Object.entries(process.env).filter(([key]) => !EMBEDDING_ENVIRONMENT_KEYS.has(key.toUpperCase()))),
+		...withoutEmbeddingSettings(),
 		MNEMON_EMBED_ENDPOINT: config.embedding.endpoint,
 		MNEMON_EMBED_MODEL: config.embedding.model,
 		MNEMON_EMBED_API_KEY: await embeddingApiKey(config.embedding, read),
@@ -1190,30 +1348,82 @@ function createRunner(config, processRunner = runProcess, readCredential) {
 		return "default";
 	};
 	const launch = async (args, options = {}) => {
-		if (options.signal?.aborted === true) throw new MnemonCliError(`mnemon command aborted: ${String(options.signal.reason ?? "cancelled")}`, "aborted");
+		throwIfAborted(options.signal);
 		if (options.database !== void 0 && !existsSync(options.database)) throw new MnemonCliError(`mnemon ${args.find((arg) => !arg.startsWith("-")) ?? "command"}: no database at ${options.database}`, "no-database");
 		const argv = options.globalFlags === false ? [...args] : [...globalArgs(options.store), ...args];
 		const environment = await processEnvironment(config, readCredential);
-		const safeError = (message) => environment?.MNEMON_EMBED_API_KEY ? message.replaceAll(environment.MNEMON_EMBED_API_KEY, "[redacted]") : message;
+		const embeddingKey = (environment ?? process.env).MNEMON_EMBED_API_KEY;
+		const safeError = (message) => embeddingKey ? message.replaceAll(embeddingKey, "[redacted]") : message;
 		const processOptions = {
 			timeoutMs: options.timeoutMs ?? config.timeoutMs,
 			...environment === void 0 ? {} : { env: environment },
 			...options.signal === void 0 ? {} : { signal: options.signal },
 			...options.maxOutputBytes === void 0 ? {} : { maxOutputBytes: options.maxOutputBytes }
 		};
+		const resolvedCommand = currentCommand();
+		const probeVersion = async () => {
+			try {
+				const probe = resolveMnemonInvocation(resolvedCommand, ["--version"], withoutEmbeddingSettings(config.embedding.apiKeyEnv));
+				const probeOptions = {
+					timeoutMs: Math.min(options.timeoutMs ?? config.timeoutMs, VERSION_PROBE_TIMEOUT_MS),
+					...options.signal === void 0 ? {} : { signal: options.signal },
+					...probe.env === void 0 ? {} : { env: probe.env }
+				};
+				const probeResult = await processRunner(probe.command, probe.args, probeOptions);
+				if (probeResult.exitCode === 0) {
+					const version = parseCliVersion(probeResult.stdout);
+					if (version !== void 0) return {
+						ok: true,
+						version
+					};
+					const detail = singleLineExcerpt(safeError(probeResult.stdout || probeResult.stderr));
+					return {
+						ok: false,
+						detail: detail === "" ? "unrecognized version output" : detail
+					};
+				}
+				const probeExit = formatExitSummary(probeResult.exitCode, probeResult.signal);
+				const probeOutput = singleLineExcerpt(safeError(probeResult.stderr.trim() || probeResult.stdout.trim()));
+				return {
+					ok: false,
+					detail: probeOutput === "" ? `--version failed with ${probeExit.summary}` : `--version failed with ${probeExit.summary}: ${probeOutput}`
+				};
+			} catch (probeError) {
+				const detail = singleLineExcerpt(safeError(probeError instanceof Error ? probeError.message : String(probeError)));
+				return {
+					ok: false,
+					...detail === "" ? {} : { detail: `--version failed: ${detail}` }
+				};
+			}
+		};
 		let result;
 		try {
-			const invocation = resolveMnemonInvocation(currentCommand(), argv, environment);
+			const invocation = resolveMnemonInvocation(resolvedCommand, argv, environment);
 			result = await processRunner(invocation.command, invocation.args, {
 				...processOptions,
 				...invocation.env === void 0 ? {} : { env: invocation.env }
 			});
 		} catch (error) {
-			throw new MnemonCliError(safeError(processFailureMessage(error, args)), error instanceof ProcessError ? error.reason : "launch");
+			const reason = error instanceof ProcessError ? error.reason : "launch";
+			if (reason === "launch") invalidateMnemonCommandCache();
+			throw new MnemonCliError(safeError(processFailureMessage(error, args)), reason);
 		}
 		if (result.exitCode !== 0) {
-			const detail = safeError(result.stderr.trim() || result.stdout.trim() || "no output");
-			throw new MnemonCliError(`mnemon ${args.join(" ")} exited ${String(result.exitCode)}: ${detail}`);
+			throwIfAborted(options.signal);
+			const output = safeError(result.stderr.trim() || result.stdout.trim());
+			const { summary, crashed } = formatExitSummary(result.exitCode, result.signal);
+			if (!crashed && output !== "") throw new MnemonCliError(`mnemon ${args.join(" ")} exited ${String(result.exitCode)}: ${output}`);
+			invalidateMnemonCommandCache();
+			const probe = args.length === 1 && args[0] === "--version" ? { ok: false } : await probeVersion();
+			throwIfAborted(options.signal);
+			const identity = formatCliIdentity(resolvedCommand, probe.version ?? parseCliVersion(mnemonNpmPackageVersion(resolvedCommand) ?? ""));
+			const command = args[0] === "store" ? args.join(" ") : args.find((arg) => !arg.startsWith("-")) ?? args[0];
+			if (crashed) {
+				const detail = output === "" ? "" : `: ${singleLineExcerpt(output)}`;
+				throw new MnemonCliError(!probe.ok ? `mnemon ${command} failed: Mnemon CLI crashed on startup with ${summary}${detail} (${identity}). ${UPGRADE_CLI_HINT}` : `mnemon ${command} crashed with ${summary}${detail} (${identity}). ${UPGRADE_CLI_HINT}`, "crash");
+			}
+			if (!probe.ok) throw new MnemonCliError(`mnemon ${command} failed: Mnemon CLI could not start (${probe.detail === void 0 ? `exited ${String(result.exitCode)}: no output` : `exited ${String(result.exitCode)}; ${probe.detail}`}) (${identity}). ${UPGRADE_CLI_HINT}`, "crash");
+			throw new MnemonCliError(`mnemon ${command} exited ${String(result.exitCode)}: no output (${identity})`);
 		}
 		return result.stdout;
 	};
@@ -1226,7 +1436,8 @@ function createRunner(config, processRunner = runProcess, readCredential) {
 		},
 		get commandFound() {
 			const found = findMnemonCommand(config);
-			return found !== void 0 && isMnemonExecutable(found);
+			if (found === void 0) return false;
+			return config.cliPath !== void 0 && (config.cliPath.includes("/") || config.cliPath.includes("\\")) ? isMnemonExecutable(found) : true;
 		},
 		async runJson(args, options) {
 			const stdout = await execute(args, options);
@@ -1324,7 +1535,7 @@ function prepareMemoryPlacement(request, candidates) {
 		"Eligible providers after host-enforced rules:",
 		...eligible.map((candidate) => {
 			const capabilities = [
-				...Object.entries(candidate.capabilities).filter(([key, value]) => typeof value === "boolean" && value).map(([key]) => key),
+				...Object.entries(candidate.capabilities).filter(([, value]) => typeof value === "boolean" && value).map(([key]) => key),
 				`writeMode=${candidate.capabilities.writeMode}`,
 				`deletionMode=${candidate.capabilities.deletionMode}`
 			];
@@ -1375,8 +1586,6 @@ function finalizeLlmPlacement(prepared, selection, delegation, now = () => /* @_
 }
 //#endregion
 //#region src/search-tokens.ts
-/** Memory Spaces lexical fallback; no Core dependency. */
-/** Small deterministic tokenizer shared by local Document and Native recovery. */
 function lexicalSearchTokens(value, maximum = 64) {
 	const normalized = value.normalize("NFKC").toLocaleLowerCase();
 	const tokens = [];
@@ -1395,7 +1604,6 @@ function lexicalTokenMatchCount(value, tokens) {
 	const available = new Set(lexicalSearchTokens(value, 512));
 	return tokens.filter((token) => available.has(token)).length;
 }
-/** Require broader coverage only after a query is focused enough to support it. */
 function lexicalRequiredMatchCount(tokens) {
 	if (tokens.length === 0) return 0;
 	if (tokens.length < 4) return 1;
@@ -1403,12 +1611,7 @@ function lexicalRequiredMatchCount(tokens) {
 }
 //#endregion
 //#region src/entity-index.ts
-/**
-* The most memories one space's derived index asks list() for. Mnemon Native
-* lists a whole store; a Provider that stops earlier reports what it listed.
-*/
 const ENTITY_INDEX_LIST_LIMIT = 1e5;
-/** The rail lists at most this many entities; the rest stay reachable by name. */
 const ENTITY_RAIL_LIMIT = 5e3;
 function buildSpaceEntityIndex(memories, memoryCount, complete) {
 	const kept = [];
@@ -1443,7 +1646,6 @@ function buildSpaceEntityIndex(memories, memoryCount, complete) {
 		complete
 	};
 }
-/** The spelling most memories use; the first one seen wins a tie. */
 function preferredSpelling(names) {
 	let preferred = "";
 	let most = 0;
@@ -1453,7 +1655,6 @@ function preferredSpelling(names) {
 	}
 	return preferred;
 }
-/** Merge per-space indexes into one entity list, most frequent first. */
 function mergeEntityCounts(indexes) {
 	const counts = /* @__PURE__ */ new Map();
 	const spellings = /* @__PURE__ */ new Map();
@@ -1473,11 +1674,9 @@ function mergeEntityCounts(indexes) {
 		names
 	};
 }
-/** Importance first, then the newest; the order Mnemon Native lists a store in. */
 function compareEntityMemories(left, right) {
 	return (right.importance ?? 0) - (left.importance ?? 0) || (right.createdAt ?? "").localeCompare(left.createdAt ?? "") || (left.memoryBodyName ?? "").localeCompare(right.memoryBodyName ?? "") || left.id.localeCompare(right.id);
 }
-/** Every memory across the indexes that carries the entity key. */
 function memoriesWithEntity(indexes, key) {
 	const memories = [];
 	for (const index of indexes) for (const position of index.byKey.get(key) ?? []) memories.push(index.memories[position]);
@@ -1541,22 +1740,50 @@ function scoreDecision(candidate, context, lowScoreAction, nonPositiveAction) {
 	};
 }
 function primarySelection(candidates, context) {
-	return candidates.filter((candidate) => candidate.decision.action === "keep").slice(0, context.requestedLimit);
+	const limit = context.requestedLimit;
+	if (limit <= 0) return [];
+	const selected = [];
+	for (const candidate of candidates) if (candidate.decision.action === "keep") {
+		selected.push(candidate);
+		if (selected.length >= limit) break;
+	}
+	return selected;
 }
 const STRICT_RECALL_QUALITY_POLICY = {
 	id: "strict-v1",
 	candidateLimit: expandedLimit,
 	evaluate: (candidate, context) => scoreDecision(candidate, context, "drop", "drop"),
 	select(candidates, context) {
-		const kept = candidates.filter((candidate) => candidate.decision.action === "keep");
+		const limit = context.requestedLimit;
+		if (limit <= 0) return [];
+		const high = [];
+		const scored = [];
+		const unknown = [];
 		let medium = 0;
 		let ranked = 0;
-		const scored = kept.filter(({ decision }) => decision.tier === "medium" ? medium++ < context.config.maxMediumResults : decision.tier === "ranked" && ranked++ < context.config.maxRankedResults);
+		for (const candidate of candidates) {
+			const { decision } = candidate;
+			if (decision.action !== "keep") continue;
+			if (decision.tier === "high") {
+				high.push(candidate);
+				if (high.length >= limit) return high;
+			} else if (decision.tier === "medium") {
+				if (medium < context.config.maxMediumResults) {
+					medium += 1;
+					scored.push(candidate);
+				}
+			} else if (decision.tier === "ranked") {
+				if (ranked < context.config.maxRankedResults) {
+					ranked += 1;
+					scored.push(candidate);
+				}
+			} else if (decision.tier === "unknown" && unknown.length < context.config.maxUnknownResults) unknown.push(candidate);
+		}
 		return [
-			...kept.filter((candidate) => candidate.decision.tier === "high"),
+			...high,
 			...scored,
-			...kept.filter((candidate) => candidate.decision.tier === "unknown").slice(0, context.config.maxUnknownResults)
-		].slice(0, context.requestedLimit);
+			...unknown
+		].slice(0, limit);
 	}
 };
 const BUILTIN_RECALL_QUALITY_POLICIES = [
@@ -1566,8 +1793,18 @@ const BUILTIN_RECALL_QUALITY_POLICIES = [
 		candidateLimit: expandedLimit,
 		evaluate: (candidate, context) => scoreDecision(candidate, context, "keep", "drop"),
 		select(candidates, context) {
-			const kept = candidates.filter((candidate) => candidate.decision.action === "keep");
-			return [...kept.filter((candidate) => candidate.decision.tier !== "low"), ...kept.filter((candidate) => candidate.decision.tier === "low")].slice(0, context.requestedLimit);
+			const limit = context.requestedLimit;
+			if (limit <= 0) return [];
+			const primary = [];
+			const low = [];
+			for (const candidate of candidates) {
+				if (candidate.decision.action !== "keep") continue;
+				if (candidate.decision.tier !== "low") {
+					primary.push(candidate);
+					if (primary.length >= limit) return primary;
+				} else if (low.length < limit) low.push(candidate);
+			}
+			return [...primary, ...low].slice(0, limit);
 		}
 	},
 	{
@@ -1598,11 +1835,25 @@ const REASONS = /* @__PURE__ */ new Set([
 	"unscaled-score",
 	"unscored"
 ]);
+const TRUSTED_BUILTIN_POLICIES = new Set(BUILTIN_RECALL_QUALITY_POLICIES);
+function isBuiltinRecallQualityPolicy(policy) {
+	return TRUSTED_BUILTIN_POLICIES.has(policy);
+}
 function assertDecision(decision) {
 	if (typeof decision !== "object" || decision === null || !ACTIONS.has(decision.action) || !TIERS.has(decision.tier) || !REASONS.has(decision.reason)) throw new Error("recall quality policy returned an invalid decision");
 	if (decision.normalizedScore !== void 0 && (!Number.isFinite(decision.normalizedScore) || decision.normalizedScore < 0 || decision.normalizedScore > 1)) throw new Error("recall quality policy returned an invalid normalized score");
 }
 function runPolicy(policy, candidates, context) {
+	if (TRUSTED_BUILTIN_POLICIES.has(policy)) {
+		const evaluated = candidates.map((candidate) => ({
+			candidate,
+			decision: policy.evaluate(candidate, context)
+		}));
+		return {
+			evaluated,
+			selected: policy.select(evaluated, context)
+		};
+	}
 	const evaluated = candidates.map((candidate) => {
 		const decision = policy.evaluate(candidate, context);
 		assertDecision(decision);
@@ -1685,11 +1936,6 @@ var RecallQualityPolicyRegistry = class {
 const recallQualityPolicies = new RecallQualityPolicyRegistry();
 //#endregion
 //#region src/service.ts
-/**
-* Providers whose native search is a single bounded request while their browse
-* projection fans out to multiple resources or collections. Prefer search for
-* metadata sampling so AI maintenance never pays for a detailed projection.
-*/
 const METADATA_SEARCH_FIRST_PROVIDERS = /* @__PURE__ */ new Set([
 	"openviking",
 	"supermemory",
@@ -1704,21 +1950,12 @@ function text(value) {
 function number(value) {
 	return typeof value === "number" && Number.isFinite(value) ? value : void 0;
 }
-/**
-* How long a selection reuses the Provider health its index was checked with.
-* The rail always checks again; a write through this Source drops both at once.
-*/
 const ENTITY_SELECTION_STATUS_REUSE_MS = 1e4;
-/** How long an index that statistics cannot check is reused; a write through this Source still drops it. */
 const ENTITY_INDEX_UNCHECKED_REUSE_MS = 1e4;
-/** How long one Provider may take to list its namespaces when they are asked for again. */
 const MEMORY_SPACES_REDISCOVERY_PROVIDER_TIMEOUT_MS = 3e4;
-/**
-* Rediscovery per data directory, shared by every generation in this process: the pass now
-* running, which a second request joins, and the last one, which the Memory Spaces page shows.
-*/
+const MAX_REMEMBER_CONTENT_LENGTH = 8192;
 const rediscoveries = /* @__PURE__ */ new Map();
-/** Settle with `work`, or reject once `signal` aborts, whichever comes first. */
+const activeServiceCounts = /* @__PURE__ */ new Map();
 function untilAborted(work, signal) {
 	if (signal.aborted) {
 		work.catch(() => {});
@@ -1738,11 +1975,6 @@ function entityName(entity) {
 function memoryKey(memoryBodyId, id) {
 	return `${memoryBodyId}\u0000${id}`;
 }
-/**
-* What must stay the same for a space's entity index to stay valid: its
-* Provider statistics (Mnemon counts every write in its operation log) and the
-* Source's own record of the space. Without statistics it cannot be checked.
-*/
 function entityIndexFingerprint(body, status) {
 	const stats = status.stats;
 	if (stats === void 0) return void 0;
@@ -1773,11 +2005,6 @@ const EXACT_SEARCH_ANCHOR = /(?<!\d)\d{4}-\d{1,2}-\d{1,2}(?!\d)|(?<![A-Za-z0-9])
 function normalizedExactText(value) {
 	return value.normalize("NFKC").toLocaleLowerCase().replace(/百分之\s*(\d+(?:[.,]\d+)?)/gu, "$1%").replace(/(\d+(?:[.,]\d+)?)\s*percent(?:age)?/giu, "$1%").replace(/\s+/gu, "");
 }
-/**
-* Extract only high-information lexical values that a semantic paraphrase
-* should not be allowed to erase. This is a deterministic fallback inside an
-* already-authorized search, not another Recall trigger or model decision.
-*/
 function exactSearchAnchorPlan(query) {
 	const anchors = [...new Set([...query.matchAll(EXACT_SEARCH_ANCHOR)].map((match) => normalizedExactText(match[0])))].slice(0, MAX_EXACT_SEARCH_ANCHORS);
 	if (anchors.length < 2) return void 0;
@@ -1815,7 +2042,6 @@ function mergeRecoveryResults(original, recovered, plan, limit) {
 		return true;
 	}).slice(0, limit);
 }
-/** Put query-covering evidence first before the smaller model envelope runs. */
 function prioritizeRecoveryEvidence(selected, plan) {
 	return selected.map((entry, index) => ({
 		entry,
@@ -1894,7 +2120,6 @@ const COMMITTED_MUTATION_COUNTS = [
 	"stored",
 	"updated"
 ];
-/** Source-private translation of Provider receipts; Core does not interpret Provider payloads. */
 function mutationResultCompletion(result) {
 	if (typeof result !== "object" || result === null || Array.isArray(result)) return "unknown";
 	const value = result;
@@ -1916,7 +2141,6 @@ function mutationResultCompletion(result) {
 function mutationResultCommitted(result) {
 	return mutationResultCompletion(result) === "committed";
 }
-/** One `mnemon embed --status` answer, strictly validated. */
 function embeddingCounts(value, requireModelProbe = false) {
 	const output = record(value);
 	const available = requireModelProbe ? output?.embedding_available : output?.embedding_available ?? output?.ollama_available;
@@ -1935,41 +2159,31 @@ function embeddingCounts(value, requireModelProbe = false) {
 		...protocol !== void 0 && protocol.length <= 32 && !/[\u0000-\u001f\u007f]/u.test(protocol) ? { protocol } : {}
 	};
 }
-/** How long one fill of a space's vectors may run, and the longest step of it that holds the storage lock (#392). */
 const EMBED_FILL_BUDGET_MS = 6e4;
 const EMBED_FILL_STEP_MS = 1e4;
-/** A whole percent, as Mnemon writes it, that reads 100% only when every memory has its vector. */
 function coveragePercent(embedded, total) {
 	return total === 0 ? "0%" : `${Math.floor(embedded * 100 / total)}%`;
 }
-/** Mnemon's reason for a failed call, without the usage it prints after its `Error:` line. */
 function cliReason(error) {
 	const detail = error instanceof Error ? error.message : String(error);
 	return /\bError: ([^\n]+)/u.exec(detail)?.[1]?.trim() ?? detail.split("\n")[0].trim();
 }
-/** Whether a CLI call failed for this cause. */
 function cliFailure(error, reason) {
 	return error instanceof MnemonCliError && error.reason === reason;
 }
 var MemorySpacesService = class {
 	runner;
 	config;
-	recallQualityPolicyRegistry;
 	providerCatalog;
 	memorySpaces;
 	providers;
 	recallQualityPolicy;
 	spacesInFlight;
-	/** One entity index per active entity space, valid while its fingerprint holds. */
 	entityIndexCache = /* @__PURE__ */ new Map();
-	/** settledAt stays undefined while the read runs, which every caller shares. */
 	entityStatusCache = /* @__PURE__ */ new Map();
-	/** The related read each page view is waiting for; a newer selection cancels the older one. */
 	entityRelatedViews = /* @__PURE__ */ new Map();
 	providersDisposed = false;
-	/** The CLI version a full status last read, and the binary it read it from. */
 	cliVersion;
-	/** The CLI binary as the file system has it; another value after an update replaces it. */
 	cliBinary() {
 		try {
 			const stat = statSync(this.runner.command);
@@ -1993,7 +2207,6 @@ var MemorySpacesService = class {
 	constructor(runner, config, memorySpaces, recallQualityPolicyRegistry = recallQualityPolicies, providerAdapterRegistry = new MemoryProviderAdapterRegistry(), providerCatalog = EMPTY_MEMORY_PROVIDER_CATALOG) {
 		this.runner = runner;
 		this.config = config;
-		this.recallQualityPolicyRegistry = recallQualityPolicyRegistry;
 		this.providerCatalog = providerCatalog;
 		this.memorySpaces = memorySpaces === void 0 ? new MemorySpaceRegistry(runner, true, () => /* @__PURE__ */ new Date(), providerCatalog) : providerCatalog === EMPTY_MEMORY_PROVIDER_CATALOG ? memorySpaces : memorySpaces.withProviderCatalog(providerCatalog);
 		this.recallQualityPolicy = recallQualityPolicyRegistry.resolve(config.recallQuality.policy);
@@ -2003,11 +2216,18 @@ var MemorySpacesService = class {
 			config: this.config,
 			nativeRunner: this.runner
 		});
+		const registryKey = this.memorySpaces.providerRegistryPath;
+		activeServiceCounts.set(registryKey, (activeServiceCounts.get(registryKey) ?? 0) + 1);
 	}
-	/** Release clients owned by one composable Memory Spaces generation. */
 	async dispose() {
 		if (this.providersDisposed) return;
 		this.providersDisposed = true;
+		const registryKey = this.memorySpaces.providerRegistryPath;
+		const remaining = (activeServiceCounts.get(registryKey) ?? 1) - 1;
+		if (remaining <= 0) {
+			activeServiceCounts.delete(registryKey);
+			if (rediscoveries.get(registryKey)?.running === void 0) rediscoveries.delete(registryKey);
+		} else activeServiceCounts.set(registryKey, remaining);
 		const failures = [];
 		for (const provider of [...this.providers.values()].reverse()) try {
 			await provider.dispose?.();
@@ -2028,14 +2248,13 @@ var MemorySpacesService = class {
 			if (this.spacesInFlight === pending) this.spacesInFlight = void 0;
 		}
 	}
-	/** Coalesce simultaneous Status/Memory-page probes without caching mutations. */
 	async collectSpaces(signal) {
 		const directory = this.spaceDirectory();
 		const items = await Promise.all(directory.items.map(async (body) => {
 			let status;
 			if (!(body.providerEnabled !== false)) status = {
 				healthy: false,
-				error: `${body.provider.label} is disabled on the dsh-mnemon page under Plugins`
+				error: `${body.provider.label} is disabled on the DSH Mnemon page under Plugins`
 			};
 			else try {
 				status = await this.providerFor(body).status(body, signal);
@@ -2058,12 +2277,18 @@ var MemorySpacesService = class {
 			generatedAt: (/* @__PURE__ */ new Date()).toISOString()
 		};
 	}
-	/** Return the control-plane directory without waiting for provider I/O. */
-	spaceDirectory() {
-		const mnemonDefaultStore = this.runner.persistedStore();
-		const all = this.memorySpaces.list();
-		const enabled = new Set(this.memorySpaces.providerServices().items.filter((service) => service.enabled).map((service) => service.providerId));
-		const items = all.map((body) => {
+	metadataSnapshot() {
+		return {
+			spaces: this.memorySpaces.list(),
+			providerServices: this.memorySpaces.providerServices().items,
+			commandFound: this.runner.commandFound,
+			mnemonDefaultStore: this.runner.persistedStore()
+		};
+	}
+	buildSpaceDirectory(snapshot) {
+		const { spaces, providerServices, commandFound, mnemonDefaultStore } = snapshot;
+		const enabled = new Set(providerServices.filter((service) => service.enabled).map((service) => service.providerId));
+		const items = spaces.map((body) => {
 			const nativeProvider = this.isNativeSpace(body);
 			const providerEnabled = nativeProvider || enabled.has(body.provider.id);
 			return {
@@ -2074,15 +2299,16 @@ var MemorySpacesService = class {
 				statusLoading: true
 			};
 		});
+		const defaultProviderId = this.config.persistenceStrategy.providerDefaulted === true ? (this.providerCatalog.providers.find((provider) => isNativeProvider(provider) && commandFound) ?? this.providerCatalog.providers.find((provider) => !isNativeProvider(provider) && enabled.has(provider.id)))?.id : this.config.persistenceStrategy.providerId;
 		return {
 			items,
 			providers: this.providerCatalog.providers.map((provider) => ({
 				...provider,
-				serviceConfigured: isNativeProvider(provider) ? this.runner.commandFound : enabled.has(provider.id)
+				serviceConfigured: isNativeProvider(provider) ? commandFound : enabled.has(provider.id)
 			})),
 			persistenceStrategy: {
 				mode: this.config.persistenceStrategy.mode,
-				providerId: this.persistenceProviderId() ?? this.config.persistenceStrategy.providerId,
+				providerId: defaultProviderId ?? this.config.persistenceStrategy.providerId,
 				prompt: this.config.persistenceStrategy.prompt,
 				rules: { ...this.config.persistenceStrategy.rules }
 			},
@@ -2093,6 +2319,9 @@ var MemorySpacesService = class {
 			rediscovery: this.rediscoveryState()
 		};
 	}
+	spaceDirectory() {
+		return this.buildSpaceDirectory(this.metadataSnapshot());
+	}
 	rediscoveryState() {
 		const entry = rediscoveries.get(this.memorySpaces.providerRegistryPath);
 		return {
@@ -2100,11 +2329,9 @@ var MemorySpacesService = class {
 			...entry?.last === void 0 ? {} : { last: entry.last }
 		};
 	}
-	/** Stable, secret-free checkpoint for the projected Memory Space authority. */
 	memoryRevision() {
 		return this.memoryState().revision;
 	}
-	/** One local metadata observation supplies membership and its revision. */
 	memoryState() {
 		const all = this.memorySpaces.list();
 		const serviceItems = this.memorySpaces.providerServices().items;
@@ -2125,24 +2352,23 @@ var MemorySpacesService = class {
 			enabled: service.enabled,
 			configured: service.configured
 		})).sort((left, right) => left.providerId.localeCompare(right.providerId));
-		const revision = createHash("sha256").update(JSON.stringify({
-			bodies: spaces,
-			services,
-			...commandFound ? {} : { nativeUnavailable: true }
-		})).digest("hex");
 		return {
 			all,
 			active,
-			providerReady: this.memorySpaces.defaultProviderId() !== void 0,
-			revision
+			providerReady: this.providerCatalog.providers.some((provider) => isNativeProvider(provider) ? commandFound : enabled.has(provider.id)),
+			revision: createHash("sha256").update(JSON.stringify({
+				bodies: spaces,
+				services,
+				...commandFound ? {} : { nativeUnavailable: true }
+			})).digest("hex")
 		};
 	}
-	/** Return a usable system snapshot without waiting for any Provider I/O. */
 	statusSummary() {
-		const catalog = this.spaceDirectory();
+		const snapshot = this.metadataSnapshot();
+		const catalog = this.buildSpaceDirectory(snapshot);
 		const version = this.cliVersion !== void 0 && this.cliBinary() === this.cliVersion.binary ? this.cliVersion.version : void 0;
 		const dshActiveStores = catalog.items.filter((body) => body.active && body.providerEnabled !== false).map((body) => body.id);
-		const providerServices = this.memorySpaces.providerServices().items.map((service) => {
+		const providerServices = snapshot.providerServices.map((service) => {
 			const descriptor = this.providerCatalog.descriptor(service.providerId);
 			const spaces = catalog.items.filter((body) => body.provider.id === service.providerId);
 			const activeSpaces = spaces.filter((body) => body.active && body.providerEnabled !== false);
@@ -2160,10 +2386,10 @@ var MemorySpacesService = class {
 		return {
 			healthy: true,
 			cliPath: this.runner.command,
-			commandFound: this.runner.commandFound,
+			commandFound: snapshot.commandFound,
 			dataDir: this.runner.effectiveDataDir(),
 			store: dshActiveStores.join(", ") || "none",
-			mnemonDefaultStore: this.runner.persistedStore(),
+			mnemonDefaultStore: snapshot.mnemonDefaultStore,
 			dshActiveStores,
 			writeEnabled: this.config.writeEnabled,
 			timeoutMs: this.config.timeoutMs,
@@ -2176,11 +2402,6 @@ var MemorySpacesService = class {
 			...version === void 0 ? {} : { version }
 		};
 	}
-	/**
-	* Probe Mnemon's embedding runtime, and count the vectors of every Mnemon Native space:
-	* `mnemon embed --status` counts only one Store, so a full count for it could read as the
-	* health of every space while another one lacked vectors (#392).
-	*/
 	async embeddingStatus(signal) {
 		const version = (await this.runner.runText(["--version"], {
 			globalFlags: false,
@@ -2234,7 +2455,6 @@ var MemorySpacesService = class {
 			spaces
 		};
 	}
-	/** Mnemon's embedding runtime, asked in a scratch data directory: no space could be counted, and Mnemon creates the Store it opens. */
 	async embeddingRuntime(signal) {
 		const directory = mkdtempSync(join(tmpdir(), "dsh-mnemon-embedding-"));
 		try {
@@ -2256,13 +2476,6 @@ var MemorySpacesService = class {
 			});
 		}
 	}
-	/**
-	* Fill in the vectors a Mnemon Native space lacks, through the Host's own data directory and
-	* embedding settings, which a terminal `mnemon embed --all` may not share (#392). Mnemon fills at
-	* most 100 a call and keeps the vectors it wrote when a call is stopped, so the fill goes in steps
-	* no longer than one CLI call, letting other memory work take the storage lock between them,
-	* until none is missing, a step writes none, or a minute is up.
-	*/
 	async embedMissing(memoryBodyId, signal) {
 		this.assertWritable();
 		const body = this.memorySpaces.get(validateMemorySpaceId(memoryBodyId));
@@ -2324,9 +2537,10 @@ var MemorySpacesService = class {
 		}).catch((error) => {
 			versionError = error;
 		}) : Promise.resolve(void 0)]);
+		const snapshot = this.metadataSnapshot();
 		const active = catalog.items.filter((body) => body.active && body.providerEnabled !== false);
 		const dshActiveStores = active.map((body) => body.id);
-		const providerServices = this.memorySpaces.providerServices().items.map((service) => {
+		const providerServices = snapshot.providerServices.map((service) => {
 			const descriptor = this.providerCatalog.descriptor(service.providerId);
 			const spaces = catalog.items.filter((body) => body.provider.id === service.providerId);
 			const activeSpaces = spaces.filter((body) => body.active && body.providerEnabled !== false);
@@ -2346,10 +2560,10 @@ var MemorySpacesService = class {
 		});
 		const base = {
 			cliPath: this.runner.command,
-			commandFound: this.runner.commandFound,
+			commandFound: snapshot.commandFound,
 			dataDir: this.runner.effectiveDataDir(),
 			store: dshActiveStores.join(", ") || "none",
-			mnemonDefaultStore: this.runner.persistedStore(),
+			mnemonDefaultStore: snapshot.mnemonDefaultStore,
 			dshActiveStores,
 			writeEnabled: this.config.writeEnabled,
 			timeoutMs: this.config.timeoutMs,
@@ -2407,7 +2621,7 @@ var MemorySpacesService = class {
 		const body = this.memorySpaces.list().find((candidate) => candidate.id === id);
 		if (body === void 0) throw new Error(`unknown memory space: ${id}`);
 		if (!this.isNativeSpace(body)) {
-			if (!this.memorySpaces.providerServiceEnabled(body.provider.id)) throw new Error(`${body.provider.label} is disabled on the dsh-mnemon page under Plugins`);
+			if (!this.memorySpaces.providerServiceEnabled(body.provider.id)) throw new Error(`${body.provider.label} is disabled on the DSH Mnemon page under Plugins`);
 		}
 		const provider = this.providerFor(body);
 		provider.invalidateStatus?.(body.id);
@@ -2420,7 +2634,6 @@ var MemorySpacesService = class {
 			...status
 		};
 	}
-	/** exclude: memoryKey()s to leave out before the quality policy selects. */
 	async search(request, signal, options = {}) {
 		const query = required(request.query, "query", 2e3);
 		const limit = memoryInputInteger(request.limit, this.config.defaultRecallLimit, 1, 50);
@@ -2476,25 +2689,38 @@ var MemorySpacesService = class {
 			}
 		}));
 		const recoveryPlan = mode === "smart" && category === void 0 && source === void 0 && intent === void 0 ? exactSearchAnchorPlan(query) ?? lexicalSearchRecoveryPlan(query) : void 0;
+		const builtinPolicy = isBuiltinRecallQualityPolicy(preparedPolicy.policy);
+		const heterogeneous = new Set(spaces.map((body) => body.provider.id)).size > 1;
 		const evaluate = (selectedBatches) => {
 			const candidates = [];
 			const hints = [];
-			for (const [bodyOrder, { body, result }] of selectedBatches.entries()) {
+			let hasProviderNative = false;
+			for (let bodyOrder = 0; bodyOrder < selectedBatches.length; bodyOrder += 1) {
+				const { body, result } = selectedBatches[bodyOrder];
 				const scoreSemantics = this.providerFor(body).scoreSemantics;
+				if (scoreSemantics?.kind === "provider-native") hasProviderNative = true;
 				const entries = options.exclude === void 0 ? result.results : result.results.filter((entry) => !options.exclude.has(memoryKey(body.id, entry.id)));
-				candidates.push(...entries.map((entry, index) => ({
-					insight: this.annotate(entry, body),
-					memoryBodyId: body.id,
-					providerId: body.provider.id,
-					providerRank: index + 1,
-					bodyOrder,
-					...scoreSemantics === void 0 ? {} : { scoreSemantics }
-				})));
+				for (let index = 0; index < entries.length; index += 1) {
+					const entry = entries[index];
+					const providerRank = index + 1;
+					let insight;
+					if (builtinPolicy) insight = entry;
+					else {
+						insight = this.annotate(entry, body);
+						if (heterogeneous) insight.federatedScore = 1 / (60 + providerRank);
+					}
+					candidates.push({
+						insight,
+						memoryBodyId: body.id,
+						providerId: body.provider.id,
+						providerRank,
+						bodyOrder,
+						...scoreSemantics === void 0 ? {} : { scoreSemantics }
+					});
+				}
 				if (result.hint !== void 0) hints.push(`${body.name}: ${result.hint}`);
 			}
-			const heterogeneous = new Set(spaces.map((body) => body.provider.id)).size > 1;
-			if (heterogeneous) for (const candidate of candidates) candidate.insight.federatedScore = 1 / (60 + candidate.providerRank);
-			const useProviderOrder = heterogeneous || candidates.some((candidate) => candidate.scoreSemantics?.kind === "provider-native");
+			const useProviderOrder = heterogeneous || hasProviderNative;
 			candidates.sort((left, right) => useProviderOrder ? left.providerRank - right.providerRank || left.bodyOrder - right.bodyOrder : (right.insight.score ?? 0) - (left.insight.score ?? 0));
 			return {
 				hints,
@@ -2530,8 +2756,7 @@ var MemorySpacesService = class {
 		}
 		const { hints, quality } = evaluation;
 		const selected = recoveryPlan === void 0 ? quality.selected : prioritizeRecoveryEvidence(quality.selected, recoveryPlan);
-		const qualityStats = /* @__PURE__ */ new Map();
-		for (const { body } of batches) qualityStats.set(body.id, {
+		const statsByOrder = batches.map(() => ({
 			policyId: quality.policyId,
 			...quality.fallbackFrom === void 0 ? {} : { fallbackFrom: quality.fallbackFrom },
 			fetched: 0,
@@ -2542,9 +2767,9 @@ var MemorySpacesService = class {
 			droppedInvalidScore: 0,
 			unscored: 0,
 			unscaled: 0
-		});
+		}));
 		for (const { candidate, decision } of quality.evaluated) {
-			const stats = qualityStats.get(candidate.memoryBodyId);
+			const stats = statsByOrder[candidate.bodyOrder];
 			if (stats === void 0) continue;
 			stats.fetched += 1;
 			if (decision.action === "keep") stats.retained += 1;
@@ -2559,19 +2784,22 @@ var MemorySpacesService = class {
 			if (decision.reason === "out-of-range-score") stats.outOfRange = (stats.outOfRange ?? 0) + 1;
 		}
 		for (const { candidate } of quality.selected) {
-			const stats = qualityStats.get(candidate.memoryBodyId);
+			const stats = statsByOrder[candidate.bodyOrder];
 			if (stats !== void 0) stats.selected += 1;
 		}
 		return {
 			query,
 			mode,
-			results: selected.map(({ candidate, decision }) => ({
-				...candidate.insight,
-				relevanceTier: decision.tier,
-				...decision.normalizedScore === void 0 ? {} : { normalizedScore: decision.normalizedScore }
-			})),
-			sources: batches.map((batch) => {
-				const stats = qualityStats.get(batch.body.id);
+			results: selected.map(({ candidate, decision }) => {
+				return {
+					...builtinPolicy ? this.annotate(candidate.insight, batches[candidate.bodyOrder].body) : candidate.insight,
+					...builtinPolicy && heterogeneous ? { federatedScore: 1 / (60 + candidate.providerRank) } : {},
+					relevanceTier: decision.tier,
+					...decision.normalizedScore === void 0 ? {} : { normalizedScore: decision.normalizedScore }
+				};
+			}),
+			sources: batches.map((batch, bodyOrder) => {
+				const stats = statsByOrder[bodyOrder];
 				if (batch.source.status === "unavailable" || batch.source.status === "unsupported") return {
 					...batch.source,
 					quality: stats
@@ -2586,11 +2814,6 @@ var MemorySpacesService = class {
 			...hints.length === 0 ? {} : { hint: hints.join("\n") }
 		};
 	}
-	/**
-	* Read a deliberately small metadata sample through the cheapest useful path
-	* exposed by the owning Provider. This avoids federated ranking, graph
-	* expansion, and large browse projections before an LLM metadata pass.
-	*/
 	async metadataSample(memoryBodyId, signal) {
 		const body = this.readSpaces([memoryBodyId])[0];
 		const provider = this.providerFor(body);
@@ -2744,10 +2967,6 @@ var MemorySpacesService = class {
 			sources: batches.map((batch) => batch.source)
 		};
 	}
-	/**
-	* The entities of the active spaces, each counted once per memory that
-	* carries it. With an entity, also the first page of those memories.
-	*/
 	async entities(entity, limit, signal) {
 		const selected = entity === void 0 ? "" : entityName(entity);
 		const read = await this.readEntityIndexes(signal, 0);
@@ -2767,18 +2986,12 @@ var MemorySpacesService = class {
 			insights: page.items
 		};
 	}
-	/** One page of the memories that carry an entity, by importance and then recency. */
 	async entityMemories(entity, offset, limit, signal) {
 		const selected = entityName(entity);
 		if (selected === "") throw new Error("entity is required");
 		const read = await this.readEntityIndexes(signal, ENTITY_SELECTION_STATUS_REUSE_MS);
 		return this.entityPage(read, selected, memoryInputInteger(offset, 0, 0, 1e6), memoryInputInteger(limit, 50, 1, 200));
 	}
-	/**
-	* What recall relates to an entity, without the memories that carry it.
-	* Those are left out before the quality policy selects, so they cannot use up
-	* its places and leave the related list empty.
-	*/
 	async entityRelated(entity, limit, signal, view) {
 		const selected = entityName(entity);
 		if (selected === "") throw new Error("entity is required");
@@ -2829,11 +3042,6 @@ var MemorySpacesService = class {
 			sources: read.sources
 		};
 	}
-	/**
-	* One entity index per active space that has an entity index, read
-	* concurrently. A space keeps its index while its Provider statistics and
-	* metadata stay the same; a write through this Source drops it.
-	*/
 	async readEntityIndexes(signal, statusMaxAgeMs) {
 		signal?.throwIfAborted();
 		const active = this.memorySpaces.active();
@@ -2890,7 +3098,6 @@ var MemorySpacesService = class {
 			complete: indexes.every((index) => index.complete)
 		};
 	}
-	/** Provider health for the entity reads: a read in flight is shared, a finished one reused for less than maxAgeMs. */
 	entitySpaceStatus(body, maxAgeMs) {
 		const recent = this.entityStatusCache.get(body.id);
 		if (recent !== void 0 && (recent.settledAt === void 0 || Date.now() - recent.settledAt < maxAgeMs)) return recent.status;
@@ -2938,7 +3145,6 @@ var MemorySpacesService = class {
 		const listed = await provider.list(body, { limit: ENTITY_INDEX_LIST_LIMIT });
 		return buildSpaceEntityIndex(listed.map((memory) => this.entityMemory(memory, body)), listed.length, listed.length < ENTITY_INDEX_LIST_LIMIT);
 	}
-	/** A listed memory, not a query result: no relevance fields. */
 	entityMemory(memory, body) {
 		const { score: _score, normalizedScore: _normalized, relevanceTier: _tier, federatedScore: _federated, confidence: _confidence, intent: _intent, matchedVia: _matchedVia, depth: _depth, edgeType: _edgeType, ...listed } = memory;
 		return this.annotate(listed, body);
@@ -2954,15 +3160,10 @@ var MemorySpacesService = class {
 		this.activateAfterWrite(prepared.body, mutationResultCommitted(result));
 		return this.annotateResult(result, prepared.body);
 	}
-	/**
-	* Persist a host-authorized set of exact memories without involving a model
-	* in the data plane. Mnemon Native requests share one import per destination;
-	* other Providers retain their adapter-defined write semantics.
-	*/
 	async rememberMany(requests, signal) {
 		this.assertWritable();
 		const destinations = /* @__PURE__ */ new Map();
-		const prepared = requests.map((request) => this.prepareRemember(request, destinations));
+		const prepared = this.memorySpaces.withPinnedRefresh(() => requests.map((request) => this.prepareRemember(request, destinations)));
 		const results = new Array(prepared.length);
 		const groups = /* @__PURE__ */ new Map();
 		for (const [index, entry] of prepared.entries()) {
@@ -2991,34 +3192,35 @@ var MemorySpacesService = class {
 					providerChanged ||= mutationResultCommitted(result);
 				}
 			}
-			const batched = new Set(batch);
-			for (const entry of group) {
-				if (batched.has(entry)) continue;
-				const result = await provider.remember(body, entry.request, signal);
-				results[entry.index] = this.annotateResult(result, body);
-				providerChanged ||= mutationResultCommitted(result);
+			if (batch.length < group.length) {
+				const batched = batch.length === 0 ? void 0 : new Set(batch);
+				for (const entry of group) {
+					if (batched?.has(entry) === true) continue;
+					const result = await provider.remember(body, entry.request, signal);
+					results[entry.index] = this.annotateResult(result, body);
+					providerChanged ||= mutationResultCommitted(result);
+				}
 			}
 			this.activateAfterWrite(body, providerChanged);
 		}
 		return results;
 	}
-	/**
-	* The memories held under an exact id among the given spaces that can be
-	* read now, asked of the Providers that can look ids up.
-	*/
 	async locate(id, memoryBodyIds, signal) {
 		const exact = required(id, "id", 2e3);
-		const readable = new Map(this.memorySpaces.active().filter((body) => this.isNativeSpace(body) || this.memorySpaces.providerServiceEnabled(body.provider.id)).map((body) => [body.id, body]));
-		const found = [];
-		for (const memoryBodyId of new Set(memoryBodyIds)) {
+		const readable = new Map(this.memorySpaces.active().filter((body) => this.isNativeSpace(body) || this.memorySpaces.isProviderEnabledCurrent(body.provider.id)).map((body) => [body.id, body]));
+		const targets = [...new Set(memoryBodyIds)].flatMap((memoryBodyId) => {
 			const body = readable.get(memoryBodyId);
-			if (body === void 0) continue;
+			if (body === void 0) return [];
 			const provider = this.providerFor(body);
-			if (provider.get === void 0) continue;
-			const insight = await provider.get(body, exact, signal);
-			if (insight !== void 0 && insight.id === exact) found.push(this.annotate(insight, body));
-		}
-		return found;
+			return provider.get === void 0 ? [] : [{
+				body,
+				get: provider.get.bind(provider)
+			}];
+		});
+		return (await Promise.all(targets.map(async ({ body, get }) => {
+			const insight = await get(body, exact, signal);
+			return insight !== void 0 && insight.id === exact ? this.annotate(insight, body) : void 0;
+		}))).filter((insight) => insight !== void 0);
 	}
 	async related(id, depth = 2, edge, signal, memoryBodyId) {
 		const body = this.readSpace(memoryBodyId);
@@ -3056,11 +3258,6 @@ var MemorySpacesService = class {
 		this.assertWritable();
 		return await this.memorySpaces.create(request, signal, placement);
 	}
-	/**
-	* Create a Memory Space from the configured distillation policy. The model
-	* may choose only among candidates already filtered by the host; manual mode
-	* ignores model preference and always uses the configured fixed provider.
-	*/
 	async createSpaceForPersistence(body, selection, signal, delegation = {
 		runId: "memory-write",
 		provider: "task-agent"
@@ -3092,7 +3289,6 @@ var MemorySpacesService = class {
 		}, delegation);
 		return this.createSpace(request, signal, decision);
 	}
-	/** A chosen provider stays fixed; the built-in default follows whichever provider is ready. */
 	persistenceProviderId() {
 		const strategy = this.config.persistenceStrategy;
 		return strategy.providerDefaulted === true ? this.memorySpaces.defaultProviderId() : strategy.providerId;
@@ -3107,36 +3303,34 @@ var MemorySpacesService = class {
 		const discovered = await provider.discover(connection, signal);
 		return this.memorySpaces.syncProviderService(providerId, connection, discovered);
 	}
-	/**
-	* Ask every enabled Provider service again for its namespaces, as saving its settings does, and
-	* mount the ones this directory has never held, inactive (#373). Nothing mounted changes and a
-	* namespace a person disconnected stays disconnected. Providers are asked side by side, each
-	* for at most 30 seconds; one that cannot answer keeps its spaces and says why. A pass already
-	* running for this directory, at start-up or from the page, is joined rather than run twice; a
-	* request that joined one its starter then stopped asks again, unless it was stopped itself.
-	*/
 	async rediscoverProviders(trigger, signal, providerTimeoutMs = MEMORY_SPACES_REDISCOVERY_PROVIDER_TIMEOUT_MS) {
 		this.assertWritable();
 		const key = this.memorySpaces.providerRegistryPath;
 		const entry = rediscoveries.get(key) ?? {};
 		rediscoveries.set(key, entry);
-		const joined = entry.running;
-		if (joined !== void 0) try {
-			return await (signal === void 0 ? joined : untilAborted(joined, signal));
-		} catch {
-			signal?.throwIfAborted();
-			const next = entry.running;
-			if (next !== void 0 && next !== joined) return await (signal === void 0 ? next : untilAborted(next, signal));
+		while (entry.running !== void 0) {
+			const joined = entry.running;
+			try {
+				return await (signal === void 0 ? joined : untilAborted(joined, signal));
+			} catch {
+				signal?.throwIfAborted();
+			}
 		}
-		const running = this.runRediscovery(trigger, signal, providerTimeoutMs);
-		entry.running = running;
-		try {
-			const outcome = await running;
+		const cleanupIfIdle = () => {
+			if ((activeServiceCounts.get(key) ?? 0) === 0 && entry.running === void 0) rediscoveries.delete(key);
+		};
+		const tracked = this.runRediscovery(trigger, signal, providerTimeoutMs).then((outcome) => {
 			entry.last = outcome;
+			if (entry.running === tracked) delete entry.running;
+			cleanupIfIdle();
 			return outcome;
-		} finally {
-			if (entry.running === running) delete entry.running;
-		}
+		}, (error) => {
+			if (entry.running === tracked) delete entry.running;
+			cleanupIfIdle();
+			throw error;
+		});
+		entry.running = tracked;
+		return await tracked;
 	}
 	async runRediscovery(trigger, signal, providerTimeoutMs) {
 		const services = this.memorySpaces.providerServices().items.filter((item) => item.enabled && !this.isNativeProviderId(item.providerId));
@@ -3241,10 +3435,7 @@ var MemorySpacesService = class {
 			}
 		}
 		if (insights.length === 0) {
-			if (deactivateSources) for (const source of sources) {
-				if (!source.active) continue;
-				this.memorySpaces.setActive(source.id, false);
-			}
+			if (deactivateSources) this.memorySpaces.setActiveMany(sources.filter((source) => source.active).map((source) => source.id), false);
 			return {
 				action: "merged",
 				imported: 0,
@@ -3278,10 +3469,7 @@ var MemorySpacesService = class {
 			];
 			const complete = mutationResultCommitted(result) && summary?.errors === 0 && counts.every((value) => typeof value === "number" && Number.isInteger(value) && value >= 0) && counts.reduce((sum, value) => sum + Number(value), 0) === insights.length;
 			this.activateAfterWrite(target, complete);
-			if (deactivateSources && complete) for (const source of sources) {
-				if (!source.active) continue;
-				this.memorySpaces.setActive(source.id, false);
-			}
+			if (deactivateSources && complete) this.memorySpaces.setActiveMany(sources.filter((source) => source.active).map((source) => source.id), false);
 			const completion = mutationResultCompletion(result);
 			return this.annotateResult({
 				...summary,
@@ -3309,7 +3497,7 @@ var MemorySpacesService = class {
 			const body = available.get(normalized);
 			if (body === void 0) throw new Error(`unknown memory space: ${normalized}`);
 			if (!body.active) throw new Error(`memory space is not active for reading: ${id}`);
-			if (!this.isNativeSpace(body) && !this.memorySpaces.providerServiceEnabled(body.provider.id)) throw new Error(`${body.provider.label} is disabled on the dsh-mnemon page under Plugins`);
+			if (!this.isNativeSpace(body) && !this.memorySpaces.isProviderEnabledCurrent(body.provider.id)) throw new Error(`${body.provider.label} is disabled on the DSH Mnemon page under Plugins`);
 			return body;
 		});
 	}
@@ -3317,7 +3505,7 @@ var MemorySpacesService = class {
 		if (id !== void 0 && id.trim() !== "") {
 			const body = this.memorySpaces.get(id);
 			if (!body.active) throw new Error(`memory space is not active for reading: ${body.id}`);
-			if (!this.isNativeSpace(body) && !this.memorySpaces.providerServiceEnabled(body.provider.id)) throw new Error(`${body.provider.label} is disabled on the dsh-mnemon page under Plugins`);
+			if (!this.isNativeSpace(body) && !this.memorySpaces.isProviderEnabledCurrent(body.provider.id)) throw new Error(`${body.provider.label} is disabled on the DSH Mnemon page under Plugins`);
 			return body;
 		}
 		const active = this.memorySpaces.active();
@@ -3327,7 +3515,7 @@ var MemorySpacesService = class {
 	writeSpace(id) {
 		if (id !== void 0 && id.trim() !== "") {
 			const body = this.memorySpaces.get(id);
-			if (!this.isNativeSpace(body) && !this.memorySpaces.providerServiceEnabled(body.provider.id)) throw new Error(`${body.provider.label} is disabled on the dsh-mnemon page under Plugins`);
+			if (!this.isNativeSpace(body) && !this.memorySpaces.isProviderEnabledCurrent(body.provider.id)) throw new Error(`${body.provider.label} is disabled on the DSH Mnemon page under Plugins`);
 			return body;
 		}
 		const active = this.memorySpaces.active();
@@ -3338,7 +3526,7 @@ var MemorySpacesService = class {
 		const key = request.memoryBodyId?.trim() ?? "";
 		const body = destinations?.get(key) ?? this.writeSpace(request.memoryBodyId);
 		destinations?.set(key, body);
-		const content = required(request.content, "content", 8192);
+		const content = required(request.content, "content", MAX_REMEMBER_CONTENT_LENGTH);
 		const importance = request.importance === void 0 ? void 0 : memoryInputInteger(request.importance, 3, 1, 5);
 		const category = allowed(request.category, CATEGORIES, "category") ?? "general";
 		const source = allowed(request.source, SOURCES, "source") ?? "user";
@@ -3396,6 +3584,7 @@ const MemorySpacesConfig = z.object({
 	timeoutMs: z.number().step(1).min(1).max(6e5),
 	defaultRecallLimit: z.number().step(1).min(1).max(50),
 	writeEnabled: z.boolean(),
+	bm25IndexPush: z.boolean(),
 	embedding: z.any(),
 	recallQuality: z.any(),
 	persistenceStrategy: z.any()
@@ -3506,7 +3695,6 @@ function resolveRecallQuality(value) {
 		maxUnknownResults
 	};
 }
-/** Capture only this Source's settings, with an instance-local default authority. */
 function resolveMemorySpacesConfig(value = {}, sourceInstanceKey = "standalone") {
 	const config = MemorySpacesConfig(value);
 	const requested = optionalText(config.dataDir);
@@ -3523,6 +3711,7 @@ function resolveMemorySpacesConfig(value = {}, sourceInstanceKey = "standalone")
 		timeoutMs: config.timeoutMs ?? 1e4,
 		defaultRecallLimit: config.defaultRecallLimit ?? 10,
 		writeEnabled: config.writeEnabled ?? true,
+		bm25IndexPush: config.bm25IndexPush ?? false,
 		embedding: resolveEmbedding(config.embedding),
 		recallQuality: resolveRecallQuality(config.recallQuality),
 		persistenceStrategy: resolvePersistenceStrategy(config.persistenceStrategy)
@@ -3534,6 +3723,27 @@ const CATEGORY_SET = new Set(CATEGORIES);
 const SOURCE_SET = new Set(SOURCES);
 const INTENT_SET = new Set(INTENTS);
 const EDGE_SET = new Set(EDGE_TYPES);
+function parseRememberRequest(value) {
+	const input = memoryInputRecord(value, "remember request");
+	const content = memoryInputText(input.content, "content", MAX_REMEMBER_CONTENT_LENGTH);
+	const category = memoryInputText(input.category, "category", 30, false);
+	if (category !== void 0 && !CATEGORY_SET.has(category)) throw new Error(`unsupported category: ${category}`);
+	if (input.importance !== void 0 && (typeof input.importance !== "number" || !Number.isFinite(input.importance))) throw new Error("importance must be a finite number");
+	const tags = memoryInputStringArray(input.tags, "tags", 100);
+	const entities = memoryInputStringArray(input.entities, "entities", 100);
+	const source = memoryInputText(input.source, "source", 30, false);
+	if (source !== void 0 && !SOURCE_SET.has(source)) throw new Error(`unsupported source: ${source}`);
+	const memoryBodyId = memoryInputText(input.memoryBodyId, "memoryBodyId", 300, false);
+	return {
+		content,
+		...category === void 0 ? {} : { category },
+		...input.importance === void 0 ? {} : { importance: input.importance },
+		...tags === void 0 ? {} : { tags },
+		...entities === void 0 ? {} : { entities },
+		...source === void 0 ? {} : { source },
+		...memoryBodyId === void 0 ? {} : { memoryBodyId }
+	};
+}
 function grantIds(grant) {
 	return memoryInputStringArray(memoryInputRecord(grant.value, "Memory Spaces ReadGrant").memoryBodyIds, "memoryBodyIds", 1e4) ?? [];
 }
@@ -3612,23 +3822,17 @@ function placementDecision(value) {
 		...memoryInputText(input.subagentProvider, "placement decision subagentProvider", 500, false) === void 0 ? {} : { subagentProvider: memoryInputText(input.subagentProvider, "placement decision subagentProvider", 500, false) }
 	};
 }
-/**
-* Why this turn's View cannot forget from a Memory Space it does not read (#390). The View is
-* pinned for the turn, so switching a space on reaches a forget from the next turn only, and
-* whether a space is on stays the user's choice.
-*/
 function outsideView(service, memoryBodyId) {
 	const catalog = service.spaceDirectory();
 	const body = catalog.items.find((candidate) => candidate.id === memoryBodyId);
 	if (body === void 0) return `Memory Space ${JSON.stringify(memoryBodyId)} does not exist`;
 	const space = `Memory Space ${JSON.stringify(memoryBodyId)} (${body.name})`;
 	if (!body.active) return `${space} is switched off, so this turn's View does not read it and cannot forget from it. Whether it is on is the user's choice, on the Memory Spaces page; once it is on, a forget there works from the next turn`;
-	if (body.providerEnabled === false) return `${space} uses ${body.provider.label}, which is turned off on the dsh-mnemon page under Plugins`;
+	if (body.providerEnabled === false) return `${space} uses ${body.provider.label}, which is turned off on the DSH Mnemon page under Plugins`;
 	const provider = catalog.providers.find((candidate) => candidate.id === body.provider.id);
 	if (provider?.serviceConfigured === false) return `${space} uses ${body.provider.label}, which is not available here${isNativeProvider(provider) ? ": the Mnemon CLI is not installed" : ""}`;
 	return `${space} was switched on after this turn began, so this turn's View does not read it yet; a forget there works from the next turn`;
 }
-/** The switched-off spaces a forget cannot reach this turn, named only when there are some (#390). */
 function switchedOffSpaces(service) {
 	const off = service.spaceDirectory().items.filter((body) => !body.active);
 	if (off.length === 0) return "";
@@ -3696,15 +3900,7 @@ async function manageMemorySpaces(service, request) {
 			await service.updateProviderService(providerId, scalarRecord(input.settings, "settings") ?? {}, memoryInputStringArray(input.clearSecrets, "clearSecrets", 100) ?? [], input.enabled === void 0 ? true : input.enabled === true, request.signal);
 			return managementResult(service, service.memorySpaces.providerServices().items.find((item) => item.providerId === providerId));
 		}
-		case "remember": return managementResult(service, await service.remember({
-			content: memoryInputText(input.content, "content", 1e5),
-			...memoryInputText(input.category, "category", 30, false) === void 0 ? {} : { category: memoryInputText(input.category, "category", 30, false) },
-			...typeof input.importance !== "number" ? {} : { importance: input.importance },
-			...memoryInputStringArray(input.tags, "tags", 100) === void 0 ? {} : { tags: memoryInputStringArray(input.tags, "tags", 100) },
-			...memoryInputStringArray(input.entities, "entities", 100) === void 0 ? {} : { entities: memoryInputStringArray(input.entities, "entities", 100) },
-			...memoryInputText(input.source, "source", 30, false) === void 0 ? {} : { source: memoryInputText(input.source, "source", 30, false) },
-			...memoryInputText(input.memoryBodyId, "memoryBodyId", 300, false) === void 0 ? {} : { memoryBodyId: memoryInputText(input.memoryBodyId, "memoryBodyId", 300, false) }
-		}, request.signal));
+		case "remember": return managementResult(service, await service.remember(parseRememberRequest(request.input), request.signal));
 		case "link": return managementResult(service, await service.link(memoryInputText(input.sourceId, "sourceId", 2e3), memoryInputText(input.targetId, "targetId", 2e3), memoryInputText(input.type, "type", 30, false) ?? "semantic", typeof input.weight === "number" ? input.weight : .5, memoryInputText(input.reason, "reason", 1e3, false), request.signal, memoryInputText(input.memoryBodyId, "memoryBodyId", 300, false)));
 		case "forget": return managementResult(service, await service.forget(memoryInputText(input.id, "id", 2e3), request.signal, memoryInputText(input.memoryBodyId, "memoryBodyId", 300, false)));
 		case "body-create": {
@@ -3717,7 +3913,7 @@ async function manageMemorySpaces(service, request) {
 		}
 		case "remember-many":
 			if (!Array.isArray(input.requests) || input.requests.length > 1e3) throw new Error("remember-many requires at most 1000 requests");
-			return managementResult(service, await service.rememberMany(input.requests.map((value) => memoryInputRecord(value, "remember request")), request.signal));
+			return managementResult(service, await service.rememberMany(input.requests.map(parseRememberRequest), request.signal));
 		case "body-create-for-persistence": {
 			const selection = input.selection === void 0 ? void 0 : memoryInputRecord(input.selection, "placement selection");
 			return managementResult(service, await service.createSpaceForPersistence(createSpaceRequest(input.request ?? request.input), selection === void 0 ? void 0 : {
@@ -3941,30 +4137,33 @@ function createMemorySpacesSource(providerSnapshot, config = {}, readCredential)
 				return [.../* @__PURE__ */ new Set([...known, ...createdByView.get(viewId) ?? []])];
 			};
 			const admit = (viewId, entries) => {
-				const current = admittedByView.get(viewId) ?? /* @__PURE__ */ new Map();
-				for (const entry of entries) if (entry.memoryBodyId !== void 0) current.set(entry.memoryBodyId + "/" + entry.id, entry.memoryBodyId);
+				const current = admittedByView.get(viewId) ?? {
+					pairs: /* @__PURE__ */ new Set(),
+					ownersById: /* @__PURE__ */ new Map()
+				};
+				for (const entry of entries) {
+					if (entry.memoryBodyId === void 0) continue;
+					current.pairs.add(`${entry.memoryBodyId}\0${entry.id}`);
+					let owners = current.ownersById.get(entry.id);
+					if (owners === void 0) {
+						owners = /* @__PURE__ */ new Set();
+						current.ownersById.set(entry.id, owners);
+					}
+					owners.add(entry.memoryBodyId);
+				}
 				admittedByView.delete(viewId);
 				admittedByView.set(viewId, current);
 				while (admittedByView.size > 128) admittedByView.delete(admittedByView.keys().next().value);
 			};
-			/**
-			* The Memory Space an exact id belongs to, for an action or traversal that
-			* names a memory by id. Evidence this View returned decides first, as
-			* before. Otherwise the Providers that can look an id up are asked among
-			* the spaces in `scope`, and a found memory is admitted to this View. An
-			* Agent can so forget what it just wrote, and a delegated worker can act on
-			* an id from its parent's turn (#337). A Provider that cannot look ids up
-			* keeps to evidence: its own call may reach beyond the space named.
-			*/
-			const ownerOf = async (viewId, id, requestedSpace, scope, signal) => {
+			const ownerOf = async (viewId, id, requestedSpace, scope, scopeSet, signal) => {
 				const entries = admittedByView.get(viewId);
 				if (requestedSpace !== void 0) {
-					if (entries?.has(requestedSpace + "/" + id) === true) return requestedSpace;
+					if (entries?.pairs.has(`${requestedSpace}\0${id}`) === true) return requestedSpace;
 				} else {
-					const owners = [...entries?.entries() ?? []].filter(([reference]) => reference.endsWith("/" + id)).map(([, owner]) => owner);
-					if (owners.length > 0) return owners.length === 1 ? owners[0] : void 0;
+					const owners = entries?.ownersById.get(id);
+					if (owners !== void 0 && owners.size > 0) return owners.size === 1 ? owners.values().next().value : void 0;
 				}
-				const candidates = requestedSpace === void 0 ? scope : scope.includes(requestedSpace) ? [requestedSpace] : [];
+				const candidates = requestedSpace === void 0 ? scope : scopeSet.has(requestedSpace) ? [requestedSpace] : [];
 				if (candidates.length === 0) return void 0;
 				const found = await service.locate(id, candidates, signal);
 				const owners = [...new Set(found.flatMap((item) => item.memoryBodyId === void 0 ? [] : [item.memoryBodyId]))];
@@ -3986,12 +4185,10 @@ function createMemorySpacesSource(providerSnapshot, config = {}, readCredential)
 					}
 					const content = catalog ? item.content : truncateMemoryText(item.content, remaining);
 					remaining -= content.length;
-					const clipped = content !== item.content;
-					truncated ||= clipped;
+					truncated ||= content !== item.content;
 					return [{
 						item,
-						content,
-						clipped
+						content
 					}];
 				});
 				truncated ||= visible.length < items.length;
@@ -4002,7 +4199,7 @@ function createMemorySpacesSource(providerSnapshot, config = {}, readCredential)
 					routeId: request.route.id,
 					sourceInstanceKey: context.sourceInstanceKey,
 					observedAt: (/* @__PURE__ */ new Date()).toISOString(),
-					items: visible.map(({ item, content, clipped }) => ({
+					items: visible.map(({ item, content }) => ({
 						id: item.id,
 						text: content,
 						...(item.normalizedScore ?? item.score) === void 0 ? {} : { score: item.normalizedScore ?? item.score },
@@ -4086,7 +4283,19 @@ function createMemorySpacesSource(providerSnapshot, config = {}, readCredential)
 							schema: "dsh-mnemon.memory-spaces/v1",
 							value: {
 								memoryBodyIds: active.map((body) => body.id),
-								knownMemoryBodyIds: all.map((body) => body.id)
+								knownMemoryBodyIds: all.map((body) => body.id),
+								...request.includeProjection && resolved.bm25IndexPush ? { bm25: {
+									scope: createHash("sha256").update(JSON.stringify([resolved.dataDir ?? ""])).digest("hex"),
+									text: truncateMemoryText("Memory Spaces can be searched through scoped recall.", request.maxCharacters),
+									spaces: [...active].sort((left, right) => left.id.localeCompare(right.id)).map((body) => {
+										const description = truncateMemoryText(body.description.trim(), 240);
+										return {
+											id: body.id,
+											name: truncateMemoryText(body.name.trim(), 160),
+											...description === "" ? {} : { description }
+										};
+									})
+								} } : {}
 							},
 							revision,
 							consistency: "namespace-pinned-live-read"
@@ -4104,6 +4313,7 @@ function createMemorySpacesSource(providerSnapshot, config = {}, readCredential)
 				},
 				async query(request) {
 					const allowedBodies = grantIds(request.grant);
+					const allowedBodySet = new Set(allowedBodies);
 					const input = memoryInputRecord(request.input, `Memory Spaces ${request.route.sourceRouteId}`);
 					if (request.route.sourceRouteId === "inspect") {
 						const known = memoryInputStringArray(memoryInputRecord(request.grant.value, "Memory Spaces scope").knownMemoryBodyIds, "knownMemoryBodyIds", 1e4) ?? allowedBodies;
@@ -4111,9 +4321,10 @@ function createMemorySpacesSource(providerSnapshot, config = {}, readCredential)
 						if (input.section === "directory") {
 							const catalog = service.spaceDirectory();
 							const owned = createdByView.get(request.view.id);
+							const knownSet = new Set(known);
 							value = modelSpaceCatalog({
 								...catalog,
-								items: catalog.items.filter((body) => known.includes(body.id) || owned?.has(body.id))
+								items: catalog.items.filter((body) => knownSet.has(body.id) || owned?.has(body.id) === true)
 							});
 						} else if (input.section === "health") value = modelStatus(await service.status(request.signal));
 						else throw new Error("unknown Memory Spaces inspection section");
@@ -4130,7 +4341,7 @@ function createMemorySpacesSource(providerSnapshot, config = {}, readCredential)
 						if (source !== void 0 && !SOURCE_SET.has(source)) throw new Error(`unsupported source: ${source}`);
 						if (intent !== void 0 && !INTENT_SET.has(intent)) throw new Error(`unsupported intent: ${intent}`);
 						const requestedSpaces = memoryInputStringArray(input.memoryBodyIds, "memoryBodyIds", 1e4) ?? allowedBodies;
-						if (requestedSpaces.some((id) => !allowedBodies.includes(id))) throw new Error("Recall requested a Memory Space outside this View ReadGrant");
+						if (requestedSpaces !== allowedBodies && requestedSpaces.some((id) => !allowedBodySet.has(id))) throw new Error("Recall requested a Memory Space outside this View ReadGrant");
 						const mode = memoryInputText(input.mode, "mode", 20, false);
 						const result = await service.search({
 							query: memoryInputText(input.query, "query", 2e3),
@@ -4146,9 +4357,9 @@ function createMemorySpacesSource(providerSnapshot, config = {}, readCredential)
 					if (request.route.sourceRouteId === "related") {
 						const id = memoryInputText(input.id, "id", 2e3);
 						const requestedSpace = memoryInputText(input.memoryBodyId, "memoryBodyId", 300, false);
-						const owner = await ownerOf(request.view.id, id, requestedSpace, allowedBodies, request.signal);
+						const owner = await ownerOf(request.view.id, id, requestedSpace, allowedBodies, allowedBodySet, request.signal);
 						if (owner === void 0) throw new Error("related-memory traversal requires evidence already admitted by this View, or an id found in a Memory Space it can read");
-						if (!allowedBodies.includes(owner)) throw new Error("related-memory owner is outside this View ReadGrant");
+						if (!allowedBodySet.has(owner)) throw new Error("related-memory owner is outside this View ReadGrant");
 						const edge = memoryInputText(input.edge, "edge", 30, false);
 						if (edge !== void 0 && !EDGE_SET.has(edge)) throw new Error(`unsupported edge: ${edge}`);
 						const results = await service.related(id, memoryInputInteger(input.depth, 2, 1, 5), edge, request.signal, owner);
@@ -4162,9 +4373,11 @@ function createMemorySpacesSource(providerSnapshot, config = {}, readCredential)
 					const grant = request.grant;
 					if (grant === void 0) throw new Error("Memory Spaces action has no View ReadGrant");
 					const allowedBodies = grantIds(grant);
+					const allowedBodySet = new Set(allowedBodies);
 					const created = createdByView.get(request.view.id) ?? /* @__PURE__ */ new Set();
 					const writableBodies = writeBodies(request.view.id, grant);
-					const admittedOwner = (id) => ownerOf(request.view.id, id, memoryInputText(input.memoryBodyId, "memoryBodyId", 300, false), allowedBodies, request.signal);
+					const writableBodySet = new Set(writableBodies);
+					const admittedOwner = (id) => ownerOf(request.view.id, id, memoryInputText(input.memoryBodyId, "memoryBodyId", 300, false), allowedBodies, allowedBodySet, request.signal);
 					let result;
 					let bodyId;
 					if (request.offer.sourceActionId === "manage-spaces") {
@@ -4187,7 +4400,7 @@ function createMemorySpacesSource(providerSnapshot, config = {}, readCredential)
 							};
 						} else if (input.operation === "update") {
 							bodyId = memoryInputText(input.memoryBodyId, "memoryBodyId", 300);
-							if (!writableBodies.includes(bodyId)) throw new Error("Memory Space update is outside this View scope");
+							if (!writableBodySet.has(bodyId)) throw new Error("Memory Space update is outside this View scope");
 							const body = service.updateSpace(bodyId, {
 								...input.name === void 0 ? {} : { name: memoryInputText(input.name, "name", 100) },
 								...input.description === void 0 ? {} : { description: memoryInputText(input.description, "description", MEMORY_SPACE_DESCRIPTION_MAX_LENGTH) },
@@ -4203,7 +4416,7 @@ function createMemorySpacesSource(providerSnapshot, config = {}, readCredential)
 						} else if (input.operation === "merge") {
 							const target = memoryInputText(input.targetMemoryBodyId, "targetMemoryBodyId", 300);
 							const sources = memoryInputStringArray(input.sourceMemoryBodyIds, "sourceMemoryBodyIds", 20) ?? [];
-							if ([target, ...sources].some((id) => !writableBodies.includes(id))) throw new Error("Memory Space merge is outside this View scope");
+							if ([target, ...sources].some((id) => !writableBodySet.has(id))) throw new Error("Memory Space merge is outside this View scope");
 							bodyId = target;
 							result = await service.mergeSpaces(target, sources, input.deactivateSources !== false, request.signal);
 						} else throw new Error("unsupported Memory Space management action");
@@ -4214,18 +4427,10 @@ function createMemorySpacesSource(providerSnapshot, config = {}, readCredential)
 							if (defaults.length !== 1) throw new Error("remember requires an explicit Memory Space in this View scope");
 							bodyId = defaults[0];
 						}
-						if (!writableBodies.includes(bodyId)) throw new Error("remember destination is outside this View scope");
-						const category = memoryInputText(input.category, "category", 30, false);
-						const source = memoryInputText(input.source, "source", 30, false);
-						if (category !== void 0 && !CATEGORY_SET.has(category)) throw new Error(`unsupported category: ${category}`);
-						if (source !== void 0 && !SOURCE_SET.has(source)) throw new Error(`unsupported source: ${source}`);
+						if (!writableBodySet.has(bodyId)) throw new Error("remember destination is outside this View scope");
+						const parsed = parseRememberRequest(request.input);
 						result = await service.remember({
-							content: memoryInputText(input.content, "content", 1e5),
-							...category === void 0 ? {} : { category },
-							...source === void 0 ? {} : { source },
-							...typeof input.importance !== "number" ? {} : { importance: input.importance },
-							...input.tags === void 0 ? {} : { tags: memoryInputStringArray(input.tags, "tags") ?? [] },
-							...input.entities === void 0 ? {} : { entities: memoryInputStringArray(input.entities, "entities") ?? [] },
+							...parsed,
 							...bodyId === void 0 ? {} : { memoryBodyId: bodyId }
 						}, request.signal);
 					} else if (request.offer.sourceActionId === "link") {
@@ -4233,7 +4438,7 @@ function createMemorySpacesSource(providerSnapshot, config = {}, readCredential)
 						const targetId = memoryInputText(input.targetId, "targetId", 2e3);
 						const sourceSpace = await admittedOwner(sourceId);
 						const targetSpace = await admittedOwner(targetId);
-						if (sourceSpace === void 0 || targetSpace === void 0 || sourceSpace !== targetSpace || !allowedBodies.includes(sourceSpace)) throw new Error("link requires two evidence items admitted by this View from the same Memory Space, or two ids found in one Memory Space it can read");
+						if (sourceSpace === void 0 || targetSpace === void 0 || sourceSpace !== targetSpace || !allowedBodySet.has(sourceSpace)) throw new Error("link requires two evidence items admitted by this View from the same Memory Space, or two ids found in one Memory Space it can read");
 						bodyId = sourceSpace;
 						const edge = memoryInputText(input.type, "type", 30, false);
 						if (edge !== void 0 && !EDGE_SET.has(edge)) throw new Error(`unsupported edge: ${edge}`);
@@ -4242,9 +4447,9 @@ function createMemorySpacesSource(providerSnapshot, config = {}, readCredential)
 					} else if (request.offer.sourceActionId === "forget") {
 						const id = memoryInputText(input.id, "id", 2e3);
 						const named = memoryInputText(input.memoryBodyId, "memoryBodyId", 300, false);
-						if (named !== void 0 && !allowedBodies.includes(named)) throw new Error(outsideView(service, named));
+						if (named !== void 0 && !allowedBodySet.has(named)) throw new Error(outsideView(service, named));
 						bodyId = await admittedOwner(id);
-						if (bodyId === void 0 || !allowedBodies.includes(bodyId)) throw new Error(`forget requires evidence already admitted by this View, or an id found in one Memory Space it can read; name the space (memoryBodyId) when several hold it${switchedOffSpaces(service)}`);
+						if (bodyId === void 0 || !allowedBodySet.has(bodyId)) throw new Error(`forget requires evidence already admitted by this View, or an id found in one Memory Space it can read; name the space (memoryBodyId) when several hold it${switchedOffSpaces(service)}`);
 						result = await service.forget(id, request.signal, bodyId);
 					} else throw new Error(`unsupported Memory Spaces action: ${request.offer.sourceActionId}`);
 					return createMemoryMutationReceipt(request.view.id, request.offer.id, context.sourceInstanceKey, service.memoryRevision(), {
@@ -4289,11 +4494,23 @@ const memoryPlugin = defineMemoryPlugin({
 	packageName: name,
 	label: {
 		en: "Memory Spaces",
-		"zh-CN": "记忆空间"
+		"zh-CN": "记忆空间",
+		ja: "メモリスペース",
+		es: "Espacios de memoria",
+		fr: "Espaces de mémoire",
+		de: "Speicherbereiche",
+		ru: "Пространства памяти",
+		pt: "Espaços de memória"
 	},
 	description: {
 		en: "Provider-backed durable evidence recalled on demand across tasks and sessions.",
-		"zh-CN": "由 Provider 支撑的持久证据，按需跨任务与会话召回。"
+		"zh-CN": "由 Provider 支撑的持久证据，按需跨任务与会话召回。",
+		ja: "プロバイダーが保持する永続的な記憶を、タスクやセッションを跨いでオンデマンドに検索。",
+		es: "Evidencia duradera respaldada por Proveedores, recuperada bajo demanda entre tareas y sesiones.",
+		fr: "Preuves durables adossées à des Fournisseurs, rappelées à la demande entre tâches et sessions.",
+		de: "Anbieter-gestützte dauerhafte Belege, die bei Bedarf aufgaben- und sitzungsübergreifend abgerufen werden.",
+		ru: "Долгосрочные данные на базе Провайдеров, извлекаемые по запросу между задачами и сессиями.",
+		pt: "Evidências duráveis mantidas por Provedores e recuperadas sob demanda entre tarefas e sessões."
 	},
 	roles: ["source"],
 	provides: [{ id: "source" }, { id: "source.durable-evidence" }]
@@ -4316,7 +4533,6 @@ function importedProviderModule(loader, value, specifier) {
 	if (typeof unwrapped !== "object" || unwrapped === null) throw new Error(`Memory Space Provider module ${specifier} did not export a typed child module`);
 	return defineMemorySpaceProvider(unwrapped);
 }
-/** Resolve only the explicitly listed children; no dependency scanning occurs. */
 async function resolveMemorySpaceProviderEntries(ctx, declarations) {
 	if (declarations.length === 0) throw new Error("Memory Spaces requires at least one explicit Provider child");
 	const loader = ctx.get("loader", false);
@@ -4338,7 +4554,6 @@ async function resolveMemorySpaceProviderEntries(ctx, declarations) {
 	}
 	return entries;
 }
-/** Compose an explicit Provider child list into one effective Source. */
 async function installMemorySpaces(ctx, entries, options = {}) {
 	if (entries.length === 0) throw new Error("Memory Spaces requires at least one explicit Provider child");
 	const entryId = sourceInstanceId(ctx, options.instanceId);
@@ -4369,11 +4584,6 @@ async function installMemorySpaces(ctx, entries, options = {}) {
 		throw error;
 	}
 }
-/**
-* dshmarket's client-only mount of a Memory Spaces package installed on its own
-* in a profile, `include:dsh-market:mkt-client-<package>`: it is meant to run no
-* host code, and the Starter's own Entry composes the Source with its Providers (#359).
-*/
 function isMarketClientShim(ctx) {
 	const loader = ctx.get("loader", false);
 	return /(?:^|:)mkt-client-[^:]*$/u.test(loader?.locate(ctx.fiber)?.trim() ?? "");

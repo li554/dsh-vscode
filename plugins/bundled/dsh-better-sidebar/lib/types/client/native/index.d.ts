@@ -22,12 +22,13 @@
  * the user disabled in the side-card settings is unregistered — so it is
  * absent from the native guide and `openTab` refuses it.
  */
-import type { Context } from '../../context-types.ts';
-import type { ContextDiagnostics } from '../context-diagnostics.ts';
+import type { Context } from '../../shared/context-types.ts';
+import type { ContextDiagnostics } from '../shell/context-diagnostics.ts';
 import type { BetterSidebarService } from '../service.ts';
-import type { SidebarStore } from '../state.ts';
+import type { SidebarStore } from '../shell/state.ts';
 import type { NativeGuideCatalog } from './guide-catalog.ts';
-import { type NativeTabInfo, type NativeTabParams, type NativeTabRecords } from './tab-adapter.tsx';
+import type { HostTabCatalog } from './host-tabs.ts';
+import { type NativeTabInfo, type NativeTabParams, type NativeTabRecords } from './TabAdapter.tsx';
 /**
  * The plugin-side seed a file-address tab carries.
  *
@@ -74,6 +75,12 @@ export interface NativeSurfaceDeps {
      * surface without mounting the start page).
      */
     readonly guideCatalog?: NativeGuideCatalog;
+    /**
+     * The live inventory of tab types this plugin does NOT own (see
+     * ../host-tabs.ts). Forwarded to the settings window the start page opens,
+     * so its 侧边栏内容 grid lists the host types too (#874).
+     */
+    readonly hostTabs?: HostTabCatalog;
     /**
      * The activation's optional dsh-context diagnostics controller (see
      * ../context-diagnostics.ts). Forwarded into the tab bodies' injected bag,

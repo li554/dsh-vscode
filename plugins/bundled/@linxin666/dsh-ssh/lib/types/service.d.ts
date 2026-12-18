@@ -1,0 +1,75 @@
+/**
+ * Import-free published contract for sibling plugins. Consumers restate this
+ * shape and resolve it by service name; terminal, tunnel, cluster, listing,
+ * and streaming capabilities stay outside the face.
+ * @module @linxin666/dsh-ssh/service
+ */
+export declare const DSH_SSH_SERVICE = "dshSsh";
+/** Contract version consumers restate when they bind to the service. */
+export declare const DSH_SSH_API_VERSION = 1;
+export type DshSshAuthKind = 'key' | 'password' | 'agent';
+/**
+ * Public host fields only. ProxyCommand text, passwords, passphrases, and
+ * private-key paths never cross this service boundary.
+ */
+export interface DshSshHost {
+    alias: string;
+    host: string;
+    port: number;
+    user: string;
+    auth: DshSshAuthKind;
+    keyReady: boolean;
+    proxyJump: string[];
+    description?: string;
+    environment?: string;
+    tags: string[];
+    location?: string;
+    /** Whether sessions forward this machine's ssh-agent. */
+    forwardAgent: boolean;
+    createdAt: number;
+    updatedAt: number;
+}
+export interface DshSshExecOptions {
+    /** Command ceiling; the engine default applies when absent. */
+    timeoutMs?: number;
+    /** Abort closes the remote channel and settles as cancelled. */
+    signal?: AbortSignal;
+}
+export interface DshSshExecResult {
+    success: boolean;
+    /** Remote exit code, or null when the channel died without one. */
+    exitCode: number | null;
+    timedOut: boolean;
+    /** Captured standard output, verbatim. */
+    stdout: string;
+    /** Captured standard error, verbatim. */
+    stderr: string;
+    durationMs: number;
+    error?: string;
+}
+export interface DshSshUploadResult {
+    bytes: number;
+    files: number;
+}
+export interface DshSshDownloadResult {
+    bytes: number;
+}
+/** Thin forwarding face with no gate, cache, or state beyond the shared engine. */
+export interface DshSshService {
+    readonly apiVersion: typeof DSH_SSH_API_VERSION;
+    readonly hosts: {
+        /** Every configured host, secret-free, in store order. */
+        list(): DshSshHost[];
+        find(alias: string): DshSshHost | undefined;
+    };
+    exec(alias: string, command: string, options?: DshSshExecOptions): Promise<DshSshExecResult>;
+    /** Upload one local file to an absolute remote path; directories are outside this face. */
+    upload(alias: string, localPath: string, remotePath: string): Promise<DshSshUploadResult>;
+    download(alias: string, remotePath: string, localPath: string): Promise<DshSshDownloadResult>;
+}
+declare module '@deepseek-ai/cordis' {
+    interface Context {
+        /** Published only while the plugin's master switch is on. */
+        dshSsh: DshSshService;
+    }
+}

@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <b>English</b> · <a href="README.zh.md">中文</a> · <a href="README.ru.md">Русский</a> · <a href="CHANGELOG.md">Changelog</a>
+  <b>English</b> · <a href="README.zh.md">中文</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 ## Contents
@@ -73,7 +73,8 @@ To update, let running work finish, stop DSH, run the same command again, then r
 
 | DSH runtime | Plugin version | Settings location |
 | --- | --- | --- |
-| 0.2.2-rc.1, 0.2.1-rc.2, 0.2.1-alpha.1 | 0.19.0 verified | **Plugins → dsh-client-auto-continue** |
+| 0.3.0-rc.1, 0.3.0 | 0.24.0 verified | **Plugins → dsh-client-auto-continue** |
+| 0.2.2-rc.1, 0.2.1-rc.2, 0.2.1-alpha.1 | 0.23.0 verified | **Plugins → dsh-client-auto-continue** |
 | 0.2.0-rc.1 | 0.12.1 or newer | **Plugins → dsh-client-auto-continue** |
 | 0.1.7-rc.2 | 0.11.9 or newer | **Plugins → dsh-client-auto-continue** |
 | Older hosts with the legacy settings API | legacy UI | **Settings → Plugins → Plugin configuration** |
@@ -199,6 +200,7 @@ Settings are stored in the `auto-continue` entry of the active profile patch, `~
     cooldownMs: 45000
     resumeCompletedTurns: true
     loopMaxIterations: 20
+    loopStopMarker: '<<<TASK COMPLETE>>>'
 ```
 
 Times are in milliseconds. Text fields left empty use the built-in text in the current language.
@@ -209,12 +211,33 @@ Times are in milliseconds. Text fields left empty use the built-in text in the c
 | --- | --- | --- | --- |
 | Enable auto-continue globally | `paused` | `false` | Stored inverted: `paused: true` stops all automatic messages and cancels queued ones |
 | Show auto-continue switch in the composer | `showComposerToggle` | `true` | Only hides or shows the controls |
-| Send continue messages with plugin source | `usePluginSource` | `false` | Off sends as the `user` source; on marks messages as `plugin:dsh-client-auto-continue` |
+| Send continue messages with plugin source | `usePluginSource` | `true` | Off sends as the `user` source; on marks messages as `plugin:dsh-client-auto-continue` |
 | Resume silent turns | `resumeSilentTurns` | `true` | Resume turns that had model activity but no visible output; they still count toward **Max consecutive** |
-| Resume subagent sessions | `resumeSubagentSessions` | `false` | Resume a failed, cut-off or silent subagent while it's still loaded, using its main conversation's mode. DSH usually closes a failed background subagent right away, so this mostly helps subagents that stay loaded |
+| Resume subagent sessions | `resumeSubagentSessions` | `false` | Resume a failed, cut-off or silent subagent, using its main conversation's mode. When DSH already disposed the child, the engine cold-resumes it from its persisted session through the host subagent service; if the host cannot resume it, the failure is handed to the main conversation instead |
 | Default session mode | `resumeCompletedTurns` | `false` | `false` = Recovery only, `true` = Autonomous loop, for sessions on Follow default |
 | Autonomous loop round limit | `loopMaxIterations` | `0` | Loop rounds per session, `0` = no limit. Resets when you send a message or turn the loop back on |
+| Autonomous loop stop marker | `loopStopMarker` | `''` | Stop the loop when a completed turn reports this literal **on a line of its own**, outside fenced code; `''` = never stop on text. The model has to write it, so pair it with a `continueTextLoop` that tells it when to. See [Stopping a finished loop](#stopping-a-finished-loop) |
 | Browser notifications | `notify` | `false` | Notifications for sends, skips, give-ups and saved settings. The browser asks for permission the first time |
+
+### Stopping a finished loop
+
+Autonomous loop mode continues **every** completed turn, so without a stop signal a finished task keeps talking to itself until `loopMaxIterations` or your Stop. The marker is that signal: a completed turn that writes `loopStopMarker` on a line of its own ends the loop for that session instead of scheduling another round, and you get one notification (with **Notify** on). Later turns with no visible output, such as a goal round, do not start it again. A marker that is only quoted — inside a sentence, or inside a fenced code block — does not count, so text the agent reads and repeats back cannot end the loop before the work is done. Only text the model itself wrote is inspected, so tool output cannot stop the loop either. The stop is not persisted: sending a message or turning the loop back on re-arms it, and a message you queue while a turn is still running keeps the loop alive when that turn ends. The collected text itself is dropped as soon as the turn is checked, so an idle session does not hold on to old transcripts.
+
+The model only writes the marker if you tell it to; the loop continue text is the place:
+
+```yaml
+- id: auto-continue
+  config:
+    resumeCompletedTurns: true
+    loopStopMarker: '<<<TASK COMPLETE>>>'
+    continueTextLoop: >-
+      Review the original goal and the current progress. If work that the goal
+      requires is still unfinished, continue it without asking for confirmation.
+      If the completion conditions are met and verified, write <<<TASK COMPLETE>>>
+      on its own line and stop. Do not add work outside the original scope.
+```
+
+Keep the marker distinctive. A plain word like `done` or `完了` will trip on ordinary prose and end the loop early.
 
 ### Retry strategy
 
@@ -222,15 +245,15 @@ Times are in milliseconds. Text fields left empty use the built-in text in the c
 | --- | --- | --- | --- |
 | Grace period (ms) | `graceMs` | `3000` | Wait before sending; a new turn or your own message cancels it |
 | Cooldown (ms) | `cooldownMs` | `20000` | Minimum gap between recovery attempts in one session. A failure during cooldown waits for the rest of it |
-| Max consecutive | `maxConsecutive` | `3` | Attempts before giving up. Resets when you send a message or a turn ends with visible output. Loop continuations after normal completions do not count |
+| Max consecutive | `maxConsecutive` | `3` | Attempts before giving up. Resets when you send a message, press Stop, or a turn ends with visible output. Loop continuations after normal completions do not count. After a host restart, continuations already in the conversation count too |
 | Classify errors | `classify` | `true` | Retry transient errors only; skip permanent ones. Off = retry every error |
 | Custom retryable errors | `retryableErrorPatterns` | `''` | One literal per line, case-insensitive, matched against code, HTTP status and message. Overrides the built-in classifier |
 | Backoff factor | `backoffFactor` | `2` | Cooldown multiplier per consecutive failure (20 s → 40 s → 80 s) |
 | Max backoff (ms) | `backoffMaxMs` | `300000` | Upper bound for the cooldown |
 | Pause while offline | `pauseWhenOffline` | `true` | Hold network-error retries while the host is offline, without using up attempts |
 | Offline re-check interval (ms) | `offlineCheckMs` | `15000` | How often a held retry checks the network. Minimum 1000 |
-| Re-arm goals disarmed by a restart | `resumeGoals` | `false` | After a continue message, re-arm an `active` goal the restart disarmed. This acts on your behalf, hence off |
-| Resume paused goals | `resumePausedGoals` | `false` | Also resume goals you paused by hand. Needs `resumeGoals` |
+| Re-arm goals disarmed by a restart | `resumeGoals` | `false` | After a continue message, re-arm an `active` goal the restart disarmed. A goal you disarmed by stopping a turn stays off until you resume it. This acts on your behalf, hence off |
+| Resume paused goals | `resumePausedGoals` | `false` | Also resume goals you paused by hand. Needs `resumeGoals`. Without it, a session whose goal is paused is not resumed after a restart or an error |
 
 ### Startup recovery
 
@@ -249,6 +272,7 @@ Times are in milliseconds. Text fields left empty use the built-in text in the c
 | Continue text (max tokens) | `continueTextMaxTokens` | The output token limit was reached |
 | Continue text (silent turn) | `continueTextSilent` | A turn ended with reasoning only |
 | Continue text (after harness restart) | `continueTextInterrupted` | The startup scan resumes a turn a restart cut off |
+| Continue text (unanswered question) | `continueTextQuestion` | The cut-off step was a question to you (`ask_user_question`) you have not answered. Sent instead of the continue text, without a guard note |
 | Continue text (autonomous loop) | `continueTextLoop` | Each autonomous-loop round |
 | Guard text (unconfirmed result) | `guardPendingText` | Appended when the last tool call may not have finished |
 | Guard text (tool succeeded) | `guardDoneText` | Appended when the last tool call succeeded |
@@ -256,7 +280,7 @@ Times are in milliseconds. Text fields left empty use the built-in text in the c
 
 All default to `''`, which means the built-in text. Continue texts accept `{code}`, `{message}`, `{status}`, `{tool}`, `{turn}`, `{errorCount}` and `{elapsed}`; for example `Continue ({tool}: {code})` becomes `Continue (git push: UPSTREAM)`. Guard texts and the loop text accept `{tool}`, and `guardDoneText` also `{result}` (a short excerpt of the tool output).
 
-Built-in texts exist in English, Chinese and Russian. They follow the DSH language: `zh` and `zh-*` use Chinese, `ru` and `ru-*` use Russian, every other locale uses English. Your own non-empty text is never replaced when the language changes.
+Built-in texts exist in English, Chinese, Russian and Japanese. They follow the DSH language: `zh` and `zh-*` use Chinese, `ru` and `ru-*` use Russian, `ja` and `ja-*` use Japanese, every other locale uses English. Your own non-empty text is never replaced when the language changes.
 
 <details>
 <summary>Built-in English texts</summary>
@@ -266,6 +290,7 @@ Built-in texts exist in English, Chinese and Russian. They follow the DSH langua
 | `continueText`, `continueTextMaxTokens`, `continueTextLoop` | `Continue` |
 | `continueTextSilent` | `Continue. Your previous turn ended with internal reasoning only, with no message and no tool call, so nothing reached the user. Always finish a turn with a tool call or a visible answer.` |
 | `continueTextInterrupted` | `Continue. The harness was restarted while your previous turn was still running; tool calls pending at the restart are recorded with unknown outcomes. Resume where you left off, verifying external state before retrying anything that may have side effects.` |
+| `continueTextQuestion` | `This message was sent automatically by the plugin after a harness restart; it is not the user's reply. The question you asked the user was cut off by the restart and has not been answered. Ask the same question again and wait for the answer; do not decide for the user.` |
 | `guardPendingText` | `(The previous tool "{tool}" may not have completed. Check its state before continuing and do not run it again.)` |
 | `guardDoneText` | `(The previous tool "{tool}" completed successfully. Result: {result}; do not run it again. Continue from there.)` |
 | `loopText` | `(You may be stuck in a loop. Stop repeating the last action and continue with a different approach.)` |
@@ -281,7 +306,7 @@ Built-in texts exist in English, Chinese and Russian. They follow the DSH langua
 | Short-sentence max (chars) | `loopShortChars` | `40` | Messages shorter than this count as short sentences |
 | Short-sentence window (ms) | `loopWindowMs` | `30000` | Window for counting short sentences. Minimum 1000 |
 | Short-sentence threshold | `loopShortCount` | `12` | Short sentences in the window, with no tool call, that trip the guard |
-| Identical message count | `loopRepeatText` | `4` | Identical messages in a row (or repeated paragraphs within one streamed message) that trip the guard |
+| Identical message count | `loopRepeatText` | `4` | Identical messages in a row (or repeated paragraphs within one streamed message) that trip the guard. A tool call between them counts as progress only if this run has not seen it before (same name and arguments), so the same sentence decorated with rotating old calls keeps counting. Separately, a streamed message whose last 40 paragraphs or lines hold 8 or fewer distinct texts is always cut off, so short lines cycling `A / B / A / B` are caught too |
 | Same-tool repeat count | `loopToolRepeat` | `5` | Calls of the same tool with identical arguments and results that trip the guard |
 
 ### Status and logs
@@ -294,7 +319,7 @@ Two keys are written by the plugin itself: `locale` (mirrors the DSH language, d
 
 ### Error classification
 
-With **Classify errors** on, network errors, timeouts, HTTP 5xx and 429 are retried. HTTP 401 and 403, and codes or messages about auth, credentials or API keys, balance or quota, unknown models, or context length are treated as permanent and skipped (with a notification if enabled). `MALFORMED_RESPONSE` is always retryable unless it carries an explicit 401 or 403.
+With **Classify errors** on, network errors, timeouts, HTTP 5xx and 429 are retried. HTTP 401, 403 and 413, and codes or messages about auth, credentials or API keys, balance or quota, unknown models, context length, or a request body that is too large are treated as permanent and skipped (with a notification if enabled). `MALFORMED_RESPONSE` is always retryable unless it carries an explicit 401 or 403.
 
 If a provider returns an error that you know is safe to retry (check first that typing "continue" by hand works), add a narrow, stable fragment instead of turning classification off:
 
@@ -312,16 +337,18 @@ Patterns are plain substrings, not regular expressions. Cooldown and **Max conse
 [![Auto-continue decision flow](docs/auto-continue-workflow.en.svg)](docs/auto-continue-workflow.en.html)
 
 1. **Triggers.** The engine listens to session events in the host. A `turn/end` with `error`, `max-tokens`, a silent ending, or `completed` (loop mode only) starts the flow. After a host restart, the startup scan checks open and stored sessions every 3 seconds until the scan window ends. The loop guard watches running turns and cancels one that repeats itself.
-2. **Session check.** Nothing is sent while auto-continue is paused globally, the session is Off or paused for an hour, or the session is a subagent and **Resume subagent sessions** is off. A subagent follows its main conversation's mode unless it has its own, and never runs the autonomous loop or the loop guard.
+2. **Session check.** Nothing is sent while auto-continue is paused globally, the session is Off or paused for an hour, or the session is a subagent and **Resume subagent sessions** is off. A turn cut off by a restart or a retryable error is not resumed while the session's goal is paused or blocked (a paused one is, with `resumeGoals` and `resumePausedGoals` on): resuming it would read as you lifting the pause. Finishing an answer cut off by `max-tokens` or a silent turn, and the autonomous loop, are not affected. A subagent follows its main conversation's mode unless it has its own, and never runs the autonomous loop or the loop guard.
 3. **End reason.** Manual Stop and policy blocks (`blocked`) are left alone, and so are permanent errors. Everything else recoverable goes to recovery. A normal completion only continues in Autonomous loop mode, which skips the cooldown and the consecutive limit but respects `loopMaxIterations`.
-4. **Retry budget.** Recovery stops at **Max consecutive**. Inside the cooldown, the send is deferred rather than dropped. The cooldown is multiplied by the backoff factor after each failure, up to the maximum.
+4. **Retry budget.** Recovery stops at **Max consecutive**. After a restart the count is rebuilt from the conversation: the continuations since your last message, your last Stop, or the last turn with visible output. With `usePluginSource` off, a continuation is recognized by matching the current continue texts, so a message you typed that is identical to one of them counts as well. Inside the cooldown, the send is deferred rather than dropped. The cooldown is multiplied by the backoff factor after each failure, up to the maximum.
 5. **Grace period.** The engine waits `graceMs`. A new turn or a message from you cancels the send.
 6. **Offline hold.** For network errors, the host checks for a non-loopback network interface and one resolvable public name. While offline it waits and re-checks every `offlineCheckMs`, then goes through grace and cooldown again. With `HTTP(S)_PROXY` or `ALL_PROXY` set, only interfaces are checked.
 7. **Send.** The engine picks the text for the reason, appends the idempotency-guard note, and sends it with `agent.followup` using the session's preset and model. If user turns are already queued, the continue message is moved ahead of them while their order is kept. With `resumeGoals` on, a goal the restart disarmed is re-armed.
 
-**Child sessions.** Outside of **Resume subagent sessions**, subagent and team-member sessions are never resumed directly, and that setting only covers live ones. After a restart, with **Wake child sessions after restart** on, the startup scan collects children a restart interrupted (at most 8 child logs per pass) and sends their root session one message listing them, once per batch. The root decides whether to continue or wrap up. A root still mid-turn is left to normal recovery, and a root you stopped yourself is never woken.
+**Child sessions.** Outside of **Resume subagent sessions**, subagent and team-member sessions are never resumed directly. With the setting on, a failed child is recovered in two steps: the engine first asks the host to cold-resume the disposed child from its persisted session, delivering the continuation to the child itself, so the main conversation is not woken; when the host cannot resume it (no persistence, no live parent, or a child that is not continuable), the failure is handed to the main conversation as one message, at most once per five minutes. That hand-off stays silent while the main conversation is recovering itself, because any user message cancels its queued continuation. If the main conversation has no live agent at that moment, the hand-off is kept until it is live again. A manual **Resume now** also cold-resumes a disposed child. After a restart, with **Wake child sessions after restart** on, the startup scan collects children a restart interrupted (at most 8 child logs per pass) and sends their root session one message listing them, once per batch. The root decides whether to continue or wrap up. A root still mid-turn is left to normal recovery, and a root you stopped yourself is never woken.
 
 **Unreadable sessions.** If a session's history cannot be read during the startup scan, that session is skipped and an error is logged; other sessions still recover ([#58](https://github.com/HsiangNianian/dsh-auto-continue/issues/58)). Repair it and restart DSH within the scan window to try again.
+
+**Cold-read budget.** A stored session is judged by its whole log, so the sweep decodes one full history per session. To keep a large profile from exhausting the host heap, one host instance reads at most 32 stored logs, most recently active first. The order comes from the projection checkpoint cache (`timeContext.lastMessageTime`, then `sessionListMetadata.lastPromptAt`), falling back to the session creation time. Each session counts once, even if its read is retried. The order is the same on every start, so sessions past the budget are skipped rather than queued; they are the least recently active ones, and the freshness window (15 minutes by default) has almost always passed for them. A checkpoint can lag behind a log but never lead it, so it only orders the reads: freshness is still decided by the events at the tail of the log.
 
 ## Troubleshooting
 

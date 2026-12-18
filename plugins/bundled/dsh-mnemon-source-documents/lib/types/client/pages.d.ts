@@ -7,5 +7,5 @@ export declare function DocumentsPage(props: {
     sessionId?: string;
     canCreate?: boolean;
     documentId?: string;
-    onMutate: () => void;
+    onMutate?: () => void;
 }): JSX.Element;

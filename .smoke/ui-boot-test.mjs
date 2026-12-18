@@ -230,14 +230,14 @@ await send("Page.navigate", { url: `${base}/?token=${encodeURIComponent(token)}`
 let booted = false;
 let lastText = "";
 for (let i = 0; i < 45; i++) {
-  await wait(2000);
+  await wait(1000);
   const probe = await send("Runtime.evaluate", {
-    expression: "(() => ({ boot: !!document.querySelector('[data-dsh-boot]'), text: (document.body?.innerText ?? '').replace(/\\s+/g,' ').slice(0,160) }))()",
+    expression: "(() => ({ boot: !!document.querySelector('[data-dsh-boot]'), app: !!document.querySelector('#root, main, [data-dsh-app]'), text: (document.body?.innerText ?? '').replace(/\\s+/g,' ').slice(0,160) }))()",
     returnByValue: true
   }, sessionId).catch(() => null);
   const value = probe?.result?.value ?? {};
   lastText = value.text ?? "";
-  if (value.boot === false) { booted = true; break; }
+  if (value.boot === false && value.app && lastText.length > 40) { booted = true; break; }
 }
 check("the page leaves the DSH boot card", booted, `${Math.round((Date.now() - deadline) / -1000)}s`);
 const snapshot = await send("Runtime.evaluate", {
@@ -245,13 +245,16 @@ const snapshot = await send("Runtime.evaluate", {
     title: document.title,
     readyState: document.readyState,
     text: (document.body?.innerText ?? '').replace(/\\s+/g,' ').slice(0, 300),
-    hasApp: !!document.querySelector('#root, main, [data-dsh-app]'),
+    hasApp: !!document.querySelector('#root, main, [data-dsh-app]') || [...(document.body?.children ?? [])]
+      .some((el) => el.tagName !== 'SCRIPT' && el.tagName !== 'STYLE' && (el.innerText ?? '').trim().length > 40),
+    roots: [...(document.body?.children ?? [])].slice(0, 6).map((el) => el.tagName + (el.id ? '#' + el.id : '') + (el.getAttribute('data-dsh-app') !== null ? '[data-dsh-app]' : '')).join(' '),
     bootCard: !!document.querySelector('[data-dsh-boot]')
   }))()`,
   returnByValue: true
 }, sessionId).catch(() => null);
 const page = snapshot?.result?.value ?? {};
-check("the shell renders application content", Boolean(page.hasApp) && (page.text ?? "").length > 40, JSON.stringify((page.text ?? lastText).slice(0, 120)));
+if (!page.hasApp) console.log("  dom snapshot: " + JSON.stringify(page).slice(0, 600));
+check("the shell renders application content", Boolean(page.hasApp) && (page.text ?? "").length > 40, JSON.stringify({ roots: page.roots, text: (page.text ?? lastText).slice(0, 120) }));
 
 // ---------------------------------------------------------------- plugins panel
 // 0.4.7: baked plugins are profile-provisioned "installed" packages tracked in
@@ -280,7 +283,7 @@ for (let i = 0; i < 30; i++) {
 }
 const installedCards = (installedReady ? await evalPage(`(() => {
   const group = document.querySelector('[data-plugin-scope="global"][data-plugin-group="bundles"]');
-  return ["dsh-mnemon", "@linxin666/dsh-ssh", "dsh-annotate"].map((name) => {
+  return ["dsh-mnemon", "@linxin666/dsh-ssh", "dsh-annotate", "dsh-plugin-progress-narration"].map((name) => {
     const card = group?.querySelector('[data-plugin-package="' + name + '"]');
     if (!card) return { name, present: false };
     const labels = [...card.querySelectorAll("[aria-label]")]
@@ -294,7 +297,7 @@ const installedCards = (installedReady ? await evalPage(`(() => {
     };
   });
 })()`) : null) ?? [];
-for (const name of ["dsh-mnemon", "@linxin666/dsh-ssh", "dsh-annotate"]) {
+for (const name of ["dsh-mnemon", "@linxin666/dsh-ssh", "dsh-annotate", "dsh-plugin-progress-narration"]) {
   const card = installedCards.find((item) => item.name === name);
   check(`Installed plugins group lists ${name}`, Boolean(card?.present), card?.present ? "" : "card missing");
   check(`${name} card has a package-level switch`, Boolean(card?.present) && card.switch === true, card?.present ? JSON.stringify({ switch: card.switch, labels: card.labels }) : "card missing");
@@ -305,6 +308,7 @@ const groupText = installedReady ? await evalPage(`(() => {
   return group ? group.innerText : "";
 })()`) : "";
 check("no package metadata error is shown in the Installed plugins group", typeof groupText === "string" && groupText.length > 0 && !/元信息错误|metadata error|Plugin metadata for/i.test(groupText), typeof groupText === "string" ? groupText.slice(0, 200) : "group unavailable");
+check("Installed plugins group displays the progress narration plugin", typeof groupText === "string" && (groupText.includes("过程播报") || groupText.includes("dsh-plugin-progress-narration")), typeof groupText === "string" ? groupText.slice(0, 200) : "group unavailable");
 const openedDetail = await evalPage(`(() => {
   const card = document.querySelector('[data-plugin-group="bundles"] [data-plugin-package="dsh-mnemon"]');
   const button = (card && [...card.querySelectorAll("button[aria-label]")]
@@ -346,7 +350,8 @@ for (const event of events) {
     const details = event.params?.exceptionDetails ?? {};
     errors.push({ kind: "exception", text: (details.exception?.description ?? details.text ?? "").slice(0, 500) });
   } else if (event.method === "Log.entryAdded" && event.params?.entry?.level === "error") {
-    errors.push({ kind: "log", text: `${event.params.entry.source}: ${event.params.entry.text}`.slice(0, 500) });
+    const entry = event.params.entry;
+    errors.push({ kind: "log", text: `${entry.source}: ${entry.text}${entry.url ? " @ " + entry.url : ""}`.slice(0, 500) });
   }
 }
 const pluginish = errors.filter((e) => /plugin|mcpManager|api-remotes|modlens|mnemon|better-sidebar|rewind|auto-continue|git-manager|slot|Cannot read|is not a function|failed to (load|mount)/i.test(e.text));

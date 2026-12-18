@@ -12,6 +12,7 @@ window.__ModuleLoader__.load({
 		//#region src/protocol.ts
 		const SSH_API = {
 			hosts: "/api/dsh-ssh/hosts",
+			keys: "/api/dsh-ssh/keys",
 			importSshConfig: "/api/dsh-ssh/hosts/import-ssh-config",
 			test: "/api/dsh-ssh/test",
 			exec: "/api/dsh-ssh/exec",
@@ -24,15 +25,14 @@ window.__ModuleLoader__.load({
 		};
 		//#endregion
 		//#region src/client/locales.ts
-		/**
-		* dsh-ssh surface copy: zh is the key source, en mirrors every key.
-		*/
 		const zh = {
 			"entry.label": "SSH",
+			"activity.title": "SSH 连接",
 			"entry.tooltip": "远程 SSH 运维面板",
 			"panel.title": "远程 SSH",
 			"panel.backToConversation": "返回会话",
 			"tab.hosts": "主机",
+			"tab.keys": "密钥",
 			"tab.terminal": "终端",
 			"tab.transfer": "传输",
 			"tab.tunnels": "隧道",
@@ -88,12 +88,18 @@ window.__ModuleLoader__.load({
 			"form.auth.agent": "SSH Agent",
 			"form.agentPath": "Agent 路径",
 			"form.agentPathHint": "留空自动检测（SSH_AUTH_SOCK；Windows 上为原生 ssh-agent 命名管道）；也可填 socket 路径或 pageant",
-			"form.authKeepHint": "编辑时密码 / 私钥留空将保留已存凭据；Agent 路径留空是合法的自动检测，选「SSH Agent」即切换到 agent 认证。",
+			"form.authKeepHint": "编辑时密码 / 密钥口令留空将保留已存凭据；私钥路径只用于匹配受管密钥，不会回读口令或私钥正文。Agent 路径留空是合法的自动检测。",
 			"form.keyPath": "私钥路径",
 			"form.keyPathHint": "如 ~/.ssh/id_ed25519",
+			"form.keyPathRequired": "请选择受管密钥或填写自定义私钥路径。",
+			"form.managedKey": "受管密钥",
+			"form.key.custom": "自定义路径…",
+			"form.key.customHint": "手动填写路径；编辑时口令留空保留原值。",
+			"form.key.managedHint": "路径或导入的私钥正文与口令由受管密钥在宿主侧解析，不会向浏览器回读任何密钥材料。",
+			"form.keyListError": "受管密钥列表读取失败：{error}。仍可使用自定义路径。",
 			"form.passphrase": "密钥口令",
 			"form.password": "密码",
-			"form.passwordHint": "明文保存在 $DSH_HOME/dsh-ssh.json（本机私有文件）",
+			"form.passwordHint": "使用系统钥匙串中的主密钥加密后保存，配置文件只存密文。",
 			"form.passwordRequired": "密码认证需要填写密码。",
 			"form.proxyJump": "跳板机别名",
 			"form.proxyJumpHint": "逗号分隔的本地主机别名，或 [user@]host[:port] 地址，按顺序连接",
@@ -111,6 +117,34 @@ window.__ModuleLoader__.load({
 			"form.cancel": "取消",
 			"form.required": "请填写必填字段：别名、主机地址、用户名。",
 			"form.portInvalid": "端口必须是 1-65535 之间的整数。",
+			"keys.add": "新增密钥",
+			"keys.empty": "尚未登记密钥。可登记本机私钥路径，或导入私钥正文；所有密钥材料都由系统钥匙串主密钥加密保存。",
+			"keys.name": "名称",
+			"keys.col.name": "名称",
+			"keys.col.source": "来源",
+			"keys.col.status": "文件状态",
+			"keys.col.usedBy": "引用主机",
+			"keys.exists": "文件存在",
+			"keys.missing": "文件不存在",
+			"keys.unused": "未被引用",
+			"keys.usedBy": "{count} 台：{hosts}",
+			"keys.source": "密钥来源",
+			"keys.source.path": "本机文件",
+			"keys.source.inline": "导入私钥正文",
+			"keys.privateKey": "私钥正文",
+			"keys.imported": "已导入",
+			"keys.pathHint": "绝对路径或 ~ 开头的路径；只检查文件元数据，不读取私钥内容。",
+			"keys.privateKeyHint": "粘贴 PEM / OpenSSH 私钥，或选择文件；正文只用于本次提交。",
+			"keys.privateKeyStoredHint": "已保存的私钥不会回显；留空保留，粘贴新内容则替换。",
+			"keys.privateKeyRequired": "导入私钥时必须填写私钥正文。",
+			"keys.passphraseHint": "可选口令，使用系统钥匙串主密钥加密保存；编辑时留空保留，勾选清除可移除。",
+			"keys.clearPassphrase": "清除已保存的口令",
+			"keys.required": "请填写密钥名称与本机私钥路径。",
+			"keys.form.create": "新增受管密钥",
+			"keys.form.edit": "编辑受管密钥「{name}」",
+			"keys.editConfirm": "此密钥正被 {count} 台主机引用：{hosts}。本次只修改受管记录，不会自动改写这些主机已保存的密钥材料或凭据。继续？",
+			"keys.deleteConfirm": "删除受管密钥「{name}」？{count} 台引用主机（{hosts}）会保留各自现有私钥路径与凭据，不会被删除或改写。",
+			"keys.deleteConfirmUnused": "删除受管密钥「{name}」？只会删除这条受管记录，不会删除私钥文件。",
 			"terminal.selectHost": "选择主机",
 			"terminal.connect": "连接",
 			"terminal.disconnect": "断开",
@@ -142,6 +176,7 @@ window.__ModuleLoader__.load({
 			"transfer.done": "完成：{bytes} 字节",
 			"transfer.failed": "传输失败：{error}",
 			"transfer.browseRemote": "浏览远程目录",
+			"transfer.pickDirectory": "选择目录…",
 			"transfer.refresh": "刷新",
 			"transfer.name": "名称",
 			"transfer.upLevel": "上级目录",
@@ -196,10 +231,12 @@ window.__ModuleLoader__.load({
 		};
 		const en = {
 			"entry.label": "SSH",
+			"activity.title": "SSH",
 			"entry.tooltip": "Remote SSH operations panel",
 			"panel.title": "Remote SSH",
 			"panel.backToConversation": "Back to chat",
 			"tab.hosts": "Hosts",
+			"tab.keys": "Keys",
 			"tab.terminal": "Terminal",
 			"tab.transfer": "Transfer",
 			"tab.tunnels": "Tunnels",
@@ -255,12 +292,18 @@ window.__ModuleLoader__.load({
 			"form.auth.agent": "SSH Agent",
 			"form.agentPath": "Agent path",
 			"form.agentPathHint": "Leave empty to auto-detect (SSH_AUTH_SOCK; the native ssh-agent named pipe on Windows), or set a socket path or \"pageant\"",
-			"form.authKeepHint": "While editing, an empty password or key field keeps the stored credential; an empty agent path is a valid auto-detect, so choosing SSH Agent switches the host to agent auth.",
+			"form.authKeepHint": "While editing, empty password/passphrase fields keep stored secrets. The private-key path is shown only for managed-key matching, never its passphrase or body. An empty agent path remains a valid auto-detect.",
 			"form.keyPath": "Private key path",
 			"form.keyPathHint": "e.g. ~/.ssh/id_ed25519",
+			"form.keyPathRequired": "Choose a managed key or enter a custom private-key path.",
+			"form.managedKey": "Managed key",
+			"form.key.custom": "Custom path…",
+			"form.key.customHint": "Enter a path yourself; an empty passphrase keeps the old value while editing.",
+			"form.key.managedHint": "The Host resolves the managed path or imported private-key body and passphrase without returning any key material to the browser.",
+			"form.keyListError": "Could not load managed keys: {error}. Custom paths remain available.",
 			"form.passphrase": "Key passphrase",
 			"form.password": "Password",
-			"form.passwordHint": "Stored in plaintext in $DSH_HOME/dsh-ssh.json (private local file)",
+			"form.passwordHint": "Encrypted with a master key stored in the system keychain; the config file contains ciphertext only.",
 			"form.passwordRequired": "Password auth requires a password.",
 			"form.proxyJump": "Jump host aliases",
 			"form.proxyJumpHint": "Comma-separated local aliases or [user@]host[:port] addresses, chained in order",
@@ -278,6 +321,34 @@ window.__ModuleLoader__.load({
 			"form.cancel": "Cancel",
 			"form.required": "Required fields missing: alias, host, user.",
 			"form.portInvalid": "Port must be an integer between 1 and 65535.",
+			"keys.add": "Add key",
+			"keys.empty": "No managed keys yet. Register a local private-key path or import its body; all key material is encrypted with a system-keychain master key.",
+			"keys.name": "Name",
+			"keys.col.name": "Name",
+			"keys.col.source": "Source",
+			"keys.col.status": "File status",
+			"keys.col.usedBy": "Used by",
+			"keys.exists": "File exists",
+			"keys.missing": "File missing",
+			"keys.unused": "Unused",
+			"keys.usedBy": "{count}: {hosts}",
+			"keys.source": "Key source",
+			"keys.source.path": "Local file",
+			"keys.source.inline": "Import private key",
+			"keys.privateKey": "Private-key body",
+			"keys.imported": "Imported",
+			"keys.pathHint": "An absolute or ~-relative path; only file metadata is checked, never private-key contents.",
+			"keys.privateKeyHint": "Paste a PEM / OpenSSH private key or choose a file; the body is used only for this submission.",
+			"keys.privateKeyStoredHint": "The saved private key is never echoed; leave it blank to preserve it, or paste new content to replace it.",
+			"keys.privateKeyRequired": "Importing a private key requires its body.",
+			"keys.passphraseHint": "Optional passphrase encrypted with the system-keychain master key. Blank preserves it while editing; use the clear checkbox to remove it.",
+			"keys.clearPassphrase": "Clear the saved passphrase",
+			"keys.required": "Enter both a key name and local private-key path.",
+			"keys.form.create": "Add managed key",
+			"keys.form.edit": "Edit managed key \"{name}\"",
+			"keys.editConfirm": "{count} hosts reference this key: {hosts}. This edits only the managed record; their saved key material and credentials are not rewritten. Continue?",
+			"keys.deleteConfirm": "Delete managed key \"{name}\"? Its {count} referencing hosts ({hosts}) keep their existing private-key paths and credentials; no host is deleted or rewritten.",
+			"keys.deleteConfirmUnused": "Delete managed key \"{name}\"? Only the managed record is removed; the private-key file is never deleted.",
 			"terminal.selectHost": "Select host",
 			"terminal.connect": "Connect",
 			"terminal.disconnect": "Disconnect",
@@ -309,6 +380,7 @@ window.__ModuleLoader__.load({
 			"transfer.done": "Done: {bytes} bytes",
 			"transfer.failed": "Transfer failed: {error}",
 			"transfer.browseRemote": "Browse remote",
+			"transfer.pickDirectory": "Pick folder…",
 			"transfer.refresh": "Refresh",
 			"transfer.name": "Name",
 			"transfer.upLevel": "Parent directory",
@@ -361,7 +433,6 @@ window.__ModuleLoader__.load({
 			"common.confirm": "Confirm",
 			"error.disabled": "The SSH plugin is disabled on the host. Please enable it in Settings → Web Plugins → SSH."
 		};
-		/** Tiny interpolation: {name} -> value. */
 		function t(dictionary, key, values) {
 			let text = dictionary[key] ?? key;
 			if (values !== void 0) for (const [name, value] of Object.entries(values)) text = text.replaceAll(`{${name}}`, String(value));
@@ -369,52 +440,30 @@ window.__ModuleLoader__.load({
 		}
 		//#endregion
 		//#region src/client/panel/helpers.ts
-		/**
-		* Shared panel helpers: the active-dictionary pick (document-language based,
-		* task-board precedent) bound to the dsh-ssh interpolator in locales.ts, plus
-		* a small error-message extractor. All copy stays in the locale dictionaries.
-		*/
-		/** Active dictionary, picked by the document language at call time. */
+		/** Pick the dictionary from the document language at call time. */
 		function dictionary() {
-			return (typeof document !== "undefined" ? document.documentElement.lang : "zh").toLowerCase().startsWith("en") ? { ...en } : { ...zh };
+			return (typeof document !== "undefined" && document.documentElement.lang !== "" ? document.documentElement.lang : "zh").toLowerCase().startsWith("zh") ? { ...zh } : { ...en };
 		}
-		/**
-		* SDK translate seat wired by the browser apply() once ctx.locale is bound
-		* (setRuntimeTranslate): reads the ACTIVE locale at call time, so plain-DOM
-		* surfaces follow a runtime language switch. The document-language pick stays
-		* as the unwired fallback (locale service absent, module-scope early callers).
-		*/
+		/** Runtime SDK translator; the document-language dictionary remains the unwired fallback. */
 		let runtimeT;
-		/** Wire the SDK translate seat; pass undefined to restore the document-language pick. */
+		/** Wire the SDK translator, or restore the document-language fallback with undefined. */
 		function setRuntimeTranslate(t) {
 			runtimeT = t;
 		}
-		/** Translate a key with optional {name} template params (current language). */
 		function tt(key, values) {
 			if (runtimeT !== void 0) return runtimeT(key, values);
 			return t(dictionary(), key, values);
 		}
-		/** Human-readable error text from an unknown thrown value. */
 		function errorMessage(error) {
 			if (error instanceof Error) return error.message;
 			return String(error);
 		}
-		/**
-		* The terminal font stack used before issue #577, kept as the last resort
-		* when neither the plugin setting nor a CSS custom property names a font.
-		*/
+		/** Last-resort terminal font stack when neither settings nor CSS names one. */
 		const TERMINAL_FONT_FALLBACK = "Menlo, Consolas, \"Liberation Mono\", monospace";
 		/**
-		* Resolve the xterm `fontFamily` (issue #577). xterm's DOM renderer takes
-		* the font only from constructor/options, so a plain stylesheet rule cannot
-		* retarget it — the value must be read back into the options. The chain,
-		* first non-empty value wins:
-		*   1. `override` — the `terminalFontFamily` plugin setting;
-		*   2. `--dsh-ssh-terminal-font` — dedicated hook for skins and user CSS
-		*      (e.g. a Nerd Font for powerline glyphs);
-		*   3. `--ds-font-family-code` — the official code-font token several skins
-		*      already remap;
-		*   4. {@link TERMINAL_FONT_FALLBACK}.
+		* xterm reads fonts from its options, so resolve the first non-empty value from
+		* the plugin setting, the dedicated CSS hook, the official code-font token,
+		* then the built-in fallback.
 		*/
 		function resolveTerminalFontFamily(override) {
 			const trimmed = override?.trim();
@@ -431,18 +480,12 @@ window.__ModuleLoader__.load({
 		}
 		//#endregion
 		//#region src/client/api.ts
-		/**
-		* Browser-side API client for the /api/dsh-ssh route family. The only data
-		* access path the panel components use — plain fetch/WebSocket, same origin.
-		*/
-		/** Error carrying the route's JSON error message. */
 		var SshApiError = class extends Error {
 			constructor(message) {
 				super(message);
 				this.name = "SshApiError";
 			}
 		};
-		/** Extract the `.error` message from a JSON error body; undefined when absent. */
 		function extractError(text) {
 			if (text === "") return void 0;
 			try {
@@ -452,7 +495,6 @@ window.__ModuleLoader__.load({
 				return;
 			}
 		}
-		/** Parse a JSON response or throw an SshApiError. */
 		async function readJson(response) {
 			let body;
 			try {
@@ -464,7 +506,6 @@ window.__ModuleLoader__.load({
 			if (!response.ok) throw new SshApiError(typeof body === "object" && body !== null && typeof body.error === "string" ? body.error : response.status === 404 ? tt("error.disabled") : `HTTP ${response.status}`);
 			return body;
 		}
-		/** Query-string helper. */
 		function query(params) {
 			const search = new URLSearchParams();
 			for (const [key, value] of Object.entries(params)) if (value !== void 0 && value !== "") search.set(key, String(value));
@@ -472,34 +513,10 @@ window.__ModuleLoader__.load({
 			return text === "" ? "" : "?" + text;
 		}
 		/**
-		* The WebSocket URL the terminal route is reached at, or undefined when this
-		* page cannot carry one.
-		*
-		* A web page resolves the socket against its own origin, exactly as before.
-		*
-		* A page delivered by an application on this machine (the official DSH Desktop
-		* shell serves its Web GUI from `dsh-app://app/`) cannot carry a socket on its
-		* own scheme: the protocol handler forwards HTTP to the local Host but has no
-		* upgrade to forward. That is exactly the case the official transport hook
-		* covers - the shell publishes `__DSH_TRANSPORT__.streamBaseUrl`, the loopback
-		* authority of the Host it owns and already forwards every other request to
-		* (issue #1744). The socket is therefore dialed there instead, with the `ws`/
-		* `wss` scheme derived from that base, which is what the shell's
-		* `onBeforeSendHeaders` hook expects to see before it attaches its
-		* authority-bound credential.
-		*
-		* The base is used only on an application-delivered page. A web page that
-		* somehow carries the hook (the remote channel grants `ownsHost` to a paired
-		* LAN page, and that page is fenced behind a pairing channel) keeps resolving
-		* against its own origin, so this cannot reroute gated traffic onto a host the
-		* page is not entitled to reach. A blank authority is treated the same as an
-		* application scheme with no base: there is nothing to dial, and the caller
-		* gets the actionable reason instead of a socket that can only fail.
-		*
-		* @param location - the page location to read.
-		* @param search - the query string carrying `alias` or `session`.
-		* @param streamBaseUrl - `__DSH_TRANSPORT__.streamBaseUrl`, when the shell published one.
-		* @returns the absolute `ws:`/`wss:` URL, or undefined when the page cannot carry one.
+		* Resolve the socket against the page origin, except on an application-delivered
+		* page where only the shell-owned Host can carry the WebSocket upgrade. A
+		* network page never uses a published base, so paired remote traffic stays on
+		* its gated origin.
 		*/
 		function terminalSocketUrl(location, search, streamBaseUrl) {
 			if (WEB_PAGE_PROTOCOLS.has(location.protocol)) return (location.protocol === "https:" ? "wss" : "ws") + "://" + location.host + SSH_API.terminal + search;
@@ -507,13 +524,7 @@ window.__ModuleLoader__.load({
 			if (base === void 0) return void 0;
 			return (base.protocol === "https:" ? "wss" : "ws") + "://" + base.authority + SSH_API.terminal + search;
 		}
-		/**
-		* The authority and scheme of a shell-owned Host base, or undefined when the
-		* value is absent, unparsable, or not a network origin this Host can serve
-		* (an application scheme could only resolve back to the page that has no
-		* socket transport in the first place).
-		* @param base - the raw `streamBaseUrl` as published by the transport hook.
-		*/
+		/** Accept only an http(s) origin without userinfo; other schemes cannot carry the socket. */
 		function hostAuthorityOf(base) {
 			if (base === void 0 || base === "") return void 0;
 			let url;
@@ -530,22 +541,12 @@ window.__ModuleLoader__.load({
 				authority: url.host
 			};
 		}
-		/**
-		* The shell-owned Host authority the page is told to reach, read from the
-		* official transport hook. The global is written by the shell before any boot
-		* entry runs, so it is absent on every page it does not own.
-		* @param globals - the global object to read (defaults to the real one).
-		* @returns the published base URL, or undefined when the page carries none.
-		*/
+		/** Read the shell-owned Host base published before boot entries run. */
 		function transportStreamBaseUrl(globals = globalThis) {
 			const published = globals.__DSH_TRANSPORT__?.streamBaseUrl;
 			return typeof published === "string" ? published : void 0;
 		}
-		/**
-		* Schemes a network page can be delivered with. Every other scheme belongs to
-		* an application on this machine, which is the same classification the remote
-		* channel and the update seat use (`isWebPageProtocol` / `isApplicationDeliveredPage`).
-		*/
+		/** Network-page schemes; every other scheme is application-delivered. */
 		const WEB_PAGE_PROTOCOLS = /* @__PURE__ */ new Set([
 			"http:",
 			"https:",
@@ -554,11 +555,6 @@ window.__ModuleLoader__.load({
 			"about:",
 			"filesystem:"
 		]);
-		/**
-		* A terminal connection that never opened: it reports one failure once the
-		* view has attached its `onExit`, so the tab shows why instead of sitting on a
-		* spinner, and every later frame is a no-op.
-		*/
 		function failedTerminal(reason) {
 			const connection = {
 				onReady: void 0,
@@ -576,7 +572,6 @@ window.__ModuleLoader__.load({
 			});
 			return connection;
 		}
-		/** The browser half's only data entry point. */
 		var SshApi = class {
 			async listHosts(queryText) {
 				return (await readJson(await fetch(SSH_API.hosts + query({ query: queryText })))).hosts;
@@ -597,6 +592,26 @@ window.__ModuleLoader__.load({
 			}
 			async deleteHost(alias) {
 				await readJson(await fetch(SSH_API.hosts + query({ alias }), { method: "DELETE" }));
+			}
+			async listKeys() {
+				return (await readJson(await fetch(SSH_API.keys))).keys;
+			}
+			async createKey(payload) {
+				return (await readJson(await fetch(SSH_API.keys, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(payload)
+				}))).key;
+			}
+			async updateKey(id, patch) {
+				return (await readJson(await fetch(SSH_API.keys + query({ id }), {
+					method: "PATCH",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(patch)
+				}))).key;
+			}
+			async deleteKey(id) {
+				await readJson(await fetch(SSH_API.keys + query({ id }), { method: "DELETE" }));
 			}
 			async importSshConfig() {
 				return (await readJson(await fetch(SSH_API.importSshConfig, { method: "POST" }))).result;
@@ -669,10 +684,7 @@ window.__ModuleLoader__.load({
 					})
 				}))).stopped;
 			}
-			/**
-			* Upload one file (raw bytes) to a remote path. Progress arrives through
-			* the NDJSON response stream; resolves when the result frame lands.
-			*/
+			/** Upload raw bytes; progress arrives as NDJSON and the promise settles on the result frame. */
 			async uploadFile(file, alias, remotePath, onProgress) {
 				const response = await fetch(SSH_API.upload + query({
 					alias,
@@ -688,37 +700,49 @@ window.__ModuleLoader__.load({
 				let finalError;
 				let sawResult = false;
 				let transferredBytes = 0;
-				for (;;) {
-					const { done, value } = await reader.read();
-					if (done) break;
-					buffer += decoder.decode(value, { stream: true });
-					const lines = buffer.split("\n");
-					buffer = lines.pop() ?? "";
-					for (const line of lines) {
-						if (line.trim() === "") continue;
-						let parsed;
-						try {
-							parsed = JSON.parse(line);
-						} catch {
-							continue;
-						}
-						if (parsed.type === "progress") onProgress?.(parsed.progress);
-						else if (parsed.type === "result") {
-							sawResult = true;
-							if (parsed.ok) transferredBytes = parsed.transferredBytes ?? 0;
-							finalError = parsed.ok ? void 0 : parsed.error ?? "upload failed";
-						}
+				let doneReading = false;
+				const processLine = (line) => {
+					if (line.trim() === "") return;
+					let parsed;
+					try {
+						parsed = JSON.parse(line);
+					} catch {
+						return;
 					}
+					if (parsed.type === "progress") onProgress?.(parsed.progress);
+					else if (parsed.type === "result") {
+						sawResult = true;
+						if (parsed.ok) transferredBytes = parsed.transferredBytes ?? 0;
+						finalError = parsed.ok ? void 0 : parsed.error ?? "upload failed";
+					}
+				};
+				try {
+					for (;;) {
+						const { done, value } = await reader.read();
+						if (done) {
+							doneReading = true;
+							break;
+						}
+						buffer += decoder.decode(value, { stream: true });
+						const lines = buffer.split("\n");
+						buffer = lines.pop() ?? "";
+						for (const line of lines) processLine(line);
+					}
+					buffer += decoder.decode();
+					if (buffer !== "") for (const line of buffer.split("\n")) processLine(line);
+				} finally {
+					if (!doneReading) try {
+						await reader.cancel();
+					} catch {}
+					try {
+						reader.releaseLock();
+					} catch {}
 				}
 				if (finalError !== void 0) throw new SshApiError(finalError);
 				if (!sawResult) throw new SshApiError("upload ended without a result frame — the transfer did not complete");
 				return { transferredBytes };
 			}
-			/**
-			* Download a remote file with client-side progress. Streams straight to
-			* disk when the File System Access API is available (no full-file RAM
-			* copy); otherwise falls back to an in-memory Blob.
-			*/
+			/** Stream to disk when the File System Access API is available; otherwise return a Blob. */
 			async downloadFile(alias, remotePath, onProgress) {
 				const response = await fetch(SSH_API.download + query({
 					alias,
@@ -734,8 +758,14 @@ window.__ModuleLoader__.load({
 				let writable;
 				const chunks = [];
 				let received = 0;
-				const progress = () => {
-					onProgress?.({
+				let lastProgressAt = -Infinity;
+				const PROGRESS_THROTTLE_MS = 100;
+				const emitProgress = (force = false) => {
+					if (onProgress === void 0) return;
+					const now = Date.now();
+					if (!force && now - lastProgressAt < PROGRESS_THROTTLE_MS) return;
+					lastProgressAt = now;
+					onProgress({
 						phase: "transferring",
 						file: remotePath,
 						transferred: received,
@@ -743,43 +773,54 @@ window.__ModuleLoader__.load({
 						percent: total > 0 ? Math.round(received / total * 1e3) / 10 : 0
 					});
 				};
+				let doneReading = false;
+				let completed = false;
 				try {
-					if (picker !== void 0) {
-						writable = await (await picker.call(window, { suggestedName: filename })).createWritable();
-						streamed = true;
+					try {
+						if (picker !== void 0) {
+							writable = await (await picker.call(window, { suggestedName: filename })).createWritable();
+							streamed = true;
+						}
+					} catch {}
+					for (;;) {
+						const { done, value } = await reader.read();
+						if (done) {
+							doneReading = true;
+							break;
+						}
+						if (writable !== void 0) await writable.write(value);
+						else chunks.push(value);
+						received += value.length;
+						emitProgress(lastProgressAt < 0);
 					}
-				} catch {}
-				for (;;) {
-					const { done, value } = await reader.read();
-					if (done) break;
-					if (writable !== void 0) await writable.write(value);
-					else chunks.push(value);
-					received += value.length;
-					progress();
+					if (writable !== void 0) await writable.close();
+					completed = true;
+					onProgress?.({
+						phase: "done",
+						file: remotePath,
+						transferred: received,
+						total: received > 0 ? received : total,
+						percent: 100
+					});
+					return {
+						blob: streamed ? void 0 : new Blob(chunks),
+						filename,
+						streamed,
+						bytes: received
+					};
+				} finally {
+					if (!completed && writable !== void 0) try {
+						if (writable.abort !== void 0) await writable.abort();
+						else await writable.close();
+					} catch {}
+					if (!doneReading) try {
+						await reader.cancel();
+					} catch {}
+					try {
+						reader.releaseLock();
+					} catch {}
 				}
-				if (writable !== void 0) await writable.close();
-				onProgress?.({
-					phase: "done",
-					file: remotePath,
-					transferred: received,
-					total: received > 0 ? received : total,
-					percent: 100
-				});
-				return {
-					blob: streamed ? void 0 : new Blob(chunks),
-					filename,
-					streamed,
-					bytes: received
-				};
 			}
-			/**
-			* Open a new host terminal session for the alias.
-			* @param alias - the configured host alias.
-			* @param cols - initial PTY width.
-			* @param rows - initial PTY height.
-			* @returns the live connection; its ready callback carries the session id
-			*   {@link attachTerminal} uses after a view detach.
-			*/
 			openTerminal(alias, cols, rows) {
 				return this.terminalSocket(query({
 					alias,
@@ -787,13 +828,7 @@ window.__ModuleLoader__.load({
 					rows
 				}));
 			}
-			/**
-			* Reattach to a host-side session that outlived its view (a panel switch, a
-			* page navigation). The host replays its scrollback before the ready frame.
-			* @param sessionId - the id the previous connection reported on ready.
-			* @param cols - the view's current width.
-			* @param rows - the view's current height.
-			*/
+			/** Reattach to a surviving Host session; the Host replays scrollback before ready. */
 			attachTerminal(sessionId, cols, rows) {
 				return this.terminalSocket(query({
 					session: sessionId,
@@ -802,24 +837,10 @@ window.__ModuleLoader__.load({
 				}));
 			}
 			/**
-			* End a host session this view is not attached to (closing a background
-			* tab). The session has no other handle from the browser: giving it a
-			* dedicated HTTP route would widen the host's surface for one frame, so this
-			* opens one short-lived attach instead and sends the close frame as soon as
-			* the socket is open.
-			*
-			* The answer is "is this session no longer running", which has three
-			* truthful answers and one lie to avoid:
-			*   - the frame went out on an open socket: the host ends the session;
-			*   - the host answered with an exit frame: an unknown id is reported as
-			*     `terminal session expired` and an ended shell also exits, and in both
-			*     cases nothing is running, so the tab really is closed;
-			*   - the socket errored, closed before opening, or never settled inside
-			*     `timeoutMs`: delivery is unproven, so the session may still be alive and
-			*     the caller must keep the tab instead of claiming it closed.
-			* @param sessionId - the session id the host reported on its ready frame.
-			* @param timeoutMs - bounded wait for the delivery signal (default 5000).
-			* @returns true when the session is known to be gone.
+			* End an unattached Host session through one short-lived attach. Return true only
+			* when an open socket carried the close frame or the Host reported the session
+			* gone; an error, early close, or timeout leaves delivery unproven and returns
+			* false so the caller keeps the tab.
 			*/
 			closeTerminalSession(sessionId, timeoutMs = 5e3) {
 				const target = terminalSocketUrl(window.location, query({
@@ -873,7 +894,6 @@ window.__ModuleLoader__.load({
 					};
 				});
 			}
-			/** One terminal socket over either an alias (open) or a session id (attach). */
 			terminalSocket(search) {
 				const target = terminalSocketUrl(window.location, search, transportStreamBaseUrl());
 				if (target === void 0) return failedTerminal(tt("terminal.noWebSocket"));
@@ -884,6 +904,12 @@ window.__ModuleLoader__.load({
 					return failedTerminal(error instanceof Error ? error.message : String(error));
 				}
 				let leaving = false;
+				let exited = false;
+				const notifyExit = (code, error) => {
+					if (exited) return;
+					exited = true;
+					connection.onExit?.(code, error);
+				};
 				const sendFrame = (frame) => {
 					if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(frame));
 				};
@@ -935,35 +961,62 @@ window.__ModuleLoader__.load({
 					}
 					if (frame.type === "ready") connection.onReady?.(frame.sessionId, frame.alias);
 					else if (frame.type === "output") connection.onOutput?.(frame.data);
-					else if (frame.type === "exit") connection.onExit?.(frame.code, frame.error);
+					else if (frame.type === "exit") notifyExit(frame.code, frame.error);
 					else if (frame.type === "auth_prompt") connection.onAuthPrompt?.(frame.name, frame.instructions, frame.prompts);
 				};
 				socket.onclose = () => {
-					if (!leaving) connection.onExit?.(null, "connection closed");
+					if (!leaving) notifyExit(null, "connection closed");
 				};
 				socket.onerror = () => {
-					if (!leaving) connection.onExit?.(null, "connection error");
+					if (!leaving) notifyExit(null, "connection error");
 				};
 				return connection;
 			}
 		};
-		/** Byte cap for the retained screen of one tab (the host buffers 256 KiB too). */
+		/** Match the Host scrollback cap for one retained tab screen. */
 		const MAX_RETAINED_BYTES = 256 * 1024;
-		/**
-		* UTF-8 byte length of one chunk, without node's Buffer (this half is bundled
-		* for the browser). Surrogate pairs count as the four bytes they encode to.
-		* @param text - the output chunk.
-		* @returns its UTF-8 byte length.
-		*/
+		/** Count UTF-8 bytes in the browser without Buffer; surrogate pairs count as four bytes. */
 		function utf8Bytes(text) {
 			let bytes = 0;
-			for (const char of text) {
-				const code = char.codePointAt(0) ?? 0;
-				bytes += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+			for (let i = 0; i < text.length; i += 1) {
+				const code = text.charCodeAt(i);
+				if (code >= 55296 && code <= 56319 && i + 1 < text.length) {
+					const low = text.charCodeAt(i + 1);
+					if (low >= 56320 && low <= 57343) {
+						bytes += 4;
+						i += 1;
+						continue;
+					}
+				}
+				bytes += code < 128 ? 1 : code < 2048 ? 2 : 3;
 			}
 			return bytes;
 		}
-		/** The panel state owner the sidebar row and the view both read. */
+		/** Trim the leading UTF-16 code units needed to fit maxBytes without splitting a surrogate pair. */
+		function trimTrailingUtf8(text, maxBytes) {
+			let bytes = 0;
+			let start = text.length;
+			for (let i = text.length - 1; i >= 0; i -= 1) {
+				const code = text.charCodeAt(i);
+				let charBytes;
+				let stepStart = i;
+				if (code >= 56320 && code <= 57343 && i > 0) {
+					const high = text.charCodeAt(i - 1);
+					if (high >= 55296 && high <= 56319) {
+						charBytes = 4;
+						stepStart = i - 1;
+					} else charBytes = 3;
+				} else charBytes = code < 128 ? 1 : code < 2048 ? 2 : 3;
+				if (bytes + charBytes > maxBytes) break;
+				bytes += charBytes;
+				start = stepStart;
+				i = stepStart;
+			}
+			return {
+				text: start === 0 ? text : text.slice(start),
+				bytes
+			};
+		}
 		var PanelController = class {
 			deps;
 			panelOpen = false;
@@ -971,21 +1024,14 @@ window.__ModuleLoader__.load({
 			terminalTabs = [];
 			activeTerminalTabId;
 			draftAlias = "";
+			activeTunnels = [];
 			nextTerminalTabSeq = 0;
 			listeners = /* @__PURE__ */ new Set();
-			/**
-			* Last screen of each tab, kept outside the snapshot: terminal output must
-			* not re-render the panel on every chunk, and only the terminal view reads
-			* this (when a tab has no session left to replay from).
-			*/
+			/** Keep output outside the snapshot so chunks do not re-render the panel. */
 			retainedScreens = /* @__PURE__ */ new Map();
-			/**
-			* Sockets that outlived their view while still connecting. Their session id
-			* is unknown, so they cannot be detached yet; keeping them here is what
-			* prevents a host PTY with no owner.
-			*/
+			/** Sockets awaiting a session id; retaining them prevents ownerless Host PTYs. */
 			adoptedLinks = /* @__PURE__ */ new Map();
-			/** Cached so getSnapshot is referentially stable between changes. */
+			/** Cached so getSnapshot stays referentially stable between changes. */
 			snapshot = {
 				panelOpen: false,
 				activeTab: "hosts",
@@ -999,25 +1045,28 @@ window.__ModuleLoader__.load({
 			getSnapshot() {
 				return this.snapshot;
 			}
+			/** Latest tunnel list mirrored outside the render snapshot. */
+			getActiveTunnels() {
+				return this.activeTunnels;
+			}
+			setActiveTunnels(tunnels) {
+				if (this.activeTunnels.length === tunnels.length && this.activeTunnels.every((item, index) => item.id === tunnels[index]?.id && item.state === tunnels[index]?.state)) return;
+				this.activeTunnels = [...tunnels];
+				for (const fn of [...this.listeners]) fn();
+			}
 			subscribe(fn) {
 				this.listeners.add(fn);
 				return () => {
 					this.listeners.delete(fn);
 				};
 			}
-			/**
-			* Show the panel. The layout owns which panel the column renders, so the
-			* state flip and the selection travel together; the selection is requested
-			* after the snapshot flips, so a subscriber never observes "open" while the
-			* shell still shows the conversation.
-			*/
+			/** Flip state before requesting selection so subscribers never observe an open panel still showing the conversation. */
 			open() {
 				if (this.panelOpen) return;
 				this.panelOpen = true;
 				this.commit();
 				this.selectPanel("ssh");
 			}
-			/** Return the column to the conversation, asking the layout explicitly. */
 			close() {
 				if (!this.panelOpen) return;
 				this.panelOpen = false;
@@ -1028,39 +1077,24 @@ window.__ModuleLoader__.load({
 				if (this.panelOpen) this.close();
 				else this.open();
 			}
-			/**
-			* Reflect a selection made outside this controller (the user clicked another
-			* sidebar row, or the layout dropped the panel id).
-			* @param panelId - the layout's current panel id, or null for the conversation.
-			*/
+			/** Reflect a panel selection made outside this controller. */
 			syncPanelSelection(panelId) {
 				const open = panelId === "ssh";
 				if (open === this.panelOpen) return;
 				this.panelOpen = open;
 				this.commit();
 			}
-			/** Switch tabs, keeping every other piece of view state. */
 			setActiveTab(tab) {
 				if (this.activeTab === tab) return;
 				this.activeTab = tab;
 				this.commit();
 			}
-			/**
-			* Hand the terminal tab a host to connect to (the hosts-tab "connect"
-			* action): the tab exists before the view does, so a panel switch during the
-			* handshake still shows the connecting tab and adopts its socket.
-			* @param alias - the configured host alias.
-			*/
+			/** Create the terminal tab before its view so a panel switch can adopt the connecting socket. */
 			requestConnect(alias) {
 				this.activeTab = "terminal";
 				this.openTerminalTab(alias);
 			}
-			/**
-			* Add a terminal tab on the alias and make it the shown one. Several tabs
-			* may target one alias on purpose: each owns its own host PTY.
-			* @param alias - the configured host alias.
-			* @returns the new tab id.
-			*/
+			/** Each tab owns a separate Host PTY even when aliases match. */
 			openTerminalTab(alias) {
 				this.nextTerminalTabSeq += 1;
 				const id = "tab-" + String(this.nextTerminalTabSeq);
@@ -1075,11 +1109,7 @@ window.__ModuleLoader__.load({
 				this.commit();
 				return id;
 			}
-			/**
-			* Show an existing tab and make the toolbar follow its host, so a new tab
-			* opens on the host the user is looking at.
-			* @param id - the tab id.
-			*/
+			/** Show the tab and align the toolbar with its host. */
 			setActiveTerminalTab(id) {
 				if (this.activeTerminalTabId === id) return;
 				const tab = this.terminalTab(id);
@@ -1088,12 +1118,7 @@ window.__ModuleLoader__.load({
 				this.draftAlias = tab.alias;
 				this.commit();
 			}
-			/**
-			* Remove one tab and forget its screen. When the shown tab closes, the
-			* neighbours decide what the xterm shows next: the tab that took its place,
-			* else the one before it, else nothing.
-			* @param id - the tab id.
-			*/
+			/** Remove the tab and its screen, then select the next neighbor or none. */
 			closeTerminalTab(id) {
 				const index = this.terminalTabs.findIndex((tab) => tab.id === id);
 				this.retainedScreens.delete(id);
@@ -1109,16 +1134,10 @@ window.__ModuleLoader__.load({
 				}
 				this.commit();
 			}
-			/** The tab record with this id, or undefined when it no longer exists. */
 			terminalTab(id) {
 				return this.terminalTabs.find((tab) => tab.id === id);
 			}
-			/**
-			* Apply a partial update to one tab; a tab that was closed in the meantime
-			* is left alone rather than resurrected.
-			* @param id - the tab id.
-			* @param patch - the fields to change.
-			*/
+			/** Apply a partial update unless the tab was already closed. */
 			patchTerminalTab(id, patch) {
 				let found = false;
 				const next = this.terminalTabs.map((tab) => {
@@ -1133,11 +1152,7 @@ window.__ModuleLoader__.load({
 				this.terminalTabs = next;
 				this.commit();
 			}
-			/**
-			* Record the host session of a ready tab and clear the challenge it carried.
-			* @param id - the tab id.
-			* @param sessionId - the id the host reported on its ready frame.
-			*/
+			/** Record the Host session and clear the challenge it carried. */
 			readyTerminalTab(id, sessionId) {
 				this.patchTerminalTab(id, {
 					status: "connected",
@@ -1148,12 +1163,7 @@ window.__ModuleLoader__.load({
 					authAnswers: void 0
 				});
 			}
-			/**
-			* The remote shell ended: the tab keeps its screen and its place, and the
-			* dead session id is dropped so nothing tries to reattach to it.
-			* @param id - the tab id.
-			* @param detail - why it ended, when the transport said.
-			*/
+			/** Keep the exited tab and screen, but drop the dead session id. */
 			exitTerminalTab(id, detail) {
 				this.patchTerminalTab(id, {
 					status: "exited",
@@ -1164,12 +1174,7 @@ window.__ModuleLoader__.load({
 					closeError: void 0
 				});
 			}
-			/**
-			* The connection failed. The tab stays with the reason so the user can read
-			* it and close the tab themselves.
-			* @param id - the tab id.
-			* @param detail - the failure text.
-			*/
+			/** Keep a failed tab with its reason so the user can close it explicitly. */
 			failTerminalTab(id, detail) {
 				this.patchTerminalTab(id, {
 					status: "error",
@@ -1180,34 +1185,17 @@ window.__ModuleLoader__.load({
 					closeError: void 0
 				});
 			}
-			/**
-			* A background close never reached the host. The tab keeps its live session
-			* id (so a retry can still end it) and says so instead of vanishing.
-			* @param id - the tab id.
-			* @param reason - the reason code shown by the view.
-			*/
+			/** Keep the live session id and tab when a background close was not delivered. */
 			markTerminalCloseFailed(id, reason) {
 				this.patchTerminalTab(id, { closeError: reason });
 			}
-			/**
-			* Store the keyboard-interactive challenge this tab has to answer, with a
-			* blank answer of this challenge's own length. A prompt on another tab never
-			* touches this record, which is what keeps two challenges from sharing input.
-			* @param id - the tab id.
-			* @param prompt - the challenge the host asked for.
-			*/
+			/** Store this tab's challenge with blank answers of the matching length. */
 			setTerminalAuthPrompt(id, prompt) {
 				this.patchTerminalTab(id, {
 					authPrompt: prompt,
 					authAnswers: prompt.prompts.map(() => "")
 				});
 			}
-			/**
-			* Record one character typed for this tab's challenge.
-			* @param id - the tab id.
-			* @param index - which prompt of the challenge.
-			* @param value - the field's current text.
-			*/
 			setTerminalAuthAnswer(id, index, value) {
 				const tab = this.terminalTab(id);
 				if (tab === void 0 || tab.authPrompt === void 0) return;
@@ -1215,7 +1203,6 @@ window.__ModuleLoader__.load({
 				answers[index] = value;
 				this.patchTerminalTab(id, { authAnswers: answers });
 			}
-			/** Drop the challenge once it was answered, cancelled, or could not apply. */
 			clearTerminalAuthPrompt(id) {
 				if (this.terminalTab(id)?.authPrompt === void 0) return;
 				this.patchTerminalTab(id, {
@@ -1223,42 +1210,60 @@ window.__ModuleLoader__.load({
 					authAnswers: void 0
 				});
 			}
-			/** Choose the alias the next terminal tab opens on. */
 			setDraftAlias(alias) {
 				if (this.draftAlias === alias) return;
 				this.draftAlias = alias;
 				this.commit();
 			}
-			/** Append one output chunk to the retained screen of a tab. */
 			appendTerminalOutput(id, chunk) {
-				const screen = this.retainedScreens.get(id) ?? {
-					chunks: [],
-					bytes: 0
-				};
-				screen.chunks.push(chunk);
-				screen.bytes += utf8Bytes(chunk);
-				while (screen.bytes > MAX_RETAINED_BYTES && screen.chunks.length > 1) {
-					const dropped = screen.chunks.shift() ?? "";
-					screen.bytes -= utf8Bytes(dropped);
+				if (chunk === "") return;
+				const size = utf8Bytes(chunk);
+				if (size > MAX_RETAINED_BYTES) {
+					const trimmed = trimTrailingUtf8(chunk, MAX_RETAINED_BYTES);
+					this.retainedScreens.set(id, {
+						chunks: trimmed.text === "" ? [] : [trimmed.text],
+						chunkBytes: trimmed.text === "" ? [] : [trimmed.bytes],
+						head: 0,
+						bytes: trimmed.bytes
+					});
+					return;
 				}
-				this.retainedScreens.set(id, screen);
+				let screen = this.retainedScreens.get(id);
+				if (screen === void 0) {
+					this.retainedScreens.set(id, {
+						chunks: [chunk],
+						chunkBytes: [size],
+						head: 0,
+						bytes: size
+					});
+					return;
+				}
+				screen.chunks.push(chunk);
+				screen.chunkBytes.push(size);
+				screen.bytes += size;
+				while (screen.bytes > MAX_RETAINED_BYTES && screen.chunks.length - screen.head > 1) {
+					screen.bytes -= screen.chunkBytes[screen.head];
+					screen.head += 1;
+				}
+				if (screen.head >= 256 && screen.head * 2 >= screen.chunks.length) {
+					screen.chunks = screen.chunks.slice(screen.head);
+					screen.chunkBytes = screen.chunkBytes.slice(screen.head);
+					screen.head = 0;
+				}
 			}
-			/** The retained screen of a tab, concatenated for a redraw. */
 			readTerminalOutput(id) {
-				return (this.retainedScreens.get(id)?.chunks ?? []).join("");
+				const screen = this.retainedScreens.get(id);
+				if (screen === void 0) return "";
+				return screen.head === 0 ? screen.chunks.join("") : screen.chunks.slice(screen.head).join("");
 			}
-			/** Forget the retained screen (a fresh replay from the host replaces it). */
+			/** Forget retained output because a fresh Host replay replaces it. */
 			clearTerminalOutput(id) {
 				this.retainedScreens.delete(id);
 			}
 			/**
-			* Keep a still-connecting socket alive after its view went away. The socket
-			* cannot be detached yet (no session id), so the intent is applied when the
-			* host reports it: `detach` leaves the shell for a later reattach, `close`
-			* ends the session of a tab the user closed.
-			* @param tabId - the tab the socket belongs to.
-			* @param connection - the live connection.
-			* @param intent - what to do once the session id arrives.
+			* Keep a still-connecting socket after its view leaves. Apply the intent once
+			* the session id arrives: detach preserves the shell, close ends a tab the
+			* user removed.
 			*/
 			adoptTerminalLink(tabId, connection, intent) {
 				const entry = {
@@ -1290,12 +1295,7 @@ window.__ModuleLoader__.load({
 					this.failTerminalTab(tabId, error ?? "connection closed");
 				};
 			}
-			/**
-			* Take an adopted socket back when its tab is shown again, so the host never
-			* opens a second PTY for the same tab.
-			* @param tabId - the tab id.
-			* @returns the connection, or undefined when nothing was adopted.
-			*/
+			/** Reclaim an adopted socket so showing its tab cannot open a second PTY. */
 			reclaimTerminalLink(tabId) {
 				const adopted = this.adoptedLinks.get(tabId);
 				if (adopted === void 0) return void 0;
@@ -1316,7 +1316,6 @@ window.__ModuleLoader__.load({
 				};
 				for (const fn of [...this.listeners]) fn();
 			}
-			/** Ask the layout to select a panel; a shell without the face is a no-op. */
 			selectPanel(panelId) {
 				try {
 					this.deps.panel?.select(panelId);
@@ -1325,15 +1324,6 @@ window.__ModuleLoader__.load({
 		};
 		//#endregion
 		//#region \0dsh-css:packages/dsh-ssh/src/client/panel/panel.module.css.mjs
-		const css = ".mL8Uca_view{height:100%;min-height:0;overflow:hidden}.mL8Uca_panel{background:var(--dsw-alias-bg-base);min-width:0;height:100%;min-height:0;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family);flex-direction:column;gap:10px;padding:14px 16px 16px;display:flex}.mL8Uca_panelHeader{flex:none;align-items:center;gap:10px;display:flex}.mL8Uca_panelTitle{color:var(--dsw-alias-label-primary);white-space:nowrap;flex:1;margin:0;font-size:16px;font-weight:700}.mL8Uca_backButton{align-items:center;gap:4px;display:inline-flex}.mL8Uca_tabBar{border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;gap:2px;display:flex}.mL8Uca_tab{color:var(--dsw-alias-label-secondary);cursor:pointer;white-space:nowrap;background:0 0;border:none;border-bottom:2px solid #0000;border-radius:6px 6px 0 0;padding:7px 14px;font-size:13px}.mL8Uca_tab:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}.mL8Uca_tab[data-active]{color:var(--dsw-alias-label-primary);border-bottom-color:var(--dsw-alias-state-business-primary);font-weight:600}.mL8Uca_panelContent{flex-direction:column;flex:1;min-height:0;display:flex;overflow:hidden}.mL8Uca_tabBody{flex-direction:column;flex:1;gap:10px;min-height:0;display:flex;overflow-y:auto}.mL8Uca_fillBody{flex-direction:column;flex:1;gap:10px;min-height:0;display:flex;overflow:hidden}.mL8Uca_toolbar,.mL8Uca_controls{flex-wrap:wrap;flex:none;align-items:center;gap:8px;display:flex}.mL8Uca_controls .mL8Uca_input{flex:0 260px;min-width:150px}.mL8Uca_toolbarSpacer{flex:1}.mL8Uca_search{min-width:120px;color:var(--dsw-alias-label-primary);background:var(--dsw-specific-input-major);border:1px solid var(--dsw-alias-border-l2);border-radius:8px;outline:none;flex:0 260px;padding:6px 10px;font-size:13px}.mL8Uca_search::placeholder{color:var(--dsw-alias-label-tertiary)}.mL8Uca_groupBySelect{color:var(--dsw-alias-label-primary);background:var(--dsw-specific-input-major);border:1px solid var(--dsw-alias-border-l2);border-radius:8px;outline:none;padding:6px 8px;font-size:13px}.mL8Uca_groupSection+.mL8Uca_groupSection{border-top:1px solid var(--dsw-alias-border-l1)}.mL8Uca_groupHeader{background:var(--dsw-alias-bg-base,var(--dsw-specific-input-major));align-items:center;gap:8px;padding:4px 8px;display:flex;position:sticky;top:0}.mL8Uca_groupToggle{min-width:0;color:var(--dsw-alias-label-primary);cursor:pointer;text-align:left;background:0 0;border:none;border-radius:6px;flex:1;align-items:center;gap:6px;padding:4px 6px;font-size:12.5px;font-weight:500;display:flex}.mL8Uca_groupToggle:hover{background:var(--dsw-alias-interactive-bg-hover)}.mL8Uca_groupChevron{border-right:1.5px solid var(--dsw-alias-label-tertiary);border-bottom:1.5px solid var(--dsw-alias-label-tertiary);flex:none;width:7px;height:7px;margin-bottom:2px;transition:transform .12s;transform:rotate(45deg)}.mL8Uca_groupChevron[data-collapsed]{margin-bottom:0;transform:rotate(-45deg)}.mL8Uca_groupName{text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.mL8Uca_groupCount{color:var(--dsw-alias-label-tertiary);flex:none;font-weight:400}.mL8Uca_tableWrap{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;flex:1;min-height:0;overflow:auto}.mL8Uca_table{border-collapse:collapse;width:100%;font-size:12.5px}.mL8Uca_table th{z-index:1;text-align:left;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);border-bottom:1px solid var(--dsw-alias-border-l1);white-space:nowrap;padding:8px 10px;font-weight:600;position:sticky;top:0}.mL8Uca_table td{border-bottom:1px solid var(--dsw-alias-separator-primary);vertical-align:top;padding:7px 10px}.mL8Uca_table tbody tr:last-child td{border-bottom:none}.mL8Uca_table tbody tr:hover td{background:var(--dsw-alias-interactive-bg-hover)}.mL8Uca_mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.mL8Uca_cellMuted{color:var(--dsw-alias-label-tertiary)}.mL8Uca_actions{white-space:nowrap;align-items:center;gap:8px;display:flex}.mL8Uca_inlineTest{color:var(--dsw-alias-label-secondary);align-items:center;gap:6px;font-size:11.5px;display:inline-flex}.mL8Uca_inlineTest[data-status=ok]{color:var(--dsw-alias-state-success-primary)}.mL8Uca_inlineTest[data-status=fail]{color:var(--dsw-alias-state-error-primary)}.mL8Uca_badge{border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);white-space:nowrap;border-radius:999px;padding:1px 8px;font-size:11px;line-height:1.6;display:inline-block}.mL8Uca_badge[data-kind=key]{color:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary)}.mL8Uca_badge[data-kind=password]{color:var(--dsw-alias-state-warn-primary);border-color:var(--dsw-alias-state-warn-primary)}.mL8Uca_badge[data-kind=agent]{color:var(--dsw-alias-state-success-primary);border-color:var(--dsw-alias-state-success-primary)}.mL8Uca_badge[data-kind=proxy]{color:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary);margin-left:6px}.mL8Uca_badge[data-kind=forward-agent]{color:var(--dsw-alias-state-warn-primary);border-color:var(--dsw-alias-state-warn-primary);margin-left:6px}.mL8Uca_badge[data-status=ok]{color:var(--dsw-alias-state-success-primary);border-color:var(--dsw-alias-state-success-primary)}.mL8Uca_badge[data-status=fail]{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary)}.mL8Uca_badge[data-status=timeout]{color:var(--dsw-alias-state-warn-primary);border-color:var(--dsw-alias-state-warn-primary)}.mL8Uca_primaryButton{color:var(--dsw-alias-label-primary-foreground);background:var(--dsw-alias-button-info-fill);cursor:pointer;white-space:nowrap;border:none;border-radius:8px;padding:6px 14px;font-size:13px;font-weight:600}.mL8Uca_primaryButton:hover:not(:disabled){background:var(--dsw-alias-button-info-hover)}.mL8Uca_primaryButton:disabled{opacity:.5;cursor:default}.mL8Uca_ghostButton{color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);cursor:pointer;white-space:nowrap;background:0 0;border-radius:8px;padding:5px 12px;font-size:12px}.mL8Uca_ghostButton:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}.mL8Uca_ghostButton:disabled{opacity:.45;cursor:default}.mL8Uca_iconButton{width:26px;height:26px;color:var(--dsw-alias-label-secondary);cursor:pointer;background:0 0;border:none;border-radius:6px;justify-content:center;align-items:center;padding:0;font-size:13px;display:inline-flex}.mL8Uca_iconButton:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.mL8Uca_linkButton{color:var(--dsw-alias-state-business-primary);cursor:pointer;white-space:nowrap;background:0 0;border:none;padding:0;font-size:12px}.mL8Uca_linkButton:hover:not(:disabled){text-decoration:underline}.mL8Uca_linkButton:disabled{opacity:.45;cursor:default}.mL8Uca_linkButton[data-danger]{color:var(--dsw-alias-state-error-primary)}.mL8Uca_spinner{border:2px solid var(--dsw-alias-state-business-primary);vertical-align:-1px;border-top-color:#0000;border-radius:50%;flex:none;width:11px;height:11px;animation:.8s linear infinite mL8Uca_dshSshSpin;display:inline-block}@keyframes mL8Uca_dshSshSpin{to{transform:rotate(360deg)}}.mL8Uca_banner{border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;border-radius:8px;padding:8px 12px;font-size:12.5px;line-height:1.5}.mL8Uca_importSkips{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);border-radius:8px;flex-direction:column;gap:4px;margin:6px 0 0;padding:8px 12px;list-style:none;display:flex}.mL8Uca_importSkipRow{justify-content:space-between;align-items:baseline;gap:12px;font-size:12px;display:flex}.mL8Uca_banner[data-kind=ok]{color:var(--dsw-alias-state-success-primary);border-color:var(--dsw-alias-state-success-primary)}.mL8Uca_banner[data-kind=error]{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary)}.mL8Uca_banner[data-kind=info]{color:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary)}.mL8Uca_empty,.mL8Uca_loading{text-align:center;color:var(--dsw-alias-label-tertiary);padding:28px 12px;font-size:12.5px}.mL8Uca_modalBackdrop{z-index:40;background:var(--dsw-alias-bg-mask-1);justify-content:center;align-items:center;display:flex;position:fixed;inset:0}.mL8Uca_modal{background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l2);width:min(560px,100vw - 48px);max-height:calc(100vh - 96px);box-shadow:var(--dsw-shadow-lv3);color:var(--dsw-alias-label-primary);border-radius:14px;flex-direction:column;gap:12px;padding:18px;display:flex;overflow-y:auto}.mL8Uca_modalTitle{margin:0;font-size:15px;font-weight:700}.mL8Uca_modalFooter{justify-content:flex-end;gap:10px;margin-top:4px;display:flex}.mL8Uca_formError{color:var(--dsw-alias-state-error-primary);margin:0;font-size:12px}.mL8Uca_hint{color:var(--dsw-alias-label-tertiary);font-size:11.5px}.mL8Uca_field{flex-direction:column;gap:5px;display:flex}.mL8Uca_fieldLabel{color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:600}.mL8Uca_input{color:var(--dsw-alias-label-primary);background:var(--dsw-specific-input-major);border:1px solid var(--dsw-alias-border-l2);resize:vertical;border-radius:8px;outline:none;padding:7px 10px;font-family:inherit;font-size:13px}.mL8Uca_input:focus{border-color:var(--dsw-alias-state-business-primary)}.mL8Uca_input::placeholder{color:var(--dsw-alias-label-tertiary)}.mL8Uca_input:disabled{opacity:.55}.mL8Uca_formRow{grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px 12px;display:grid}.mL8Uca_radioRow{align-items:center;gap:16px;display:flex}.mL8Uca_radioLabel{color:var(--dsw-alias-label-primary);cursor:pointer;align-items:center;gap:6px;font-size:13px;display:inline-flex}.mL8Uca_termBody{flex-direction:column;flex:1;gap:8px;min-height:0;display:flex;overflow:hidden}.mL8Uca_termTabs{scrollbar-width:thin;border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;align-items:stretch;gap:2px;display:flex;overflow-x:auto}.mL8Uca_termTab{border-bottom:2px solid #0000;border-radius:6px 6px 0 0;flex:none;align-items:center;max-width:200px;display:inline-flex}.mL8Uca_termTab[data-active]{background:var(--dsw-alias-bg-layer-2);border-bottom-color:var(--dsw-alias-state-business-primary)}.mL8Uca_termTabLabel{min-width:0;color:var(--dsw-alias-label-secondary);cursor:pointer;background:0 0;border:none;align-items:baseline;gap:6px;padding:5px 4px 5px 10px;font-size:12.5px;display:inline-flex}.mL8Uca_termTab[data-active] .mL8Uca_termTabLabel{color:var(--dsw-alias-label-primary);font-weight:600}.mL8Uca_termTabAlias{text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.mL8Uca_termTabState{color:var(--dsw-alias-label-tertiary);flex:none;font-size:11px;font-weight:400}.mL8Uca_termTabState[data-state=error]{color:var(--dsw-alias-state-error-primary)}.mL8Uca_termTabState[data-state=exited]{color:var(--dsw-alias-label-secondary)}.mL8Uca_termTabClose,.mL8Uca_termTabNew{width:20px;height:20px;color:var(--dsw-alias-label-tertiary);cursor:pointer;background:0 0;border:none;border-radius:5px;flex:none;justify-content:center;align-items:center;margin-right:4px;padding:0;font-size:13px;line-height:1;display:inline-flex}.mL8Uca_termTabNew{width:24px;margin:2px 0 2px 4px;font-size:15px}.mL8Uca_termTabClose:hover,.mL8Uca_termTabNew:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}.mL8Uca_termTabNew:disabled{opacity:.45;cursor:default}.mL8Uca_termWrap{border:1px solid var(--dsw-alias-border-l1);background:#0b0e14;border-radius:10px;flex:1;min-height:0;position:relative;overflow:hidden}.mL8Uca_termContainer{position:absolute;inset:8px 10px}.mL8Uca_termPlaceholder{z-index:2;text-align:center;color:var(--dsw-alias-label-tertiary);background:var(--dsw-alias-bg-base);justify-content:center;align-items:center;padding:0 24px;font-size:12.5px;display:flex;position:absolute;inset:0}.mL8Uca_hiddenFile{display:none}.mL8Uca_browsePanel{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;flex-direction:column;flex:none;display:flex;overflow:hidden}.mL8Uca_browseHeader{background:var(--dsw-alias-bg-layer-2);border-bottom:1px solid var(--dsw-alias-border-l1);align-items:center;gap:8px;padding:8px 10px;display:flex}.mL8Uca_browsePath{text-overflow:ellipsis;white-space:nowrap;min-width:0;color:var(--dsw-alias-label-secondary);flex:1;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;overflow:hidden}.mL8Uca_browseList{max-height:240px;overflow-y:auto}.mL8Uca_dirRow{text-align:left;width:100%;font:inherit;color:var(--dsw-alias-label-primary);border:none;border-bottom:1px solid var(--dsw-alias-separator-primary);cursor:pointer;background:0 0;grid-template-columns:minmax(0,1fr) auto auto;gap:12px;padding:5px 10px;font-size:12.5px;display:grid}.mL8Uca_dirRow:hover{background:var(--dsw-alias-interactive-bg-hover)}.mL8Uca_dirRow[data-type=dir] .mL8Uca_dirName{color:var(--dsw-alias-state-business-primary)}.mL8Uca_dirRow[data-up]{color:var(--dsw-alias-label-secondary)}.mL8Uca_dirName{text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:hidden}.mL8Uca_dirType{color:var(--dsw-alias-label-tertiary);white-space:nowrap}.mL8Uca_dirSize{color:var(--dsw-alias-label-tertiary);white-space:nowrap;text-align:right}.mL8Uca_transferBlock{flex-direction:column;flex:none;gap:6px;display:flex}.mL8Uca_progressMeta{color:var(--dsw-alias-label-secondary);flex-wrap:wrap;gap:12px;font-size:12px;display:flex}.mL8Uca_progressTrack{background:var(--dsw-alias-interactive-bg-hover);border-radius:999px;height:8px;overflow:hidden}.mL8Uca_progressBar{background:var(--dsw-alias-state-business-primary);border-radius:999px;height:100%;transition:width .12s linear}.mL8Uca_tunnelList{flex-direction:column;flex:none;gap:8px;display:flex}.mL8Uca_tunnelRow{background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);border-radius:10px;align-items:center;gap:10px;padding:8px 12px;display:flex}.mL8Uca_tunnelRow[data-state=forwarding]{border-color:var(--dsw-alias-state-success-primary)}.mL8Uca_tunnelRow[data-state=connecting]{border-color:var(--dsw-alias-state-warn-primary)}.mL8Uca_tunnelRow[data-state=failed]{border-color:var(--dsw-alias-state-error-primary)}.mL8Uca_tunnelLabel{text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;overflow:hidden}.mL8Uca_formCard{background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);border-radius:10px;flex-direction:column;flex:none;gap:10px;padding:12px;display:flex}.mL8Uca_clusterForm{flex-direction:column;flex:none;gap:8px;display:flex}.mL8Uca_clusterFilters{grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;display:grid}.mL8Uca_commandInput{min-height:96px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.mL8Uca_cellDetails summary{cursor:pointer;color:var(--dsw-alias-label-secondary);font-size:12px}.mL8Uca_cellPre{background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);white-space:pre-wrap;word-break:break-all;border-radius:6px;max-height:180px;margin:4px 0 0;padding:6px 8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;overflow:auto}";
-		const tagId = "@linxin666/dsh-ssh/packages/dsh-ssh/src/client/panel/panel.module.css";
-		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId) + "]") === null) {
-			const tag = document.createElement("style");
-			tag.dataset.plugin = "@linxin666/dsh-ssh";
-			tag.dataset.pluginCss = tagId;
-			tag.textContent = css;
-			document.head.appendChild(tag);
-		}
 		var panel_module_css_default = {
 			"actions": "mL8Uca_actions",
 			"backButton": "mL8Uca_backButton",
@@ -1412,6 +1402,7 @@ window.__ModuleLoader__.load({
 			"termTabState": "mL8Uca_termTabState",
 			"termTabs": "mL8Uca_termTabs",
 			"termWrap": "mL8Uca_termWrap",
+			"textarea": "mL8Uca_textarea",
 			"toolbar": "mL8Uca_toolbar",
 			"toolbarSpacer": "mL8Uca_toolbarSpacer",
 			"transferBlock": "mL8Uca_transferBlock",
@@ -1422,16 +1413,9 @@ window.__ModuleLoader__.load({
 		};
 		//#endregion
 		//#region src/client/panel/ClusterTab.tsx
-		/**
-		* Cluster tab: run one command across many hosts (aliases / environment /
-		* tags filters) and inspect per-host results. Stdout/stderr render in
-		* collapsed <details> blocks; status renders as a colored badge.
-		*/
-		/** Split a comma-separated input into a trimmed, non-empty string list. */
 		function splitList$1(text) {
 			return text.split(",").map((part) => part.trim()).filter((part) => part !== "");
 		}
-		/** The cluster execution tab. */
 		function ClusterTab({ api }) {
 			const [command, setCommand] = (0, react.useState)("");
 			const [aliases, setAliases] = (0, react.useState)("");
@@ -1594,16 +1578,12 @@ window.__ModuleLoader__.load({
 		//#endregion
 		//#region src/client/panel/HostFormDialog.tsx
 		/**
-		* Host form dialog: create/edit one stored host entry. A fixed backdrop with
-		* a centered card; Escape and backdrop clicks close it. Secrets (key path,
-		* passphrase, password) are never pre-filled when editing (the API only
-		* exposes the secret-free summary).
+		* Never prefill passwords, passphrases, or private keys. The browser receives
+		* only key metadata for managed-key matching; secret material resolves on the Host.
 		*/
-		/** Split a comma-separated input into a trimmed, non-empty string list. */
 		function splitList(text) {
 			return text.split(",").map((part) => part.trim()).filter((part) => part !== "");
 		}
-		/** Initial form state: the summary's public fields plus empty secrets. */
 		function blankOf(editing) {
 			return {
 				alias: editing?.alias ?? "",
@@ -1611,7 +1591,8 @@ window.__ModuleLoader__.load({
 				port: String(editing?.port ?? 22),
 				user: editing?.user ?? "",
 				authKind: editing?.auth ?? "key",
-				keyPath: "",
+				keyPath: editing?.keyPath ?? "",
+				managedKeyId: editing?.managedKeyId ?? "",
 				passphrase: "",
 				password: "",
 				agentPath: "",
@@ -1624,11 +1605,13 @@ window.__ModuleLoader__.load({
 				location: editing?.location ?? ""
 			};
 		}
-		/** The create/edit host modal. */
 		function HostFormDialog({ api, editing, onClose, onSaved }) {
 			const [form, setForm] = (0, react.useState)(() => blankOf(editing));
 			const [saving, setSaving] = (0, react.useState)(false);
 			const [error, setError] = (0, react.useState)(null);
+			const [keys, setKeys] = (0, react.useState)(null);
+			const [keysError, setKeysError] = (0, react.useState)(null);
+			const keySelectionTouched = (0, react.useRef)(false);
 			(0, react.useEffect)(() => {
 				const onKey = (event) => {
 					if (event.key === "Escape") onClose();
@@ -1638,10 +1621,42 @@ window.__ModuleLoader__.load({
 					document.removeEventListener("keydown", onKey);
 				};
 			}, [onClose]);
+			(0, react.useEffect)(() => {
+				let cancelled = false;
+				api.listKeys().then((list) => {
+					if (cancelled) return;
+					setKeys(list);
+					setForm((previous) => {
+						if (keySelectionTouched.current || previous.authKind !== "key" || previous.managedKeyId !== "") return previous;
+						if (previous.keyPath === "") return previous;
+						const match = list.find((key) => key.path === previous.keyPath);
+						return match === void 0 ? previous : {
+							...previous,
+							managedKeyId: match.id,
+							keyPath: match.path ?? previous.keyPath
+						};
+					});
+				}, (cause) => {
+					if (!cancelled) setKeysError(errorMessage(cause));
+				});
+				return () => {
+					cancelled = true;
+				};
+			}, [api]);
 			const set = (key, value) => {
 				setForm((prev) => ({
 					...prev,
 					[key]: value
+				}));
+			};
+			const chooseManagedKey = (id) => {
+				keySelectionTouched.current = true;
+				const selected = keys?.find((key) => key.id === id);
+				setForm((previous) => ({
+					...previous,
+					managedKeyId: selected?.id ?? "",
+					keyPath: selected?.path ?? "",
+					passphrase: ""
 				}));
 			};
 			const save = async () => {
@@ -1655,6 +1670,10 @@ window.__ModuleLoader__.load({
 				const port = Number(form.port);
 				if (!Number.isInteger(port) || port < 1 || port > 65535) {
 					setError(tt("form.portInvalid"));
+					return;
+				}
+				if (form.authKind === "key" && form.keyPath.trim() === "" && (editing == null || editing.auth !== "key")) {
+					setError(tt("form.keyPathRequired"));
 					return;
 				}
 				if (editing == null && form.authKind === "password" && form.password === "") {
@@ -1672,18 +1691,19 @@ window.__ModuleLoader__.load({
 					} : form.authKind === "key" ? {
 						kind: "key",
 						keyPath: form.keyPath.trim(),
-						passphrase: form.passphrase === "" ? void 0 : form.passphrase
+						passphrase: form.managedKeyId !== "" || form.passphrase === "" ? void 0 : form.passphrase
 					} : {
 						kind: "agent",
 						agentPath: form.agentPath.trim() === "" ? void 0 : form.agentPath.trim()
 					},
+					...form.authKind === "key" && form.managedKeyId !== "" && (editing == null || keySelectionTouched.current) ? { managedKeyId: form.managedKeyId } : {},
 					proxyJump: splitList(form.proxyJump),
 					proxyCommand: form.proxyCommand.trim(),
 					forwardAgent: form.forwardAgent,
-					description: form.description.trim() === "" ? void 0 : form.description.trim(),
-					environment: form.environment.trim() === "" ? void 0 : form.environment.trim(),
+					description: form.description.trim(),
+					environment: form.environment.trim(),
 					tags: splitList(form.tags),
-					location: form.location.trim() === "" ? void 0 : form.location.trim()
+					location: form.location.trim()
 				};
 				setSaving(true);
 				setError(null);
@@ -1830,7 +1850,39 @@ window.__ModuleLoader__.load({
 								})
 							]
 						}),
-						form.authKind === "key" ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+						form.authKind === "key" ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+							className: panel_module_css_default.field,
+							children: [
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									className: panel_module_css_default.fieldLabel,
+									children: tt("form.managedKey")
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("select", {
+									className: panel_module_css_default.input,
+									"aria-label": tt("form.managedKey"),
+									value: form.managedKeyId,
+									disabled: keys === null,
+									onChange: (event) => {
+										chooseManagedKey(event.target.value);
+									},
+									children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("option", {
+										value: "",
+										children: tt("form.key.custom")
+									}), (keys ?? []).map((key) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("option", {
+										value: key.id,
+										children: [
+											key.name,
+											" — ",
+											key.source === "path" ? key.path : tt("keys.imported")
+										]
+									}, key.id))]
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									className: panel_module_css_default.hint,
+									children: keysError !== null ? tt("form.keyListError", { error: keysError }) : form.managedKeyId !== "" ? tt("form.key.managedHint") : tt("form.key.customHint")
+								})
+							]
+						}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 							className: panel_module_css_default.formRow,
 							children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
 								className: panel_module_css_default.field,
@@ -1842,6 +1894,7 @@ window.__ModuleLoader__.load({
 									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
 										className: panel_module_css_default.input,
 										value: form.keyPath,
+										readOnly: form.managedKeyId !== "",
 										onChange: (event) => {
 											set("keyPath", event.target.value);
 										}
@@ -1860,12 +1913,13 @@ window.__ModuleLoader__.load({
 									className: panel_module_css_default.input,
 									type: "password",
 									value: form.passphrase,
+									disabled: form.managedKeyId !== "",
 									onChange: (event) => {
 										set("passphrase", event.target.value);
 									}
 								})]
 							})]
-						}) : form.authKind === "agent" ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
+						})] }) : form.authKind === "agent" ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
 							className: panel_module_css_default.field,
 							children: [
 								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
@@ -2062,14 +2116,8 @@ window.__ModuleLoader__.load({
 		}
 		//#endregion
 		//#region src/client/panel/HostsTab.tsx
-		/**
-		* Hosts tab: the host table with search (debounced through listHosts),
-		* add/edit/delete/test actions, ~/.ssh/config import, and a connect action
-		* that hands the alias to the terminal tab via onConnect.
-		*/
-		/** Skipped-block rows rendered before the "and N more" summary. */
 		const IMPORT_SKIP_LIMIT = 8;
-		/** Locale key per import skip reason (no dynamic key concatenation). */
+		/** Keep skip reasons statically typed as locale keys. */
 		const IMPORT_REASON_KEY = {
 			wildcard: "import.reason.wildcard",
 			existing: "import.reason.existing",
@@ -2077,10 +2125,8 @@ window.__ModuleLoader__.load({
 			invalid: "import.reason.invalid"
 		};
 		/**
-		* Bucket hosts into collapsible groups (#379). Grouping by tags places a
-		* multi-tag host in every one of its tag groups (folder view); hosts without
-		* the grouping key land in the '' bucket, which always sorts last. Groups
-		* sort alphabetically; host order inside a group follows the API listing.
+		* A multi-tag host appears in every tag group. Groups sort alphabetically, the
+		* empty bucket sorts last, and host order within a group follows the API.
 		*/
 		function groupHosts(hosts, groupBy) {
 			if (groupBy === "none") return [{
@@ -2101,16 +2147,14 @@ window.__ModuleLoader__.load({
 				hosts: group
 			}));
 		}
-		/** The hosts table plus its toolbar and dialogs. */
 		function HostsTab({ api, onConnect }) {
 			const [hosts, setHosts] = (0, react.useState)(null);
 			const [error, setError] = (0, react.useState)(null);
 			const [search, setSearch] = (0, react.useState)("");
-			const [testingAlias, setTestingAlias] = (0, react.useState)(null);
+			const [testingAliases, setTestingAliases] = (0, react.useState)(() => /* @__PURE__ */ new Set());
 			const [testResults, setTestResults] = (0, react.useState)({});
 			const [importing, setImporting] = (0, react.useState)(false);
 			const [notice, setNotice] = (0, react.useState)(null);
-			/** Blocks the last import skipped, with the reason each one was left out. */
 			const [importSkips, setImportSkips] = (0, react.useState)([]);
 			const [dialog, setDialog] = (0, react.useState)(null);
 			const [groupBy, setGroupBy] = (0, react.useState)("none");
@@ -2118,8 +2162,11 @@ window.__ModuleLoader__.load({
 			const [testingGroup, setTestingGroup] = (0, react.useState)(null);
 			const seqRef = (0, react.useRef)(0);
 			const mountedRef = (0, react.useRef)(true);
-			(0, react.useEffect)(() => () => {
-				mountedRef.current = false;
+			(0, react.useEffect)(() => {
+				mountedRef.current = true;
+				return () => {
+					mountedRef.current = false;
+				};
 			}, []);
 			const load = (0, react.useCallback)(async (query) => {
 				const seq = ++seqRef.current;
@@ -2133,21 +2180,37 @@ window.__ModuleLoader__.load({
 					setError(errorMessage(cause));
 				}
 			}, [api]);
+			const loadedApiRef = (0, react.useRef)(null);
 			(0, react.useEffect)(() => {
-				load();
-			}, [load]);
-			(0, react.useEffect)(() => {
+				const query = search.trim();
+				const normalized = query === "" ? void 0 : query;
+				if (loadedApiRef.current !== api) {
+					loadedApiRef.current = api;
+					load(normalized);
+					return;
+				}
 				const timer = setTimeout(() => {
-					const query = search.trim();
-					load(query === "" ? void 0 : query);
+					load(normalized);
 				}, 300);
 				return () => {
 					clearTimeout(timer);
 				};
-			}, [search, load]);
+			}, [
+				api,
+				search,
+				load
+			]);
+			const reloadCurrent = () => {
+				const query = search.trim();
+				load(query === "" ? void 0 : query);
+			};
 			const runTest = async (alias) => {
 				if (!mountedRef.current) return;
-				setTestingAlias(alias);
+				setTestingAliases((prev) => {
+					const next = new Set(prev);
+					next.add(alias);
+					return next;
+				});
 				try {
 					const result = await api.testHost(alias);
 					if (!mountedRef.current) return;
@@ -2165,7 +2228,12 @@ window.__ModuleLoader__.load({
 						}
 					}));
 				} finally {
-					if (mountedRef.current) setTestingAlias(null);
+					if (mountedRef.current) setTestingAliases((prev) => {
+						if (!prev.has(alias)) return prev;
+						const next = new Set(prev);
+						next.delete(alias);
+						return next;
+					});
 				}
 			};
 			const deleteHost = async (alias) => {
@@ -2173,7 +2241,7 @@ window.__ModuleLoader__.load({
 				try {
 					await api.deleteHost(alias);
 					if (!mountedRef.current) return;
-					load();
+					reloadCurrent();
 				} catch (cause) {
 					if (!mountedRef.current) return;
 					setError(errorMessage(cause));
@@ -2200,7 +2268,7 @@ window.__ModuleLoader__.load({
 						skipped: result.skipped
 					}));
 					setImportSkips(result.skippedBlocks);
-					load();
+					reloadCurrent();
 				} catch (cause) {
 					if (!mountedRef.current) return;
 					setError(errorMessage(cause));
@@ -2210,6 +2278,7 @@ window.__ModuleLoader__.load({
 			};
 			const renderHostRow = (host) => {
 				const test = testResults[host.alias];
+				const testing = testingAliases.has(host.alias);
 				return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("tr", { children: [
 					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("td", {
 						className: panel_module_css_default.mono,
@@ -2259,13 +2328,13 @@ window.__ModuleLoader__.load({
 							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 								type: "button",
 								className: panel_module_css_default.linkButton,
-								disabled: testingAlias === host.alias,
+								disabled: testing,
 								onClick: () => {
 									runTest(host.alias);
 								},
-								children: testingAlias === host.alias ? tt("hosts.testing") : tt("hosts.test")
+								children: testing ? tt("hosts.testing") : tt("hosts.test")
 							}),
-							testingAlias === host.alias && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+							testing && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
 								className: panel_module_css_default.spinner,
 								"aria-hidden": "true"
 							}),
@@ -2473,8 +2542,381 @@ window.__ModuleLoader__.load({
 						},
 						onSaved: () => {
 							setDialog(null);
-							load();
+							reloadCurrent();
 						}
+					})
+				]
+			});
+		}
+		//#endregion
+		//#region src/client/panel/KeysTab.tsx
+		/** Register local key paths or import private-key bodies without ever echoing stored key material. */
+		function KeyFormDialog(props) {
+			const { api, editing, onClose, onSaved, confirmAction } = props;
+			const [name, setName] = (0, react.useState)(editing?.name ?? "");
+			const [source, setSource] = (0, react.useState)(editing?.source ?? "path");
+			const [path, setPath] = (0, react.useState)(editing?.path ?? "");
+			const [privateKey, setPrivateKey] = (0, react.useState)("");
+			const [passphrase, setPassphrase] = (0, react.useState)("");
+			const [clearPassphrase, setClearPassphrase] = (0, react.useState)(false);
+			const [note, setNote] = (0, react.useState)(editing?.note ?? "");
+			const [saving, setSaving] = (0, react.useState)(false);
+			const [error, setError] = (0, react.useState)(null);
+			(0, react.useEffect)(() => {
+				const onKey = (event) => {
+					if (event.key === "Escape") onClose();
+				};
+				document.addEventListener("keydown", onKey);
+				return () => {
+					document.removeEventListener("keydown", onKey);
+				};
+			}, [onClose]);
+			const save = async () => {
+				if (name.trim() === "" || source === "path" && path.trim() === "") {
+					setError(tt("keys.required"));
+					return;
+				}
+				if (source === "inline" && editing === void 0 && privateKey.trim() === "") {
+					setError(tt("keys.privateKeyRequired"));
+					return;
+				}
+				if (editing !== void 0 && editing.usedBy.length > 0) {
+					if (!confirmAction(tt("keys.editConfirm", {
+						count: editing.usedBy.length,
+						hosts: editing.usedBy.join(", ")
+					}))) return;
+				}
+				const payload = {
+					name: name.trim(),
+					source,
+					...source === "path" ? { path: path.trim() } : {},
+					...source === "inline" && privateKey !== "" ? { privateKey } : {},
+					note,
+					...passphrase !== "" ? { passphrase } : editing !== void 0 && clearPassphrase ? { passphrase: null } : {}
+				};
+				setSaving(true);
+				setError(null);
+				try {
+					if (editing === void 0) await api.createKey(payload);
+					else await api.updateKey(editing.id, payload);
+					onSaved();
+				} catch (cause) {
+					setError(errorMessage(cause));
+					setSaving(false);
+				}
+			};
+			return /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+				className: panel_module_css_default.modalBackdrop,
+				onClick: onClose,
+				children: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+					className: panel_module_css_default.modal,
+					role: "dialog",
+					"aria-modal": "true",
+					"aria-label": editing === void 0 ? tt("keys.form.create") : tt("keys.form.edit", { name: editing.name }),
+					onClick: (event) => {
+						event.stopPropagation();
+					},
+					children: [
+						/* @__PURE__ */ (0, react_jsx_runtime.jsx)("h3", {
+							className: panel_module_css_default.modalTitle,
+							children: editing === void 0 ? tt("keys.form.create") : tt("keys.form.edit", { name: editing.name })
+						}),
+						/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
+							className: panel_module_css_default.field,
+							children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+								className: panel_module_css_default.fieldLabel,
+								children: tt("keys.name")
+							}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+								className: panel_module_css_default.input,
+								value: name,
+								onChange: (event) => {
+									setName(event.target.value);
+								}
+							})]
+						}),
+						/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+							className: panel_module_css_default.field,
+							children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+								className: panel_module_css_default.fieldLabel,
+								children: tt("keys.source")
+							}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+								className: panel_module_css_default.radioRow,
+								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
+									className: panel_module_css_default.radioLabel,
+									children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+										type: "radio",
+										name: "dsh-ssh-key-source",
+										checked: source === "path",
+										onChange: () => {
+											setSource("path");
+										}
+									}), tt("keys.source.path")]
+								}), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
+									className: panel_module_css_default.radioLabel,
+									children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+										type: "radio",
+										name: "dsh-ssh-key-source",
+										checked: source === "inline",
+										onChange: () => {
+											setSource("inline");
+										}
+									}), tt("keys.source.inline")]
+								})]
+							})]
+						}),
+						source === "path" ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
+							className: panel_module_css_default.field,
+							children: [
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									className: panel_module_css_default.fieldLabel,
+									children: tt("form.keyPath")
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+									className: panel_module_css_default.input,
+									value: path,
+									onChange: (event) => {
+										setPath(event.target.value);
+									}
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									className: panel_module_css_default.hint,
+									children: tt("keys.pathHint")
+								})
+							]
+						}) : /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
+							className: panel_module_css_default.field,
+							children: [
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									className: panel_module_css_default.fieldLabel,
+									children: tt("keys.privateKey")
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("textarea", {
+									className: `${panel_module_css_default.input} ${panel_module_css_default.textarea}`,
+									value: privateKey,
+									spellCheck: false,
+									onChange: (event) => {
+										setPrivateKey(event.target.value);
+									}
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+									type: "file",
+									accept: ".pem,.key,.txt,text/plain",
+									onChange: (event) => {
+										const file = event.target.files?.[0];
+										if (file === void 0) return;
+										file.text().then(setPrivateKey, (cause) => {
+											setError(errorMessage(cause));
+										});
+									}
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									className: panel_module_css_default.hint,
+									children: editing?.hasPrivateKey === true ? tt("keys.privateKeyStoredHint") : tt("keys.privateKeyHint")
+								})
+							]
+						}),
+						/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
+							className: panel_module_css_default.field,
+							children: [
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									className: panel_module_css_default.fieldLabel,
+									children: tt("form.passphrase")
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+									className: panel_module_css_default.input,
+									type: "password",
+									value: passphrase,
+									disabled: clearPassphrase,
+									onChange: (event) => {
+										setPassphrase(event.target.value);
+									}
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									className: panel_module_css_default.hint,
+									children: tt("keys.passphraseHint")
+								})
+							]
+						}),
+						editing?.hasPassphrase === true && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
+							className: panel_module_css_default.radioLabel,
+							children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+								type: "checkbox",
+								checked: clearPassphrase,
+								onChange: (event) => {
+									const checked = event.target.checked;
+									setClearPassphrase(checked);
+									if (checked) setPassphrase("");
+								}
+							}), tt("keys.clearPassphrase")]
+						}),
+						/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("label", {
+							className: panel_module_css_default.field,
+							children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+								className: panel_module_css_default.fieldLabel,
+								children: tt("form.description")
+							}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+								className: panel_module_css_default.input,
+								value: note,
+								onChange: (event) => {
+									setNote(event.target.value);
+								}
+							})]
+						}),
+						error !== null && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", {
+							className: panel_module_css_default.formError,
+							children: tt("common.error", { error })
+						}),
+						/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+							className: panel_module_css_default.modalFooter,
+							children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+								type: "button",
+								className: panel_module_css_default.ghostButton,
+								disabled: saving,
+								onClick: onClose,
+								children: tt("form.cancel")
+							}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+								type: "button",
+								className: panel_module_css_default.primaryButton,
+								disabled: saving,
+								onClick: () => {
+									save();
+								},
+								children: tt("form.save")
+							})]
+						})
+					]
+				})
+			});
+		}
+		function KeysTab({ api, confirmAction }) {
+			const ask = confirmAction ?? ((message) => window.confirm(message));
+			const [keys, setKeys] = (0, react.useState)(null);
+			const [error, setError] = (0, react.useState)(null);
+			const [dialog, setDialog] = (0, react.useState)(null);
+			const mounted = (0, react.useRef)(true);
+			(0, react.useEffect)(() => () => {
+				mounted.current = false;
+			}, []);
+			const load = (0, react.useCallback)(async () => {
+				try {
+					const list = await api.listKeys();
+					if (!mounted.current) return;
+					setKeys(list);
+					setError(null);
+				} catch (cause) {
+					if (mounted.current) setError(errorMessage(cause));
+				}
+			}, [api]);
+			(0, react.useEffect)(() => {
+				load();
+			}, [load]);
+			const remove = async (key) => {
+				const message = key.usedBy.length === 0 ? tt("keys.deleteConfirmUnused", { name: key.name }) : tt("keys.deleteConfirm", {
+					name: key.name,
+					count: key.usedBy.length,
+					hosts: key.usedBy.join(", ")
+				});
+				if (!ask(message)) return;
+				try {
+					await api.deleteKey(key.id);
+					await load();
+				} catch (cause) {
+					if (mounted.current) setError(errorMessage(cause));
+				}
+			};
+			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+				className: panel_module_css_default.fillBody,
+				children: [
+					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+						className: panel_module_css_default.toolbar,
+						children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", { className: panel_module_css_default.toolbarSpacer }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+							type: "button",
+							className: panel_module_css_default.primaryButton,
+							onClick: () => {
+								setDialog({ mode: "create" });
+							},
+							children: tt("keys.add")
+						})]
+					}),
+					error !== null && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+						className: panel_module_css_default.banner,
+						"data-kind": "error",
+						children: tt("common.error", { error })
+					}),
+					keys === null && error === null && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+						className: panel_module_css_default.loading,
+						children: tt("common.loading")
+					}),
+					keys !== null && keys.length === 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+						className: panel_module_css_default.empty,
+						children: tt("keys.empty")
+					}),
+					keys !== null && keys.length > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+						className: panel_module_css_default.tableWrap,
+						children: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("table", {
+							className: panel_module_css_default.table,
+							children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("thead", { children: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("tr", { children: [
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("th", { children: tt("keys.col.name") }),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("th", { children: tt("keys.col.source") }),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("th", { children: tt("keys.col.status") }),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("th", { children: tt("keys.col.usedBy") }),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("th", { children: tt("hosts.col.description") }),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("th", { children: tt("hosts.col.actions") })
+							] }) }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("tbody", { children: keys.map((key) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("tr", { children: [
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("td", { children: key.name }),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("td", {
+									className: panel_module_css_default.mono,
+									children: key.source === "path" ? key.path : tt("keys.imported")
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("td", { children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+									className: panel_module_css_default.badge,
+									"data-status": key.exists ? "ok" : "fail",
+									children: key.source === "inline" ? tt("keys.imported") : key.exists ? tt("keys.exists") : tt("keys.missing")
+								}) }),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("td", { children: key.usedBy.length === 0 ? tt("keys.unused") : tt("keys.usedBy", {
+									count: key.usedBy.length,
+									hosts: key.usedBy.join(", ")
+								}) }),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("td", {
+									className: panel_module_css_default.cellMuted,
+									children: key.note ?? ""
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("td", { children: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+									className: panel_module_css_default.actions,
+									children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: panel_module_css_default.linkButton,
+										onClick: () => {
+											setDialog({
+												mode: "edit",
+												key
+											});
+										},
+										children: tt("hosts.edit")
+									}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: panel_module_css_default.linkButton,
+										"data-danger": true,
+										onClick: () => {
+											remove(key);
+										},
+										children: tt("hosts.delete")
+									})]
+								}) })
+							] }, key.id)) })]
+						})
+					}),
+					dialog !== null && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(KeyFormDialog, {
+						api,
+						editing: dialog.mode === "edit" ? dialog.key : void 0,
+						onClose: () => {
+							setDialog(null);
+						},
+						onSaved: () => {
+							setDialog(null);
+							load();
+						},
+						confirmAction: ask
 					})
 				]
 			});
@@ -15522,24 +15964,10 @@ window.__ModuleLoader__.load({
 		//#endregion
 		//#region src/client/panel/TerminalTab.tsx
 		/**
-		* Terminal tab: ONE xterm.js view over the host's WebSocket terminal route,
-		* with a tab strip over host-side PTY sessions.
-		*
-		* Session ownership stays on the Host (\`src/engine/terminal-sessions.ts\`): a
-		* view that is not showing a session detaches its socket, and the host keeps
-		* the shell alive plus a bounded scrollback that a reattach replays. That is
-		* what lets the panel hold several tabs while this component keeps a single
-		* xterm instance: switching a tab rebinds the one terminal instead of stacking
-		* terminals, and every tab's alias, host session id, status and pending
-		* keyboard-interactive challenge lives in the panel controller because the
-		* layout unmounts this page whenever another panel is selected.
-		*
-		* A tab that has NOT reported its session id yet cannot be detached (there is
-		* no id to reattach with), so switching away or unmounting hands the socket to
-		* the controller, which applies "detach" or "close" the moment the id arrives.
-		* That is the orphan-free rule: no host PTY is ever left without an owner.
+		* Keep one xterm over Host-owned PTY sessions. A hidden tab detaches, a shown
+		* tab reattaches by session id, and a still-connecting socket is adopted so
+		* no Host PTY is left without an owner.
 		*/
-		/** Injected-once guard for the xterm stylesheet (one tag per page load). */
 		let xtermCssInjected = false;
 		function ensureXtermCss() {
 			if (xtermCssInjected || typeof document === "undefined") return;
@@ -15550,18 +15978,12 @@ window.__ModuleLoader__.load({
 			style.textContent = XTERM_CSS;
 			document.head.appendChild(style);
 		}
-		/** No-op source stand-in so the hook order stays stable without the prop. */
+		/** Keep hook order stable when no font source is provided. */
 		const NO_FONT_SOURCE = {
 			get: () => void 0,
 			subscribe: () => () => void 0
 		};
-		/**
-		* The state word a tab shows in the strip, or undefined when it is simply up.
-		* A pending challenge wins over the lifecycle word: it is the one state the
-		* user has to act on.
-		* @param tab - the tab record.
-		* @returns the short label, or undefined for a connected tab.
-		*/
+		/** A pending challenge takes precedence over the lifecycle label. */
 		function tabStateLabel(tab) {
 			if (tab.authPrompt !== void 0) return tt("terminal.authPending");
 			if (tab.status === "connecting") return tt("terminal.connecting");
@@ -15569,18 +15991,10 @@ window.__ModuleLoader__.load({
 			if (tab.closeError !== void 0) return tt("terminal.tabError");
 			if (tab.status === "error") return tt("terminal.tabError");
 		}
-		/**
-		* Whether the visible challenge form may answer on the bound socket: the form
-		* and the socket must belong to the same tab. Both are read at submit time, and
-		* the window between a tab switch's commit and the effect that rebinds the
-		* socket is exactly when they can disagree.
-		* @param linkTabId - the tab the bound socket belongs to.
-		* @param formTabId - the tab whose challenge form is on screen.
-		*/
+		/** The challenge form may answer only the socket bound to the same tab. */
 		function challengeBelongsToLink(linkTabId, formTabId) {
 			return linkTabId !== void 0 && linkTabId === formTabId;
 		}
-		/** The terminal view with its tab strip. */
 		function TerminalTab({ api, controller, presetAlias, terminalFont }) {
 			const { terminalTabs, activeTerminalTabId, draftAlias } = (0, react.useSyncExternalStore)((0, react.useCallback)((listener) => controller.subscribe(listener), [controller]), (0, react.useCallback)(() => controller.getSnapshot(), [controller]));
 			const [hosts, setHosts] = (0, react.useState)([]);
@@ -15590,9 +16004,11 @@ window.__ModuleLoader__.load({
 			const fitRef = (0, react.useRef)(null);
 			const linkRef = (0, react.useRef)(null);
 			const dataSubRef = (0, react.useRef)(null);
-			/** Tab whose screen the terminal currently holds. */
+			/** Tab whose screen the single terminal currently holds. */
 			const renderedRef = (0, react.useRef)(void 0);
-			/** Tabs with a background close in flight, so one click cannot open two. */
+			/** Last geometry sent on the active socket, used to skip duplicate resizes. */
+			const lastSentSizeRef = (0, react.useRef)(null);
+			/** Tabs with a background close in flight; prevents duplicate close sockets. */
 			const closingRef = (0, react.useRef)(/* @__PURE__ */ new Set());
 			const fontSource = terminalFont ?? NO_FONT_SOURCE;
 			const fontOverride = (0, react.useSyncExternalStore)(fontSource.subscribe, fontSource.get);
@@ -15608,7 +16024,14 @@ window.__ModuleLoader__.load({
 				term.options.fontFamily = next;
 				fitRef.current?.fit();
 				const link = linkRef.current;
-				if (link !== null) link.connection.resize(term.cols, term.rows);
+				if (link !== null) {
+					link.connection.resize(term.cols, term.rows);
+					lastSentSizeRef.current = {
+						connection: link.connection,
+						cols: term.cols,
+						rows: term.rows
+					};
+				}
 			}, [fontOverride]);
 			(0, react.useEffect)(() => {
 				let disposed = false;
@@ -15629,17 +16052,20 @@ window.__ModuleLoader__.load({
 				controller.setDraftAlias(presetAlias);
 			}, [presetAlias, controller]);
 			(0, react.useEffect)(() => {
-				let lastCols = -1;
-				let lastRows = -1;
 				const sync = () => {
 					const term = termRef.current;
 					const fit = fitRef.current;
 					if (term === null || fit === null) return;
 					fit.fit();
 					const link = linkRef.current;
-					if (link !== null && (term.cols !== lastCols || term.rows !== lastRows)) {
-						lastCols = term.cols;
-						lastRows = term.rows;
+					if (link === null) return;
+					const last = lastSentSizeRef.current;
+					if (last === null || last.connection !== link.connection || term.cols !== last.cols || term.rows !== last.rows) {
+						lastSentSizeRef.current = {
+							connection: link.connection,
+							cols: term.cols,
+							rows: term.rows
+						};
 						link.connection.resize(term.cols, term.rows);
 					}
 				};
@@ -15657,7 +16083,6 @@ window.__ModuleLoader__.load({
 					window.removeEventListener("resize", sync);
 				};
 			}, []);
-			/** Build the one xterm instance and its input subscription, once. */
 			const ensureTerm = () => {
 				const openTerm = termRef.current;
 				const openFit = fitRef.current;
@@ -15692,7 +16117,6 @@ window.__ModuleLoader__.load({
 					fit
 				};
 			};
-			/** Dispose the xterm and its subscription (no tabs left, or unmount). */
 			const disposeTerm = () => {
 				dataSubRef.current?.dispose();
 				dataSubRef.current = null;
@@ -15701,7 +16125,7 @@ window.__ModuleLoader__.load({
 				fitRef.current = null;
 				renderedRef.current = void 0;
 			};
-			/** Release the bound socket: detach it, or adopt it while it connects. */
+			/** Detach the bound socket, or adopt it until the Host reports a session id. */
 			const releaseLink = () => {
 				const link = linkRef.current;
 				linkRef.current = null;
@@ -15722,30 +16146,17 @@ window.__ModuleLoader__.load({
 				}
 				connection.detach();
 			};
-			/**
-			* Whether the single terminal still shows another tab. A terminal that was
-			* just created (or disposed) holds nothing, so it needs no clear; every other
-			* rebind must start from a blank screen or the previous tab's output and
-			* cursor stay on it.
-			* @param tabId - the tab about to be bound.
-			*/
+			/** Clear on every rebind except the terminal's first or post-dispose bind. */
 			const needsScreenClear = (tabId) => {
 				const rendered = renderedRef.current;
 				return rendered !== void 0 && rendered !== tabId;
 			};
-			/**
-			* Draw a retained screen the host cannot replay (adopted output, or a tab
-			* whose session is gone) and mark the terminal as this tab's.
-			* @param term - the single terminal.
-			* @param tabId - the tab that owns the text.
-			* @param retained - the text to draw; empty leaves a blank screen.
-			*/
+			/** Draw output the Host cannot replay and mark the terminal as this tab's screen. */
 			const drawRetained = (term, tabId, retained) => {
 				if (needsScreenClear(tabId)) term.reset();
 				if (retained !== "") term.write(retained);
 				renderedRef.current = tabId;
 			};
-			/** Bind one connection's frames onto the single terminal. */
 			const bindConnection = (tab, connection) => {
 				const view = ensureTerm();
 				if (view === void 0) return;
@@ -15783,7 +16194,7 @@ window.__ModuleLoader__.load({
 					controller.exitTerminalTab(tab.id, error);
 				};
 			};
-			/** Bind the tab the controller says is current, without opening a second PTY. */
+			/** Bind the current tab without opening a second PTY. */
 			const bindTab = (tab) => {
 				const view = ensureTerm();
 				if (view === void 0) return;
@@ -15803,9 +16214,9 @@ window.__ModuleLoader__.load({
 				}
 				if (tab.status === "connected" && tab.sessionId !== void 0) {
 					const sessionId = tab.sessionId;
+					controller.clearTerminalOutput(tab.id);
 					if (needsScreenClear(tab.id)) {
 						view.term.reset();
-						controller.clearTerminalOutput(tab.id);
 						renderedRef.current = tab.id;
 					}
 					bindConnection(tab, api.attachTerminal(sessionId, view.term.cols, view.term.rows));
@@ -15835,17 +16246,14 @@ window.__ModuleLoader__.load({
 				releaseLink();
 				disposeTerm();
 			}, []);
-			/** Open a tab on the toolbar's host (the "+"/Connect control). */
 			const connect = () => {
 				const target = draftAlias;
 				if (target === "") return;
 				controller.openTerminalTab(target);
 			};
 			/**
-			* Close one tab. The shown one ends its session over its own socket; a
-			* background tab is ended through one short-lived attach, and a close that
-			* cannot be delivered keeps the tab instead of pretending it is gone.
-			* @param tabId - the tab to close.
+			* End the shown tab over its socket and a background tab through one temporary
+			* attach. Keep the tab when close delivery cannot be proven.
 			*/
 			const closeTab = (tabId) => {
 				const tab = controller.terminalTab(tabId);
@@ -16094,37 +16502,91 @@ window.__ModuleLoader__.load({
 			});
 		}
 		//#endregion
+		//#region src/client/panel/directory-dialog.ts
+		/** Factory slot owned by the official directory-picker browser plugin. */
+		const DIRECTORY_BROWSER_DIALOG_FACTORY = "directory.browser.dialog";
+		function hasDirectoryBrowserFactory(slots) {
+			if (typeof slots !== "object" || slots === null) return false;
+			const snapshot = slots.snapshot;
+			if (typeof snapshot !== "function") return false;
+			try {
+				const nodes = snapshot.call(slots, `factory:${DIRECTORY_BROWSER_DIALOG_FACTORY}`);
+				return Array.isArray(nodes) && nodes.length > 0;
+			} catch {
+				return false;
+			}
+		}
+		/** Normalize a POSIX directory path to `/` or a path without a trailing slash. */
+		function normalizeRemoteDirPath(raw) {
+			const trimmed = raw?.trim() ?? "";
+			if (trimmed === "" || trimmed === "/") return "/";
+			const collapsed = (trimmed.startsWith("/") ? trimmed : `/${trimmed}`).replace(/\/+/g, "/").replace(/\/+$/, "");
+			return collapsed === "" ? "/" : collapsed;
+		}
+		/** Format a confirmed directory with a trailing slash for the transfer input. */
+		function formatRemoteDirectoryPath(raw) {
+			const norm = normalizeRemoteDirPath(raw);
+			return norm === "/" ? "/" : `${norm}/`;
+		}
+		/** Build breadcrumbs from `/` through the normalized directory, inclusive. */
+		function buildPosixCrumbs(normalizedDir) {
+			const crumbs = [{
+				name: "/",
+				path: "/",
+				hidden: false
+			}];
+			if (normalizedDir === "/") return crumbs;
+			let current = "";
+			for (const segment of normalizedDir.slice(1).split("/")) {
+				if (segment === "") continue;
+				current += `/${segment}`;
+				crumbs.push({
+					name: segment,
+					path: current,
+					hidden: segment.startsWith(".")
+				});
+			}
+			return crumbs;
+		}
+		/** Adapt remote entries to directories sorted by name. */
+		function remoteEntriesToDirectoryListing(dir, entries) {
+			const path = normalizeRemoteDirPath(dir);
+			const dirs = entries.filter((entry) => entry.type === "dir" && entry.name !== "." && entry.name !== "..").sort((a, b) => a.name.localeCompare(b.name)).map((entry) => ({
+				name: entry.name,
+				path: path === "/" ? `/${entry.name}` : `${path}/${entry.name}`,
+				hidden: entry.name.startsWith(".")
+			}));
+			return {
+				path,
+				crumbs: buildPosixCrumbs(path),
+				entries: dirs,
+				truncated: false
+			};
+		}
+		//#endregion
 		//#region src/client/panel/TransferTab.tsx
-		/**
-		* Transfer tab: upload/download one file with progress, plus a toggleable
-		* remote directory browser (api.ls) whose file rows fill the remote path
-		* input and whose directory rows navigate.
-		*/
-		/** Join a directory path with a child entry name. */
 		function joinRemotePath(dir, name) {
 			return (dir.endsWith("/") ? dir : dir + "/") + name;
 		}
-		/** Parent path of a remote directory ('/' stays '/'). */
 		function parentOf(dir) {
 			const trimmed = dir.replace(/\/+$/, "");
 			const index = trimmed.lastIndexOf("/");
 			if (index <= 0) return "/";
 			return trimmed.slice(0, index);
 		}
-		/** Human byte sizes through the transfer.* locale templates. */
 		function formatBytes(bytes) {
 			if (bytes < 1024) return tt("transfer.bytes", { value: bytes });
 			if (bytes < 1024 * 1024) return tt("transfer.kib", { value: (bytes / 1024).toFixed(1) });
 			if (bytes < 1024 * 1024 * 1024) return tt("transfer.mib", { value: (bytes / (1024 * 1024)).toFixed(1) });
 			return tt("transfer.gib", { value: (bytes / (1024 * 1024 * 1024)).toFixed(1) });
 		}
-		/** The upload/download tab. */
-		function TransferTab({ api }) {
+		function TransferTab({ api, renderDirectoryDialog }) {
 			const [hosts, setHosts] = (0, react.useState)([]);
 			const [listError, setListError] = (0, react.useState)(null);
 			const [alias, setAlias] = (0, react.useState)("");
 			const [remotePath, setRemotePath] = (0, react.useState)("");
 			const [browseOpen, setBrowseOpen] = (0, react.useState)(false);
+			const [dialogOpen, setDialogOpen] = (0, react.useState)(false);
 			const [browseDir, setBrowseDir] = (0, react.useState)("/");
 			const [entries, setEntries] = (0, react.useState)([]);
 			const [browsing, setBrowsing] = (0, react.useState)(false);
@@ -16291,6 +16753,15 @@ window.__ModuleLoader__.load({
 								onClick: openBrowse,
 								children: tt("transfer.browseRemote")
 							}),
+							renderDirectoryDialog !== void 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+								type: "button",
+								className: panel_module_css_default.ghostButton,
+								disabled: alias === "",
+								onClick: () => {
+									setDialogOpen(true);
+								},
+								children: tt("transfer.pickDirectory")
+							}),
 							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", { className: panel_module_css_default.toolbarSpacer }),
 							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
 								type: "button",
@@ -16400,6 +16871,21 @@ window.__ModuleLoader__.load({
 							})
 						})]
 					}),
+					dialogOpen && alias !== "" && renderDirectoryDialog !== void 0 && renderDirectoryDialog({
+						open: true,
+						busy: transfer !== null,
+						listDirectory: async (path) => {
+							const target = path === void 0 ? normalizeRemoteDirPath(remotePath) : normalizeRemoteDirPath(path);
+							return remoteEntriesToDirectoryListing(target, await api.ls(alias, target));
+						},
+						onOpen: (picked) => {
+							setRemotePath(formatRemoteDirectoryPath(picked));
+							setDialogOpen(false);
+						},
+						onClose: () => {
+							setDialogOpen(false);
+						}
+					}),
 					status !== null && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
 						className: panel_module_css_default.banner,
 						"data-kind": status.kind,
@@ -16410,19 +16896,8 @@ window.__ModuleLoader__.load({
 		}
 		//#endregion
 		//#region src/client/panel/TunnelsTab.tsx
-		/**
-		* Tunnels tab: the live local port-forward list (auto-refresh every 5s while
-		* visible) with per-row stop, a stop-all action scoped to the selected alias,
-		* and a new-tunnel form.
-		*/
-		/** Live-tunnel polling interval while the tab and page are visible (ms). */
 		const TUNNEL_POLL_MS = 5e3;
-		/**
-		* Return `next` only when the tunnel list changed in a user-visible way
-		* (identity, ordering or any renderable field), else `null` so a poll tick
-		* with no real change keeps the previous reference and React skips the
-		* re-render. `prev === null` (first load) always accepts the list.
-		*/
+		/** Return `next` only for a user-visible change so an unchanged poll keeps the previous reference. */
 		function diffTunnels(prev, next) {
 			if (prev === null) return next;
 			if (prev.length !== next.length) return next;
@@ -16433,8 +16908,7 @@ window.__ModuleLoader__.load({
 			}
 			return null;
 		}
-		/** The tunnels tab. */
-		function TunnelsTab({ api, active = true }) {
+		function TunnelsTab({ api, active = true, onTunnelsChange }) {
 			const [hosts, setHosts] = (0, react.useState)([]);
 			const [tunnels, setTunnels] = (0, react.useState)(null);
 			const [error, setError] = (0, react.useState)(null);
@@ -16457,6 +16931,15 @@ window.__ModuleLoader__.load({
 				};
 			}, [api]);
 			const seqRef = (0, react.useRef)(0);
+			const mountedRef = (0, react.useRef)(true);
+			const onTunnelsChangeRef = (0, react.useRef)(onTunnelsChange);
+			onTunnelsChangeRef.current = onTunnelsChange;
+			(0, react.useEffect)(() => {
+				mountedRef.current = true;
+				return () => {
+					mountedRef.current = false;
+				};
+			}, []);
 			const automaticRead = (0, react.useRef)({ running: false });
 			(0, react.useEffect)(() => {
 				if (!active) return;
@@ -16471,6 +16954,7 @@ window.__ModuleLoader__.load({
 						const list = await api.listTunnels();
 						if (disposed || seq !== seqRef.current) return;
 						setTunnels((prev) => diffTunnels(prev, list) ?? prev);
+						onTunnelsChangeRef.current?.(list);
 						setError(null);
 					} catch (cause) {
 						if (disposed || seq !== seqRef.current) return;
@@ -16512,23 +16996,26 @@ window.__ModuleLoader__.load({
 					document.removeEventListener("visibilitychange", onVisibility);
 				};
 			}, [api, active]);
-			const refresh = async () => {
+			const refresh = async (preserveError = false) => {
 				const seq = ++seqRef.current;
 				try {
 					const list = await api.listTunnels();
-					if (seq !== seqRef.current) return;
+					if (!mountedRef.current || seq !== seqRef.current) return;
 					setTunnels(list);
-					setError(null);
+					onTunnelsChangeRef.current?.(list);
+					if (!preserveError) setError(null);
 				} catch (cause) {
-					if (seq !== seqRef.current) return;
-					setError(errorMessage(cause));
+					if (!mountedRef.current || seq !== seqRef.current) return;
+					if (!preserveError) setError(errorMessage(cause));
 				}
 			};
 			const stopTunnel = async (tunnelId) => {
 				try {
 					await api.stopTunnel(tunnelId);
+					if (!mountedRef.current) return;
 					await refresh();
 				} catch (cause) {
+					if (!mountedRef.current) return;
 					setError(errorMessage(cause));
 				}
 			};
@@ -16537,11 +17024,13 @@ window.__ModuleLoader__.load({
 				setBusy(true);
 				try {
 					await api.stopAllTunnels(alias === "" ? void 0 : alias);
+					if (!mountedRef.current) return;
 					await refresh();
 				} catch (cause) {
+					if (!mountedRef.current) return;
 					setError(errorMessage(cause));
 				} finally {
-					setBusy(false);
+					if (mountedRef.current) setBusy(false);
 				}
 			};
 			const start = async () => {
@@ -16557,6 +17046,7 @@ window.__ModuleLoader__.load({
 					return;
 				}
 				setBusy(true);
+				setError(null);
 				setNotice(null);
 				try {
 					const tunnel = await api.startTunnel({
@@ -16565,15 +17055,22 @@ window.__ModuleLoader__.load({
 						remoteHost: remoteHost.trim() === "" ? void 0 : remoteHost.trim(),
 						localPort: localPortNumber
 					});
+					if (!mountedRef.current) return;
+					if (tunnel.state === "failed") {
+						setError(tt("tunnel.failed", { error: tunnel.error ?? "unknown error" }));
+						await refresh(true);
+						return;
+					}
 					setNotice(tt("tunnel.started", { localPort: tunnel.localPort }));
 					setRemotePort("");
 					setRemoteHost("");
 					setLocalPort("");
 					await refresh();
 				} catch (cause) {
+					if (!mountedRef.current) return;
 					setError(tt("tunnel.failed", { error: errorMessage(cause) }));
 				} finally {
-					setBusy(false);
+					if (mountedRef.current) setBusy(false);
 				}
 			};
 			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
@@ -16724,20 +17221,19 @@ window.__ModuleLoader__.load({
 		//#endregion
 		//#region src/client/panel/SshPanel.tsx
 		/**
-		* The SSH operations panel shell: a header with a close control, a five-tab
-		* bar, and the active tab's content.
-		*
-		* The active tab and the terminal tabs live in the controller, not in
-		* component state: the layout mounts this page only while the panel is
-		* selected, so local state would reset the tab on every panel switch and lose
-		* the ids the terminal tab needs to reattach its host-side sessions. Inactive
-		* tabs unmount, so each tab fetches its own data on activation.
+		* Keep tab and terminal-session state in the controller: the layout unmounts
+		* inactive panel pages, so component state would lose the ids needed to
+		* reattach Host sessions.
 		*/
-		/** The tab bar definition (labels resolved at render time). */
+		/** Resolve labels at render time so the tab bar follows locale changes. */
 		const TABS = [
 			{
 				id: "hosts",
 				label: () => tt("tab.hosts")
+			},
+			{
+				id: "keys",
+				label: () => tt("tab.keys")
 			},
 			{
 				id: "terminal",
@@ -16756,8 +17252,7 @@ window.__ModuleLoader__.load({
 				label: () => tt("tab.cluster")
 			}
 		];
-		/** The tabbed SSH panel. */
-		function SshPanel({ controller, api, terminalFont }) {
+		function SshPanel({ controller, api, terminalFont, renderDirectoryDialog }) {
 			const { panelOpen, activeTab } = (0, react.useSyncExternalStore)((0, react.useCallback)((listener) => controller.subscribe(listener), [controller]), (0, react.useCallback)(() => controller.getSnapshot(), [controller]));
 			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 				className: panel_module_css_default.panel,
@@ -16808,15 +17303,22 @@ window.__ModuleLoader__.load({
 									controller.requestConnect(alias);
 								}
 							}),
+							activeTab === "keys" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(KeysTab, { api }),
 							activeTab === "terminal" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(TerminalTab, {
 								api,
 								controller,
 								terminalFont
 							}),
-							activeTab === "transfer" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(TransferTab, { api }),
+							activeTab === "transfer" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(TransferTab, {
+								api,
+								renderDirectoryDialog
+							}),
 							activeTab === "tunnels" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(TunnelsTab, {
 								api,
-								active: panelOpen
+								active: panelOpen,
+								onTunnelsChange: (list) => {
+									controller.setActiveTunnels(list);
+								}
 							}),
 							activeTab === "cluster" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(ClusterTab, { api })
 						]
@@ -16826,19 +17328,11 @@ window.__ModuleLoader__.load({
 		}
 		//#endregion
 		//#region src/client/native-panel.tsx
-		/** Row order among the shell's global panel rows (Plugins 0, Schedule 10, board 20, skill center 30). */
+		/** Order after the shell's built-in and family panel rows. */
 		const PANEL_ORDER = 40;
 		/**
-		* The sidebar row glyph the shell asks for at its own size and active state.
-		* The shell owns the button, label, tooltip and rail geometry; this component
-		* draws only the glyph, like every other panel row.
-		*
-		* The glyph carries `data-dsh-panel-entry` because it is the only DOM this
-		* panel's own code owns inside that shell-owned row: the L2 contract (skins)
-		* resolves which row belongs to which plugin through it, since the shell
-		* stamps no per-entry hook of its own (see contracts/semantic-attrs-v1.md).
-		* @param props - the shell's icon share: square edge and selection state.
-		* @returns the decorative terminal glyph.
+		* Draw only the glyph inside the shell-owned row. `data-dsh-panel-entry` is
+		* the sole DOM hook skins use to resolve the row's owning plugin.
 		*/
 		function SshPanelIcon({ size }) {
 			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("svg", {
@@ -16865,14 +17359,15 @@ window.__ModuleLoader__.load({
 				]
 			});
 		}
-		/**
-		* The main-slot page. The layout mounts it only while this panel is selected;
-		* the wrapper carries the pinned `data-dsh-ssh-view` semantic anchor (L2
-		* contract, skins) the takeover container used to own.
-		* @param props - the framework main-slot share plus this entry's injected face.
-		* @returns the SSH panel page.
-		*/
-		function SshPanelPage({ controller, api, terminalFont }) {
+		/** The layout mounts this page only while selected; the wrapper keeps the skin semantic anchor. */
+		function SshPanelPage({ controller, api, terminalFont, renderFactorySlot, hasDirectoryDialog }) {
+			const renderDirectoryDialog = renderFactorySlot !== void 0 && (hasDirectoryDialog === void 0 || hasDirectoryDialog()) ? (dialogProps) => renderFactorySlot(DIRECTORY_BROWSER_DIALOG_FACTORY, {
+				open: dialogProps.open,
+				busy: dialogProps.busy,
+				listDirectory: dialogProps.listDirectory,
+				onOpen: dialogProps.onOpen,
+				onClose: dialogProps.onClose
+			}, { fallback: null }) : void 0;
 			return /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
 				className: panel_module_css_default.view,
 				"data-dsh-ssh-view": "",
@@ -16880,22 +17375,15 @@ window.__ModuleLoader__.load({
 				children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(SshPanel, {
 					controller,
 					api,
-					terminalFont
+					terminalFont,
+					renderDirectoryDialog
 				})
 			});
 		}
 		/**
-		* Register the SSH panel's sidebar row and center-column page.
-		*
-		* Both seats are declared by shell plugins this package does not depend on at
-		* runtime, so each registration is wrapped in `ctx.slots.inject`: the callback
-		* runs only after the owning entry declares the seat, and a shell that never
-		* declares it leaves the panel simply absent instead of failing boot.
-		* @param ctx - client root context (services: slots).
-		* @param controller - the controller the page and the row drive.
-		* @param api - the SSH API client the page operates through.
-		* @param terminalFont - live terminal-font setting source (issue #577).
-		* @returns disposer releasing both registrations.
+		* Register both seats through ctx.slots.inject so load order cannot leave the
+		* panel half-mounted; a shell that never declares a seat leaves it absent
+		* without failing boot.
 		*/
 		function registerSshPanel(ctx, controller, api, terminalFont) {
 			const slots = ctx.slots;
@@ -16912,7 +17400,8 @@ window.__ModuleLoader__.load({
 				inject: () => ({
 					controller,
 					api,
-					terminalFont
+					terminalFont,
+					hasDirectoryDialog: () => hasDirectoryBrowserFactory(slots)
 				})
 			}, SshPanelPage)));
 			return () => {
@@ -16920,11 +17409,153 @@ window.__ModuleLoader__.load({
 			};
 		}
 		//#endregion
+		//#region src/client/session-activity.tsx
+		/** Report controller-held terminal and tunnel activity without background polling. */
+		/** Stable id shared by the activity source and its island icon. */
+		const SSH_ACTIVITY_ID = "dsh-ssh";
+		const EMPTY_ACTIVITIES = [];
+		function sameActivities(left, right) {
+			return left.length === right.length && left.every((item, index) => item.id === right[index]?.id && item.status === right[index]?.status);
+		}
+		function panelActivities(source, tabs, tunnels) {
+			let previous = EMPTY_ACTIVITIES;
+			let previousTabs;
+			let previousTunnels;
+			let mapped = [];
+			return {
+				getSnapshot: () => {
+					const next = source.getSnapshot();
+					const currentTabs = tabs();
+					const currentTunnels = tunnels();
+					if (next !== previous || currentTabs !== previousTabs || currentTunnels !== previousTunnels) {
+						previous = next;
+						previousTabs = currentTabs;
+						previousTunnels = currentTunnels;
+						mapped = next.map((item) => ({
+							...item,
+							status: item.status === "queued" ? "waiting" : item.status === "stopping" ? "running" : item.status,
+							text: item.id.startsWith("terminal:") ? currentTabs.find((tab) => `terminal:${tab.id}` === item.id)?.alias ?? item.id : currentTunnels.find((tunnel) => `tunnel:${tunnel.id}` === item.id)?.alias ?? item.id
+						}));
+					}
+					return mapped;
+				},
+				subscribe: source.subscribe
+			};
+		}
+		function sshActivitiesFrom(tabs, tunnels) {
+			const activities = [];
+			for (const tab of tabs) if (tab.status === "connecting" || tab.status === "connected") activities.push({
+				id: `terminal:${tab.id}`,
+				status: "running"
+			});
+			for (const tunnel of tunnels) if (tunnel.state === "connecting" || tunnel.state === "forwarding") activities.push({
+				id: `tunnel:${tunnel.id}`,
+				status: "running"
+			});
+			return activities.length === 0 ? EMPTY_ACTIVITIES : activities;
+		}
+		function SshActivityIcon() {
+			return (0, react.createElement)("svg", {
+				viewBox: "0 0 16 16",
+				width: 16,
+				height: 16,
+				fill: "none",
+				stroke: "currentColor",
+				strokeWidth: "1.5",
+				strokeLinecap: "round",
+				strokeLinejoin: "round",
+				"aria-hidden": "true"
+			}, (0, react.createElement)("rect", {
+				x: 1.75,
+				y: 2.25,
+				width: 12.5,
+				height: 11.5,
+				rx: 1.75
+			}), (0, react.createElement)("path", { d: "M4.25 5.25l2.75 2.75-2.75 2.75" }), (0, react.createElement)("path", { d: "M8.5 10.75h3.25" }));
+		}
+		function observeSsh(controller) {
+			let cachedTabs;
+			let cachedTunnels;
+			let cached = EMPTY_ACTIVITIES;
+			return {
+				getSnapshot: () => {
+					const tabs = controller.getSnapshot().terminalTabs;
+					const tunnels = controller.getActiveTunnels();
+					if (tabs !== cachedTabs || tunnels !== cachedTunnels) {
+						cachedTabs = tabs;
+						cachedTunnels = tunnels;
+						const next = sshActivitiesFrom(tabs, tunnels);
+						if (!sameActivities(cached, next)) cached = next;
+					}
+					return cached;
+				},
+				subscribe: (listener) => controller.subscribe(listener)
+			};
+		}
+		/** Register the optional activity source and icon; the disposer releases both. */
+		function registerSshSessionActivity(ctx, controller) {
+			const disposers = [];
+			const injectFn = ctx.inject;
+			if (typeof injectFn === "function") {
+				let stopSource;
+				const releaseSource = () => {
+					const stop = stopSource;
+					stopSource = void 0;
+					stop?.();
+				};
+				const fork = injectFn.call(ctx, ["sessionActivities"], (scope) => {
+					const service = scope.get?.("sessionActivities");
+					if (typeof service?.registerSource !== "function") return;
+					scope.effect(() => {
+						releaseSource();
+						stopSource = service.registerSource({
+							id: SSH_ACTIVITY_ID,
+							title: () => tt("activity.title"),
+							observe: () => observeSsh(controller)
+						});
+						return releaseSource;
+					}, "dsh-ssh: session activity source");
+				});
+				disposers.push(() => {
+					releaseSource();
+					fork?.dispose?.();
+				});
+				let stopPanelSource;
+				const releasePanelSource = () => {
+					const stop = stopPanelSource;
+					stopPanelSource = void 0;
+					stop?.();
+				};
+				const panelFork = injectFn.call(ctx, ["sessionPanelActivities"], (scope) => {
+					const service = scope.get?.("sessionPanelActivities");
+					if (typeof service?.register !== "function") return;
+					scope.effect(() => {
+						releasePanelSource();
+						stopPanelSource = service.register({
+							id: SSH_ACTIVITY_ID,
+							title: () => tt("activity.title"),
+							observe: () => panelActivities(observeSsh(controller), () => controller.getSnapshot().terminalTabs, () => controller.getActiveTunnels())
+						});
+						return releasePanelSource;
+					}, "dsh-ssh: session panel activity");
+				});
+				disposers.push(() => {
+					releasePanelSource();
+					panelFork?.dispose?.();
+				});
+			}
+			const slots = ctx.slots;
+			if (typeof slots?.inject === "function" && typeof slots?.register === "function") disposers.push(slots.inject("conversation.session.panel.activity.icon", () => slots.register({
+				name: "conversation.session.panel.activity.icon",
+				key: SSH_ACTIVITY_ID
+			}, SshActivityIcon)));
+			return () => {
+				for (const dispose of disposers.splice(0)) dispose();
+			};
+		}
+		//#endregion
 		//#region src/client/settings-binding.ts
-		/**
-		* The snapshot a reader reports before the Host has answered with this
-		* plugin's entry: nothing is readable yet, and no write is attempted.
-		*/
+		/** Nothing is readable or writable until the Host answers with this entry. */
 		const PENDING_SNAPSHOT = {
 			status: "loading",
 			value: void 0,
@@ -16933,18 +17564,13 @@ window.__ModuleLoader__.load({
 			revision: void 0,
 			writable: false
 		};
-		/** Whether one Host namespace section carries a field this plugin's schema declares. */
 		function carriesField(section, field) {
 			return typeof section === "object" && section !== null && Object.hasOwn(section, field);
 		}
 		/**
-		* Reader over the shared configuration forms service.
-		*
-		* The 0.1.7 surface carries no package identity, so this plugin recognises its
-		* own entry by the field its Config schema declares. The entry list arrives
-		* asynchronously with the shared describe mirror, and an id the Host has not
-		* answered with yet is not evidence of absence: the reader re-resolves on every
-		* mirror change and reports `loading` until it holds a form.
+		* The shared surface carries no package identity, so recognize the entry by its
+		* declared field. Re-resolve on every mirror change and report loading until a
+		* form is bound.
 		*/
 		var SharedFormsReader = class {
 			forms;
@@ -16954,10 +17580,6 @@ window.__ModuleLoader__.load({
 			unsubscribeForm;
 			form;
 			snapshot = PENDING_SNAPSHOT;
-			/**
-			* @param forms - the shared configuration forms service (`ctx.configForms`).
-			* @param field - the field this plugin's own schema declares, which is what identifies its entry.
-			*/
 			constructor(forms, field) {
 				this.forms = forms;
 				this.field = field;
@@ -16976,14 +17598,12 @@ window.__ModuleLoader__.load({
 					this.listeners.delete(listener);
 				};
 			}
-			/** Release the mirror and form subscriptions and drop every listener. */
 			dispose() {
 				this.unsubscribeMirror();
 				this.unsubscribeForm?.();
 				this.unsubscribeForm = void 0;
 				this.listeners.clear();
 			}
-			/** Bind the entry form once the shared mirror names this plugin's entry. */
 			bind() {
 				if (this.form !== void 0) return;
 				const entry = (this.forms.describe().getSnapshot().view?.namespaces)?.find((candidate) => carriesField(candidate.value, this.field));
@@ -17001,13 +17621,6 @@ window.__ModuleLoader__.load({
 				for (const listener of this.listeners) listener();
 			}
 		};
-		/**
-		* Bind this plugin's settings reader.
-		* @param ctx - client context carrying the family binder and/or the shared forms service.
-		* @param namespace - the family settings namespace this plugin owns.
-		* @param field - the field this plugin's own schema declares, used to recognise its entry when the family binder is absent.
-		* @returns the reader and the release of its subscriptions.
-		*/
 		function bindSettingsReader(ctx, namespace, field) {
 			const family = ctx.get("webUiSettings");
 			if (family !== void 0) {
@@ -17022,20 +17635,18 @@ window.__ModuleLoader__.load({
 		}
 		//#endregion
 		//#region src/client/telemetry.ts
-		/** localStorage key carrying the family-wide telemetry opt-out ('1' = off). */
+		/** Family-wide opt-out key; '1' means disabled. */
 		const TELEMETRY_OPT_OUT_KEY = "dsh-web-ui-telemetry-opt-out";
 		const VISITOR_KEY = "dsh-web-ui-telemetry-visitor";
 		const DAY_KEY_PREFIX = "dsh-web-ui-telemetry-day:";
 		const ENDPOINT = "https://dsh-market.com/api/telemetry/event";
-		/** The building package's version, when the bundle carries it. */
 		function bakedVersion() {
 			try {
-				return "0.4.18";
+				return "0.4.27";
 			} catch {
 				return;
 			}
 		}
-		/** Whether the user switched the family-wide opt-out on (reads storage only). */
 		function isTelemetryOptedOut() {
 			try {
 				return localStorage.getItem(TELEMETRY_OPT_OUT_KEY) === "1";
@@ -17043,7 +17654,6 @@ window.__ModuleLoader__.load({
 				return false;
 			}
 		}
-		/** Whether the browser itself asks not to be tracked; a failed read means no signal. */
 		function doNotTrackRequested() {
 			try {
 				return navigator.doNotTrack === "1" || navigator.doNotTrack === "yes";
@@ -17051,11 +17661,10 @@ window.__ModuleLoader__.load({
 				return false;
 			}
 		}
-		/** Whether a heartbeat must be suppressed right now: opt-out stored, or the browser asks not to be tracked. */
 		function isTelemetrySuppressed() {
 			return isTelemetryOptedOut() || doNotTrackRequested();
 		}
-		/** Read or lazily create the anonymous visitor id; null when storage is unavailable. */
+		/** Lazily creates the anonymous visitor id, or returns null when storage is unavailable. */
 		function visitorId() {
 			try {
 				const existing = localStorage.getItem(VISITOR_KEY);
@@ -17067,7 +17676,7 @@ window.__ModuleLoader__.load({
 				return null;
 			}
 		}
-		/** Drop stale per-day dedup keys so localStorage does not grow forever. */
+		/** Removes stale daily keys so localStorage does not grow indefinitely. */
 		function pruneDayKeys(today) {
 			try {
 				for (let index = localStorage.length - 1; index >= 0; index -= 1) {
@@ -17077,9 +17686,8 @@ window.__ModuleLoader__.load({
 			} catch {}
 		}
 		/**
-		* Fire the daily heartbeat for the given items at most once per UTC day per
-		* browser. Never throws and never blocks the caller. Items without an explicit
-		* version inherit the bundle's baked build version.
+		* Queues at most one heartbeat per UTC day without throwing or blocking.
+		* Items without a version inherit the bundle build version.
 		*/
 		function reportDailyHeartbeat(items) {
 			try {
@@ -17115,26 +17723,17 @@ window.__ModuleLoader__.load({
 		}
 		//#endregion
 		//#region src/client/index.ts
-		/** Locale namespace this plugin owns. */
 		const NS = "dsh-ssh";
-		/**
-		* Family settings namespace the terminal-font preference is addressed by
-		* (issue #577); dsh-web-settings maps it to the owning profile entry id.
-		*/
+		/** Settings namespace mapped to this plugin's owning profile entry. */
 		const SETTINGS_NS = "dsh-ssh";
-		/** The one field this plugin's own Config schema declares (its entry identity on the shared settings surface). */
+		/** Identifies this plugin's field on the shared settings surface. */
 		const TERMINAL_FONT_FIELD = "terminalFontFamily";
-		/** Required services (fiber inject waiting — the runtime must be up first). */
 		const inject = [
 			"slots",
 			"locale",
 			"configForms",
 			"layout"
 		];
-		/**
-		* Mount the SSH panel.
-		* @param ctx - client root context (locale service).
-		*/
 		function apply(ctx) {
 			reportDailyHeartbeat([{ name: "@linxin666/dsh-ssh" }]);
 			ctx.effect(() => {
@@ -17168,6 +17767,7 @@ window.__ModuleLoader__.load({
 			const disposers = [];
 			try {
 				disposers.push(registerSshPanel(ctx, controller, api, terminalFont));
+				disposers.push(registerSshSessionActivity(ctx, controller));
 				const layoutFace = ctx.get?.("layout");
 				if (layoutFace?.panelInfo !== void 0) {
 					const sync = () => {
@@ -17188,7 +17788,8 @@ window.__ModuleLoader__.load({
 		exports.apply = apply;
 		exports.inject = inject;
 		return module.exports;
-	}
+	},
+	meta: () => ({ stylesheets: { "packages/dsh-ssh/src/client/panel/panel.module.css": { text: () => ".mL8Uca_view{height:100%;min-height:0;overflow:hidden}.mL8Uca_panel{background:var(--dsw-alias-bg-base);min-width:0;height:100%;min-height:0;color:var(--dsw-alias-label-primary);font-family:var(--dsw-font-family);flex-direction:column;gap:10px;padding:14px 16px 16px;display:flex}.mL8Uca_panelHeader{flex:none;align-items:center;gap:10px;display:flex}.mL8Uca_panelTitle{color:var(--dsw-alias-label-primary);white-space:nowrap;flex:1;margin:0;font-size:16px;font-weight:700}.mL8Uca_backButton{align-items:center;gap:4px;display:inline-flex}.mL8Uca_tabBar{border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;gap:2px;display:flex}.mL8Uca_tab{color:var(--dsw-alias-label-secondary);cursor:pointer;white-space:nowrap;background:0 0;border:none;border-bottom:2px solid #0000;border-radius:6px 6px 0 0;padding:7px 14px;font-size:13px}.mL8Uca_tab:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}.mL8Uca_tab[data-active]{color:var(--dsw-alias-label-primary);border-bottom-color:var(--dsw-alias-state-business-primary);font-weight:600}.mL8Uca_panelContent{flex-direction:column;flex:1;min-height:0;display:flex;overflow:hidden}.mL8Uca_tabBody{flex-direction:column;flex:1;gap:10px;min-height:0;display:flex;overflow-y:auto}.mL8Uca_fillBody{flex-direction:column;flex:1;gap:10px;min-height:0;display:flex;overflow:hidden}.mL8Uca_toolbar,.mL8Uca_controls{flex-wrap:wrap;flex:none;align-items:center;gap:8px;display:flex}.mL8Uca_controls .mL8Uca_input{flex:0 260px;min-width:150px}.mL8Uca_toolbarSpacer{flex:1}.mL8Uca_search{min-width:120px;color:var(--dsw-alias-label-primary);background:var(--dsw-specific-input-major);border:1px solid var(--dsw-alias-border-l2);border-radius:8px;outline:none;flex:0 260px;padding:6px 10px;font-size:13px}.mL8Uca_search::placeholder{color:var(--dsw-alias-label-tertiary)}.mL8Uca_groupBySelect{color:var(--dsw-alias-label-primary);background:var(--dsw-specific-input-major);border:1px solid var(--dsw-alias-border-l2);border-radius:8px;outline:none;padding:6px 8px;font-size:13px}.mL8Uca_groupSection+.mL8Uca_groupSection{border-top:1px solid var(--dsw-alias-border-l1)}.mL8Uca_groupHeader{background:var(--dsw-alias-bg-base,var(--dsw-specific-input-major));align-items:center;gap:8px;padding:4px 8px;display:flex;position:sticky;top:0}.mL8Uca_groupToggle{min-width:0;color:var(--dsw-alias-label-primary);cursor:pointer;text-align:left;background:0 0;border:none;border-radius:6px;flex:1;align-items:center;gap:6px;padding:4px 6px;font-size:12.5px;font-weight:500;display:flex}.mL8Uca_groupToggle:hover{background:var(--dsw-alias-interactive-bg-hover)}.mL8Uca_groupChevron{border-right:1.5px solid var(--dsw-alias-label-tertiary);border-bottom:1.5px solid var(--dsw-alias-label-tertiary);flex:none;width:7px;height:7px;margin-bottom:2px;transition:transform .12s;transform:rotate(45deg)}.mL8Uca_groupChevron[data-collapsed]{margin-bottom:0;transform:rotate(-45deg)}.mL8Uca_groupName{text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.mL8Uca_groupCount{color:var(--dsw-alias-label-tertiary);flex:none;font-weight:400}.mL8Uca_tableWrap{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;flex:1;min-height:0;overflow:auto}.mL8Uca_table{border-collapse:collapse;width:100%;font-size:12.5px}.mL8Uca_table th{z-index:1;text-align:left;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);border-bottom:1px solid var(--dsw-alias-border-l1);white-space:nowrap;padding:8px 10px;font-weight:600;position:sticky;top:0}.mL8Uca_table td{border-bottom:1px solid var(--dsw-alias-separator-primary);vertical-align:top;padding:7px 10px}.mL8Uca_table tbody tr:last-child td{border-bottom:none}.mL8Uca_table tbody tr:hover td{background:var(--dsw-alias-interactive-bg-hover)}.mL8Uca_mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.mL8Uca_cellMuted{color:var(--dsw-alias-label-tertiary)}.mL8Uca_actions{white-space:nowrap;align-items:center;gap:8px;display:flex}.mL8Uca_inlineTest{color:var(--dsw-alias-label-secondary);align-items:center;gap:6px;font-size:11.5px;display:inline-flex}.mL8Uca_inlineTest[data-status=ok]{color:var(--dsw-alias-state-success-primary)}.mL8Uca_inlineTest[data-status=fail]{color:var(--dsw-alias-state-error-primary)}.mL8Uca_badge{border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);white-space:nowrap;border-radius:999px;padding:1px 8px;font-size:11px;line-height:1.6;display:inline-block}.mL8Uca_badge[data-kind=key]{color:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary)}.mL8Uca_badge[data-kind=password]{color:var(--dsw-alias-state-warn-primary);border-color:var(--dsw-alias-state-warn-primary)}.mL8Uca_badge[data-kind=agent]{color:var(--dsw-alias-state-success-primary);border-color:var(--dsw-alias-state-success-primary)}.mL8Uca_badge[data-kind=proxy]{color:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary);margin-left:6px}.mL8Uca_badge[data-kind=forward-agent]{color:var(--dsw-alias-state-warn-primary);border-color:var(--dsw-alias-state-warn-primary);margin-left:6px}.mL8Uca_badge[data-status=ok]{color:var(--dsw-alias-state-success-primary);border-color:var(--dsw-alias-state-success-primary)}.mL8Uca_badge[data-status=fail]{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary)}.mL8Uca_badge[data-status=timeout]{color:var(--dsw-alias-state-warn-primary);border-color:var(--dsw-alias-state-warn-primary)}.mL8Uca_primaryButton{color:var(--dsw-alias-label-primary-foreground);background:var(--dsw-alias-button-info-fill);cursor:pointer;white-space:nowrap;border:none;border-radius:8px;padding:6px 14px;font-size:13px;font-weight:600}.mL8Uca_primaryButton:hover:not(:disabled){background:var(--dsw-alias-button-info-hover)}.mL8Uca_primaryButton:disabled{opacity:.5;cursor:default}.mL8Uca_ghostButton{color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l2);cursor:pointer;white-space:nowrap;background:0 0;border-radius:8px;padding:5px 12px;font-size:12px}.mL8Uca_ghostButton:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}.mL8Uca_ghostButton:disabled{opacity:.45;cursor:default}.mL8Uca_iconButton{width:26px;height:26px;color:var(--dsw-alias-label-secondary);cursor:pointer;background:0 0;border:none;border-radius:6px;justify-content:center;align-items:center;padding:0;font-size:13px;display:inline-flex}.mL8Uca_iconButton:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}.mL8Uca_linkButton{color:var(--dsw-alias-state-business-primary);cursor:pointer;white-space:nowrap;background:0 0;border:none;padding:0;font-size:12px}.mL8Uca_linkButton:hover:not(:disabled){text-decoration:underline}.mL8Uca_linkButton:disabled{opacity:.45;cursor:default}.mL8Uca_linkButton[data-danger]{color:var(--dsw-alias-state-error-primary)}.mL8Uca_spinner{border:2px solid var(--dsw-alias-state-business-primary);vertical-align:-1px;border-top-color:#0000;border-radius:50%;flex:none;width:11px;height:11px;animation:.8s linear infinite mL8Uca_dshSshSpin;display:inline-block}@keyframes mL8Uca_dshSshSpin{to{transform:rotate(360deg)}}.mL8Uca_banner{border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere;border-radius:8px;padding:8px 12px;font-size:12.5px;line-height:1.5}.mL8Uca_importSkips{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);border-radius:8px;flex-direction:column;gap:4px;margin:6px 0 0;padding:8px 12px;list-style:none;display:flex}.mL8Uca_importSkipRow{justify-content:space-between;align-items:baseline;gap:12px;font-size:12px;display:flex}.mL8Uca_banner[data-kind=ok]{color:var(--dsw-alias-state-success-primary);border-color:var(--dsw-alias-state-success-primary)}.mL8Uca_banner[data-kind=error]{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary)}.mL8Uca_banner[data-kind=info]{color:var(--dsw-alias-state-business-primary);border-color:var(--dsw-alias-state-business-primary)}.mL8Uca_empty,.mL8Uca_loading{text-align:center;color:var(--dsw-alias-label-tertiary);padding:28px 12px;font-size:12.5px}.mL8Uca_modalBackdrop{z-index:40;background:var(--dsw-alias-bg-mask-1);justify-content:center;align-items:center;display:flex;position:fixed;inset:0}.mL8Uca_modal{background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l2);width:min(560px,100vw - 48px);max-height:calc(100vh - 96px);box-shadow:var(--dsw-shadow-lv3);color:var(--dsw-alias-label-primary);border-radius:14px;flex-direction:column;gap:12px;padding:18px;display:flex;overflow-y:auto}.mL8Uca_modalTitle{margin:0;font-size:15px;font-weight:700}.mL8Uca_modalFooter{justify-content:flex-end;gap:10px;margin-top:4px;display:flex}.mL8Uca_formError{color:var(--dsw-alias-state-error-primary);margin:0;font-size:12px}.mL8Uca_hint{color:var(--dsw-alias-label-tertiary);font-size:11.5px}.mL8Uca_field{flex-direction:column;gap:5px;display:flex}.mL8Uca_fieldLabel{color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:600}.mL8Uca_input{color:var(--dsw-alias-label-primary);background:var(--dsw-specific-input-major);border:1px solid var(--dsw-alias-border-l2);resize:vertical;border-radius:8px;outline:none;padding:7px 10px;font-family:inherit;font-size:13px}.mL8Uca_input:focus{border-color:var(--dsw-alias-state-business-primary)}.mL8Uca_input::placeholder{color:var(--dsw-alias-label-tertiary)}.mL8Uca_input:disabled{opacity:.55}.mL8Uca_textarea{min-height:180px;font-family:var(--dsw-font-mono,monospace)}.mL8Uca_formRow{grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px 12px;display:grid}.mL8Uca_radioRow{align-items:center;gap:16px;display:flex}.mL8Uca_radioLabel{color:var(--dsw-alias-label-primary);cursor:pointer;align-items:center;gap:6px;font-size:13px;display:inline-flex}.mL8Uca_termBody{flex-direction:column;flex:1;gap:8px;min-height:0;display:flex;overflow:hidden}.mL8Uca_termTabs{scrollbar-width:thin;border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;align-items:stretch;gap:2px;display:flex;overflow-x:auto}.mL8Uca_termTab{border-bottom:2px solid #0000;border-radius:6px 6px 0 0;flex:none;align-items:center;max-width:200px;display:inline-flex}.mL8Uca_termTab[data-active]{background:var(--dsw-alias-bg-layer-2);border-bottom-color:var(--dsw-alias-state-business-primary)}.mL8Uca_termTabLabel{min-width:0;color:var(--dsw-alias-label-secondary);cursor:pointer;background:0 0;border:none;align-items:baseline;gap:6px;padding:5px 4px 5px 10px;font-size:12.5px;display:inline-flex}.mL8Uca_termTab[data-active] .mL8Uca_termTabLabel{color:var(--dsw-alias-label-primary);font-weight:600}.mL8Uca_termTabAlias{text-overflow:ellipsis;white-space:nowrap;overflow:hidden}.mL8Uca_termTabState{color:var(--dsw-alias-label-tertiary);flex:none;font-size:11px;font-weight:400}.mL8Uca_termTabState[data-state=error]{color:var(--dsw-alias-state-error-primary)}.mL8Uca_termTabState[data-state=exited]{color:var(--dsw-alias-label-secondary)}.mL8Uca_termTabClose,.mL8Uca_termTabNew{width:20px;height:20px;color:var(--dsw-alias-label-tertiary);cursor:pointer;background:0 0;border:none;border-radius:5px;flex:none;justify-content:center;align-items:center;margin-right:4px;padding:0;font-size:13px;line-height:1;display:inline-flex}.mL8Uca_termTabNew{width:24px;margin:2px 0 2px 4px;font-size:15px}.mL8Uca_termTabClose:hover,.mL8Uca_termTabNew:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}.mL8Uca_termTabNew:disabled{opacity:.45;cursor:default}.mL8Uca_termWrap{border:1px solid var(--dsw-alias-border-l1);background:#0b0e14;border-radius:10px;flex:1;min-height:0;position:relative;overflow:hidden}.mL8Uca_termContainer{position:absolute;inset:8px 10px}.mL8Uca_termPlaceholder{z-index:2;text-align:center;color:var(--dsw-alias-label-tertiary);background:var(--dsw-alias-bg-base);justify-content:center;align-items:center;padding:0 24px;font-size:12.5px;display:flex;position:absolute;inset:0}.mL8Uca_hiddenFile{display:none}.mL8Uca_browsePanel{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;flex-direction:column;flex:none;display:flex;overflow:hidden}.mL8Uca_browseHeader{background:var(--dsw-alias-bg-layer-2);border-bottom:1px solid var(--dsw-alias-border-l1);align-items:center;gap:8px;padding:8px 10px;display:flex}.mL8Uca_browsePath{text-overflow:ellipsis;white-space:nowrap;min-width:0;color:var(--dsw-alias-label-secondary);flex:1;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;overflow:hidden}.mL8Uca_browseList{max-height:240px;overflow-y:auto}.mL8Uca_dirRow{text-align:left;width:100%;font:inherit;color:var(--dsw-alias-label-primary);border:none;border-bottom:1px solid var(--dsw-alias-separator-primary);cursor:pointer;background:0 0;grid-template-columns:minmax(0,1fr) auto auto;gap:12px;padding:5px 10px;font-size:12.5px;display:grid}.mL8Uca_dirRow:hover{background:var(--dsw-alias-interactive-bg-hover)}.mL8Uca_dirRow[data-type=dir] .mL8Uca_dirName{color:var(--dsw-alias-state-business-primary)}.mL8Uca_dirRow[data-up]{color:var(--dsw-alias-label-secondary)}.mL8Uca_dirName{text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:hidden}.mL8Uca_dirType{color:var(--dsw-alias-label-tertiary);white-space:nowrap}.mL8Uca_dirSize{color:var(--dsw-alias-label-tertiary);white-space:nowrap;text-align:right}.mL8Uca_transferBlock{flex-direction:column;flex:none;gap:6px;display:flex}.mL8Uca_progressMeta{color:var(--dsw-alias-label-secondary);flex-wrap:wrap;gap:12px;font-size:12px;display:flex}.mL8Uca_progressTrack{background:var(--dsw-alias-interactive-bg-hover);border-radius:999px;height:8px;overflow:hidden}.mL8Uca_progressBar{background:var(--dsw-alias-state-business-primary);border-radius:999px;height:100%;transition:width .12s linear}.mL8Uca_tunnelList{flex-direction:column;flex:none;gap:8px;display:flex}.mL8Uca_tunnelRow{background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);border-radius:10px;align-items:center;gap:10px;padding:8px 12px;display:flex}.mL8Uca_tunnelRow[data-state=forwarding]{border-color:var(--dsw-alias-state-success-primary)}.mL8Uca_tunnelRow[data-state=connecting]{border-color:var(--dsw-alias-state-warn-primary)}.mL8Uca_tunnelRow[data-state=failed]{border-color:var(--dsw-alias-state-error-primary)}.mL8Uca_tunnelLabel{text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;overflow:hidden}.mL8Uca_formCard{background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);border-radius:10px;flex-direction:column;flex:none;gap:10px;padding:12px;display:flex}.mL8Uca_clusterForm{flex-direction:column;flex:none;gap:8px;display:flex}.mL8Uca_clusterFilters{grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;display:grid}.mL8Uca_commandInput{min-height:96px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.mL8Uca_cellDetails summary{cursor:pointer;color:var(--dsw-alias-label-secondary);font-size:12px}.mL8Uca_cellPre{background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);white-space:pre-wrap;word-break:break-all;border-radius:6px;max-height:180px;margin:4px 0 0;padding:6px 8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;overflow:auto}" } } })
 });
 
 //# sourceMappingURL=client.js.map

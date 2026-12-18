@@ -11,14 +11,13 @@
  *
  * All mutations run under a per-session promise lock. The newest 100 manifests
  * are retained; versions referenced by none of them are deleted after each new
- * checkpoint and on load. Old per-call snapshot layouts are never read: their
- * members are only counted by whole-session cleanup and removed with the
- * entire session directory.
+ * checkpoint and on load. Old per-call snapshot layouts are never read: the
+ * stale-session sweep removes their members with the entire session directory.
  *
  * @module dsh-rewind/snapshot
  */
-import { type ClearSessionReport, type FileImpact, type PruneStaleReport, type RestoreOutcome, type UncoveredPath } from './snapshot-format.ts';
-export { CURRENT_STORE_VERSION, UnknownStoreVersionError, type Checkpoint, type ClearSessionReport, type FileImpact, type FileState, type PlannedAction, type PruneStaleReport, type RestoreOutcome, type SkippedPath, type UncoveredPath, } from './snapshot-format.ts';
+import { type FileImpact, type PruneStaleReport, type RestoreOutcome, type SkippedPath } from './snapshot-format.ts';
+export { CURRENT_STORE_VERSION, UnknownStoreVersionError, type Checkpoint, type FileImpact, type FileState, type PlannedAction, type PruneStaleReport, type RestoreOutcome, type SkippedPath, } from './snapshot-format.ts';
 /**
  * A regular file larger than this is NOT versioned. The cap keeps one oversized
  * file from dominating the store: an over-cap state produces no new version, and
@@ -107,29 +106,21 @@ export declare class SnapshotStore {
      */
     preview(sessionId: string, messageId: string): Promise<{
         readonly files: readonly FileImpact[];
-        readonly uncovered: readonly UncoveredPath[];
+        /** Paths the restore would leave alone, sorted by path. */
+        readonly skipped: readonly SkippedPath[];
+        /** The target has no recorded checkpoint. */
+        readonly noCheckpoint: boolean;
     }>;
     /** Restore the workspace to one message's checkpoint. */
     restoreAfter(sessionId: string, messageId: string): Promise<RestoreOutcome>;
     /** Read the store format marker, or `null` when absent/unreadable. */
     readStoreVersion(sessionId: string): Promise<number | null>;
-    /** Remove one session's entire directory and reset its in-memory state. */
-    clearSession(sessionId: string, opts?: {
-        readonly dryRun?: boolean;
-    }): Promise<ClearSessionReport>;
     /** Remove idle session directories, keeping the active one. */
     pruneStale(opts: {
         readonly keepActiveId?: string;
         readonly maxAgeDays: number;
         readonly dryRun?: boolean;
     }): Promise<PruneStaleReport>;
-    /**
-     * Number of snapshots in one session directory for the clear report: current
-     * manifests plus legacy per-call entry JSONs (whole-session cleanup reports
-     * everything it removes). Legacy members are counted by name only; their
-     * contents are never read.
-     */
-    private countCheckpoints;
     /** Store directories for one session. */
     private checkpointsDir;
     private versionsDir;
@@ -159,7 +150,7 @@ export declare class SnapshotStore {
     private trimRetained;
     /** Delete unreferenced versions and non-retained manifests. */
     private gc;
-    /** Drop in-memory state after a clear or a removed directory. */
+    /** Drop in-memory state before a reload or after a removed directory. */
     private resetState;
     /** Drop state for sessions whose directory disappeared out of band. */
     private forgetMissingSessions;

@@ -1,4 +1,4 @@
-import { t as descriptor } from "./descriptor-BXhekbd6.js";
+import { t as descriptor } from "./descriptor-b9jA-rLJ.js";
 import { HttpMemoryProvider, MEMORY_SPACE_PROVIDER_API_VERSION, NORMALIZED_RELEVANCE_SCORE, defineMemorySpaceProvider, defineMemorySpaceProviderDefinition, firstArray, jsonArray, jsonNumber, jsonObject, jsonString } from "dsh-mnemon-source-memory-spaces/provider-sdk";
 //#region src/driver.ts
 function category(item) {
@@ -177,7 +177,7 @@ const definition = defineMemorySpaceProviderDefinition({
 		kind: "provider",
 		typeId: descriptor.id,
 		packageName: "dsh-mnemon-provider-mem0",
-		version: "0.5.5",
+		version: "0.5.8",
 		label: descriptor.label,
 		icon: descriptor.icon,
 		summary: descriptor.summary,

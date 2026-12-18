@@ -1,20 +1,15 @@
-/**
- * SFTP transfers: upload (file or recursive tree), single-file download, and
- * remote directory listing. Every channel is opened once per operation and
- * released exactly once so sshd's MaxSessions cap is never exhausted.
- */
+import { type SFTPWrapper } from 'ssh2';
 import type { RemoteDirEntry, TransferProgress } from '../protocol.ts';
 import { type PoolEngine } from './connection-pool.ts';
-/** Walk a local directory, collecting relative paths of every file. */
 export declare function walkLocalDir(root: string): string[];
-/** Upload one local file (or directory tree) to a remote path. */
 export declare function upload(engine: PoolEngine, alias: string, localPath: string, remotePath: string, recursive: boolean, onProgress?: (progress: TransferProgress) => void): Promise<{
     bytes: number;
     files: number;
 }>;
-/** Download one remote file to a local path. */
-export declare function download(engine: PoolEngine, alias: string, remotePath: string, localPath: string, onProgress?: (progress: TransferProgress) => void): Promise<{
+export declare function download(engine: PoolEngine, alias: string, remotePath: string, localPath: string, onProgress?: (progress: TransferProgress) => void, maxBytes?: number): Promise<{
     bytes: number;
 }>;
-/** List a remote directory (file browser). */
 export declare function ls(engine: PoolEngine, alias: string, path: string): Promise<RemoteDirEntry[]>;
+/** Create a remote directory chain with a stat fast path and an ensured-prefix cache. */
+export declare function ensureRemoteDir(sftp: SFTPWrapper, remote: string, ensuredDirs?: Set<string>): Promise<void>;
+export declare function fastTransfer(sftp: SFTPWrapper, kind: 'put' | 'get', src: string, dst: string, concurrency: number, onProgress?: (progress: TransferProgress) => void): Promise<void>;

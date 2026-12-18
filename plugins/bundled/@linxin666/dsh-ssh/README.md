@@ -5,7 +5,7 @@ English | [中文](README.zh.md)
 <p align="center">
   <img src="https://img.shields.io/npm/v/@linxin666/dsh-ssh?style=flat-square" alt="Version">
   &nbsp;
-  <img src="https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.2-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="DSH">
+  <img src="https://img.shields.io/badge/DSH-%3E%3D0.2.3--alpha.4-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="DSH">
   &nbsp;
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License">
 </p>
@@ -21,7 +21,8 @@ A dedicated remote Linux server operations and cluster management plugin for Dee
 
 | Capability | Description |
 | --- | --- |
-| Host management | CRUD, search, connection test; collapsible grouping by environment / tags with per-group batch test; config stored in `~/.dsh/dsh-ssh.json`; supports key / password / ssh-agent auth (OpenSSH agent, with Pageant still selectable on Windows), passphrase keys, ProxyJump jump hosts (multi-level) and OpenSSH `ProxyCommand` transports (bastion clients) |
+| Host management | CRUD, search, connection test; collapsible grouping by environment / tags with per-group batch test; config stored in `~/.dsh/dsh-ssh.json` with credentials encrypted at rest; supports key / password / ssh-agent auth (OpenSSH agent, with Pageant still selectable on Windows), passphrase keys, imported private keys, ProxyJump jump hosts (multi-level) and OpenSSH `ProxyCommand` transports (bastion clients) |
+| Managed keys | The Keys tab registers a name, an absolute local private-key path or an imported private-key body, an optional passphrase and a note. Rows show the source, readiness and referencing hosts. The host form offers managed keys plus a custom-path option, auto-matches legacy hand-written paths, and resolves an explicitly selected key's material Host-side without returning the passphrase or key body to the browser. Path-backed keys are statted only; imported bodies are encrypted at rest |
 | Config import | One-click parse of a standard `~/.ssh/config` (Host/HostName/User/Port/IdentityFile/IdentityAgent/ForwardAgent/ProxyJump/ProxyCommand, `Include` files, blocks without HostName); `ForwardAgent yes|true|on` imports as enabled and `no|false|off` (or no directive) as disabled; skipped blocks are listed with their reason (wildcard pattern, existing alias, Match block, invalid fields) |
 | Persistent connection pool | Reuses a long-lived connection per host (opposite of the ssh-skill daemon), automatically disconnects after 30 minutes idle, auto-reconnects on disconnect (up to 3 times) |
 | Agent forwarding | Opt-in per host through the `forwardAgent` flag (`ssh -A`); the form has an "Enable agent forwarding" checkbox, the host list shows an agent-forwarding badge for enabled hosts, and `ssh_list` reports `forwardAgent` with a forward column in its table. The endpoint is the host's configured agent path, otherwise `SSH_AUTH_SOCK`, otherwise the native OpenSSH named pipe (`\\.\pipe\openssh-ssh-agent`) on Windows; a host with no local endpoint fails with an explicit error instead of connecting without forwarding. A server that refuses the request (`AllowAgentForwarding no`) surfaces its own error and is never downgraded to a silent non-forwarded session. The flag never touches the stored profile when it is off |
@@ -34,10 +35,19 @@ A dedicated remote Linux server operations and cluster management plugin for Dee
 
 The panel loads its contents on first open. Closing and reopening it preserves the selected tab, form drafts and every terminal tab. A terminal tab that is not on screen keeps its remote shell in the Host: the view detaches, and returning to the tab reattaches by session id and replays the host's scrollback into the single xterm. A remote shell that exits keeps its tab and its last screen instead of vanishing, and a tab closed in the background is only removed once the Host confirms the close — a close that cannot be delivered keeps the tab and says so. The tunnel list refreshes every five seconds while its tab, panel and browser page are visible; automatic reads pause when hidden, resume immediately on return, and do not overlap slow reads. Port forwarding itself continues in the Host.
 
+## Sibling-plugin service
+
+The host half publishes one cordis service, `dshSsh` (`DSH_SSH_API_VERSION = 1`), so another plugin running in the same DSH host reuses this plugin's host inventory and connection pool instead of keeping a second one: `hosts.list()`, `hosts.find(alias)`, `exec(alias, command, { timeoutMs, signal })`, `upload(alias, localPath, remotePath)` and `download(alias, remotePath, localPath)`. A consumer injects it with `ctx.inject(['dshSsh'], ...)` and restates the types from `src/service.ts`; it never imports this package.
+
+The face is a thin forwarder over the engine that serves the panel, the web terminal and the `ssh_*` tools, so a consumer shares the pooled connection, the connection ceiling and the host store with them. It keeps no state of its own and exposes no terminal, tunnel, cluster or streaming member: a log a consumer has to replay is a remote file it reads by offset through `exec`.
+
+The service is published only while the master switch is on, and it is withdrawn with the plugin: turning the switch off or unloading the plugin unloads every dependent's inject scope, so no consumer keeps operating hosts on behalf of a plugin the user turned off.
+
 ## Security model
 
-- All `/api/dsh-ssh/*` routes are loopback-only (with same-origin checks) — the interfaces that execute commands against remote servers are not exposed to the LAN.
-- Passwords / key passphrases are stored in plain text in `~/.dsh/dsh-ssh.json`, file mode 0600, directory 0700 (the same trust model as ssh-skill writing passwords into ssh-config comments).
+- `/api/dsh-ssh/*` and the terminal upgrade admit requests accepted by the Host `connection` service (authenticated/trusted-host reverse proxy) or by strict loopback + same-origin checks. Remote access requires the Host's own `--trusted-host` configuration; forwarding headers alone never grant access, and a rejected or unavailable connection decision leaves the loopback fence unchanged.
+- Passwords, key passphrases and imported private-key bodies are encrypted with AES-256-GCM before they reach `~/.dsh/dsh-ssh.json`. The 32-byte master key lives in the operating system keychain (Windows Credential Manager, macOS Keychain, or the Linux Secret Service), never in the config file or logs. The file keeps mode 0600 and directory 0700. An older plaintext store is migrated atomically on the first credential-bearing read; a migration or decryption failure stops that operation instead of serving or rewriting plaintext.
+- Secret-free inventory reads (`ssh_list`, the host panel, `dshSsh.hosts.*`, the managed-key list, and cluster target selection) parse only public stored fields. They never open the keychain, decrypt credentials, or migrate a legacy store, so host metadata remains available on a headless host without Secret Service. The Linux build still requires Secret Service for credentials rather than the kernel keyutils fallback, because keyutils does not survive a reboot. If the keychain is unavailable or locked, credential-bearing reads and writes fail loudly; the plugin never creates a replacement master key over an existing encrypted file.
 - ssh-agent auth stores only the agent socket path (or the special value `pageant`); it never reads or stores private-key material. An empty agent path is not a secret and is always saved: it means auto-detect (`SSH_AUTH_SOCK`, then the native OpenSSH named pipe on Windows), so switching a host to SSH Agent takes effect even with the field left blank.
 - Agent forwarding is opt-in per host and off by default. With `forwardAgent` enabled, every exec and PTY session on that host asks the server for `auth-agent-req@openssh.com`, which means the remote host can authenticate as this machine with your local keys. Enable it only for hosts you trust, and remember every session on such a host can use the forwarded agent. When no agent endpoint resolves (the configured agent path, `SSH_AUTH_SOCK`, the native OpenSSH named pipe on Windows) the connection fails instead of forwarding nothing, and a server that refuses the request surfaces its error exactly as it comes back.
 - Tunnels only listen on `127.0.0.1`.
@@ -47,7 +57,9 @@ The panel loads its contents on first open. Closing and reopening it preserves t
 - Before the Agent uses a tool, the host must first be configured in the GUI (or imported from ~/.ssh/config).
 - `ssh_upload` / `ssh_download` read/write arbitrary local paths on this machine with host-process privileges (not through the bash sandbox) — same host-local-path semantics as ssh-skill, be aware of that permission surface.
 - Agent transfer tools move files only between this machine and a remote SSH host; local-file reads and writes must use the local file tools (read / write / edit / bash), never the `ssh_*` tools.
+- Remote execution-host declarations (DSH 0.3.0-rc.2+): `ssh_list` declares `host: 'independent'`, `ssh_exec` and `ssh_cluster` declare `host: 'explicit'` (always routed to the caller-named SSH alias), while `ssh_upload`, `ssh_download`, and `ssh_tunnel` intentionally omit `host` (local-only) so a session bound to a remote execution host cannot confuse host `localPath` or `127.0.0.1` bindings with the remote machine.
 - The remote output of exec / cluster is returned verbatim (not sanitized); a command like `env` may bring secrets from the remote environment back into the conversation log.
+- `dshSsh` is a host-process service, not a network surface: any plugin loaded into this host can execute commands and transfer files on the configured hosts through it, with the same reach as the `ssh_*` tools and no per-consumer permission. What it never hands out is credential material — `hosts.list()` and `hosts.find()` return the public host fields only, with no password, passphrase, private-key path, agent path or `proxyCommand` text.
 
 ## Install
 
@@ -73,7 +85,7 @@ The settings panel (plugin config) toggles `announceToAgent` (whether to announc
 
 ## Data
 
-- Host config: `~/.dsh/dsh-ssh.json` (versioned JSON, atomic write)
+- Host and managed-key config: `~/.dsh/dsh-ssh.json` (versioned JSON, atomic write; incremental `keys` collection appears only after the first managed key is added)
 - Transfer staging: `os.tmpdir()/dsh-ssh-uploads/` (0700 directory, 0600 in-flight files)
 
 ## Development
@@ -86,6 +98,7 @@ pnpm --filter @linxin666/dsh-ssh build   # tsc types + tsdown dual-half artifact
 
 ## Known limitations
 
+- Editing or deleting a managed key changes only its managed record. Existing host key material, imported bodies and private-key files are never rewritten or deleted; confirmations name every referencing host, and a host whose path no longer matches remains a custom-path entry.
 - The remote target path of an upload must be an absolute path (relative paths are rejected).
 - Download does not support a whole directory yet (download files individually); upload supports recursive directories (walks the local directory and transfers file by file).
 - exec auto-reconnect on disconnect (up to 3 times) may re-execute non-idempotent commands — watch out for side effects on long commands.
@@ -95,6 +108,7 @@ pnpm --filter @linxin666/dsh-ssh build   # tsc types + tsdown dual-half artifact
 - The ssh_config import expands `Include` (globs, `~`, several pathnames, relative to the config directory) but not environment variables or `%` tokens, and a multi-pattern `Host a b` line still imports only its first pattern.
 - Resume (broken-transfer continuation) is not implemented yet.
 - The transfer of Agent tools is a host-machine local path (same semantics as ssh-skill).
+- On a host without a usable system keychain, inventory reads remain available. Writes that must preserve or encrypt credential material still require the keychain; secret-free writes can succeed, but the plugin does not rewrite a legacy plaintext store in that state.
 
 ## Telemetry
 

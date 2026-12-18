@@ -12,6 +12,7 @@ import { DEEPSEEK_CLASSIFIER_MODELS, DEEPSEEK_IMAGE_MODELS, DEEPSEEK_MODELS } fr
 import { FIREWORKS_CLASSIFIER_MODELS, FIREWORKS_IMAGE_MODELS, FIREWORKS_MODELS } from "./providers/fireworks.models.js";
 import { GITHUB_COPILOT_CLASSIFIER_MODELS, GITHUB_COPILOT_IMAGE_MODELS, GITHUB_COPILOT_MODELS } from "./providers/github-copilot.models.js";
 import { GOOGLE_CLASSIFIER_MODELS, GOOGLE_IMAGE_MODELS, GOOGLE_MODELS } from "./providers/google.models.js";
+import { GOOGLE_AI_ULTRA_CLASSIFIER_MODELS, GOOGLE_AI_ULTRA_IMAGE_MODELS, GOOGLE_AI_ULTRA_MODELS } from "./providers/google-ai-ultra.models.js";
 import { GOOGLE_VERTEX_CLASSIFIER_MODELS, GOOGLE_VERTEX_IMAGE_MODELS, GOOGLE_VERTEX_MODELS } from "./providers/google-vertex.models.js";
 import { GROQ_CLASSIFIER_MODELS, GROQ_IMAGE_MODELS, GROQ_MODELS } from "./providers/groq.models.js";
 import { HUGGINGFACE_CLASSIFIER_MODELS, HUGGINGFACE_IMAGE_MODELS, HUGGINGFACE_MODELS } from "./providers/huggingface.models.js";
@@ -56,6 +57,7 @@ export const MODELS = {
     "fireworks": FIREWORKS_MODELS,
     "github-copilot": GITHUB_COPILOT_MODELS,
     "google": GOOGLE_MODELS,
+    "google-ai-ultra": GOOGLE_AI_ULTRA_MODELS,
     "google-vertex": GOOGLE_VERTEX_MODELS,
     "groq": GROQ_MODELS,
     "huggingface": HUGGINGFACE_MODELS,
@@ -101,6 +103,7 @@ export const IMAGE_MODELS = {
     "fireworks": FIREWORKS_IMAGE_MODELS,
     "github-copilot": GITHUB_COPILOT_IMAGE_MODELS,
     "google": GOOGLE_IMAGE_MODELS,
+    "google-ai-ultra": GOOGLE_AI_ULTRA_IMAGE_MODELS,
     "google-vertex": GOOGLE_VERTEX_IMAGE_MODELS,
     "groq": GROQ_IMAGE_MODELS,
     "huggingface": HUGGINGFACE_IMAGE_MODELS,
@@ -146,6 +149,7 @@ export const CLASSIFIER_MODELS = {
     "fireworks": FIREWORKS_CLASSIFIER_MODELS,
     "github-copilot": GITHUB_COPILOT_CLASSIFIER_MODELS,
     "google": GOOGLE_CLASSIFIER_MODELS,
+    "google-ai-ultra": GOOGLE_AI_ULTRA_CLASSIFIER_MODELS,
     "google-vertex": GOOGLE_VERTEX_CLASSIFIER_MODELS,
     "groq": GROQ_CLASSIFIER_MODELS,
     "huggingface": HUGGINGFACE_CLASSIFIER_MODELS,

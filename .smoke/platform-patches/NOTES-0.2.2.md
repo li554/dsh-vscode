@@ -223,6 +223,9 @@ evidence and the change each needs:
 
 ## 6. 0.4.6 → 0.4.7: baked plugins are real installed plugins and are controllable
 
+> The next platform upgrade (0.3.0-rc.2 / dsh-vscode 0.5.0) has its own disposition in
+> `NOTES-0.3.0-rc.2.md`; this file remains the historical 0.2.2 record.
+
 Store files:
 
 - `dsh-plugin-manager/lib/index.js` (package `@deepseek-ai/dsh-plugin-manager`, expected

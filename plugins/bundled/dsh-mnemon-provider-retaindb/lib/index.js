@@ -1,4 +1,5 @@
-import { t as descriptor } from "./descriptor-PFXbOWpo.js";
+import { t as descriptor } from "./descriptor-Gfquuzio.js";
+import * as providerSdk from "dsh-mnemon-source-memory-spaces/provider-sdk";
 import { HttpMemoryProvider, MEMORY_SPACE_PROVIDER_API_VERSION, NORMALIZED_RELEVANCE_SCORE, defineMemorySpaceProvider, defineMemorySpaceProviderDefinition, firstArray, jsonNumber, jsonObject, jsonString } from "dsh-mnemon-source-memory-spaces/provider-sdk";
 //#region src/driver.ts
 function insight(value) {
@@ -17,16 +18,10 @@ function insight(value) {
 		...createdAt === void 0 ? {} : { createdAt }
 	};
 }
-/**
-* Whether a request failed because this deployment does not serve the endpoint.
-*
-* RetainDB exposes a current and a legacy surface, and only a missing endpoint
-* may fall through to the legacy one. Everything else - a 5xx, a timeout, or a
-* caller abort - must reach the caller untouched: the timeout in particular is
-* ambiguous, so retrying `remember`'s POST on it can store the memory twice.
-*/
 function isEndpointMissing(error) {
-	return error instanceof Error && /HTTP 404\b/u.test(error.message);
+	const status = typeof error === "object" && error !== null ? error.status : void 0;
+	if (typeof status === "number") return status === 404;
+	return error instanceof Error && /^[^:]+ HTTP 404\b/u.test(error.message);
 }
 var RetainDbProvider = class extends HttpMemoryProvider {
 	id = "retaindb";
@@ -171,11 +166,16 @@ var RetainDbProvider = class extends HttpMemoryProvider {
 		};
 	}
 	headers(connection, path) {
-		const token = String(connection.apiKey ?? "").replace(/^Bearer\s+/iu, "");
+		const rawKey = String(connection.apiKey ?? "").trim();
+		const auth = typeof providerSdk.bearerAuthHeader === "function" ? providerSdk.bearerAuthHeader(rawKey) : (() => {
+			const stripped = rawKey.replace(/^Bearer(?:\s+|$)/iu, "").trim();
+			return stripped === "" ? void 0 : `Bearer ${stripped}`;
+		})();
+		const token = auth?.slice(7);
 		return {
-			Authorization: `Bearer ${token}`,
+			...auth === void 0 ? {} : { Authorization: auth },
 			"x-sdk-runtime": "dsh-mnemon",
-			...path.startsWith("/v1/memory") || path.startsWith("/v1/context") ? { "X-API-Key": token } : {}
+			...token !== void 0 && (path.startsWith("/v1/memory") || path.startsWith("/v1/context")) ? { "X-API-Key": token } : {}
 		};
 	}
 };
@@ -187,7 +187,7 @@ const definition = defineMemorySpaceProviderDefinition({
 		kind: "provider",
 		typeId: descriptor.id,
 		packageName: "dsh-mnemon-provider-retaindb",
-		version: "0.5.6",
+		version: "0.5.10",
 		label: descriptor.label,
 		icon: descriptor.icon,
 		summary: descriptor.summary,

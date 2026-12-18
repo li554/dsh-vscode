@@ -24,9 +24,11 @@ export interface AutoContinueSettingsCardState extends CardShell {
     pauseWhenOffline: CardFieldState;
     offlineCheckMs: CardFieldState;
     loopMaxIterations: CardFieldState;
+    loopStopMarker: CardFieldState;
     continueTextLoop: CardFieldState;
     continueTextSilent: CardFieldState;
     continueTextInterrupted: CardFieldState;
+    continueTextQuestion: CardFieldState;
     guardTools: CardFieldState;
     guardPendingText: CardFieldState;
     guardDoneText: CardFieldState;

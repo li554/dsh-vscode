@@ -56,8 +56,7 @@ import { modelAvailable } from "./catalog.js";
 import { randomUUID } from 'node:crypto';
 import { brandString } from '@deepseek-ai/dsh-brand';
 import { AttachmentError } from '@deepseek-ai/dsh-attachment';
-import { ReasoningEffortId, createUserMessage, freezeMessage, } from '@deepseek-ai/dsh-llm';
-import { buildForkSeed } from '@deepseek-ai/dsh-session/fork';
+import { createUserMessage, freezeMessage, } from '@deepseek-ai/dsh-llm';
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session';
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query';
 import { SessionTitleInvalidError } from '@deepseek-ai/dsh-session-title';
@@ -170,7 +169,7 @@ export class SessionCommandController {
                     model: request.model,
                     ...(request.reasoningEffort === undefined
                         ? {}
-                        : { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }),
+                        : { reasoningEffort: brandString(request.reasoningEffort) }),
                 };
                 await this.ctx.llm.resolveCallConfig(selected);
                 agent.model.select(selected);
@@ -211,8 +210,9 @@ export class SessionCommandController {
     /**
      * Create a new ordinary Session from an exact event prefix. An explicit
      * `atSeq` is the inclusive cut; an omitted value selects the latest
-     * completed-turn prefix. An open cut receives synthetic fork closers.
-     * @param request - source Session and optional exact event boundary.
+     * completed-turn prefix. An open cut receives synthetic fork closers. A
+     * `side` child records the source Session as its `parentSession`.
+     * @param request - source Session, optional exact event boundary, and optional child origin.
      * @returns the new Session identity.
      */
     async fork(request) {
@@ -224,6 +224,19 @@ export class SessionCommandController {
             }
             catch {
                 throw new RemoteError('gateway/bad-request', 'atSeq must be a non-negative safe integer', {});
+            }
+            // The Remote request is untrusted wire input, so a value outside the declared type is rejected here.
+            const origin = request.origin;
+            if (origin !== undefined && origin !== 'side') {
+                throw new RemoteError('gateway/bad-request', 'origin must be "side"', {});
+            }
+            if (request.allowMigration === false && this.ctx.sessions.get(request.sessionId) === undefined) {
+                const stored = await this.ctx.get('sessionPersistence')?.stat(request.sessionId);
+                if (stored?.formatStatus === 'migration-required' && this.ctx.sessions.get(request.sessionId) === undefined) {
+                    throw new RemoteError('session/migration-required', 'Open the source Session to complete migration before forking', {
+                        sessionId: request.sessionId,
+                    });
+                }
             }
             let observed;
             try {
@@ -238,14 +251,26 @@ export class SessionCommandController {
                 }
                 throw new RemoteError('gateway/internal', `fork source unavailable for session "${request.sessionId}": ${String(error)}`, {});
             }
-            const source = __addDisposableResource(env_1, observed, false);
+            const source = __addDisposableResource(env_1, observed
+            // A side child of a subagent would inherit the delegated approval policy and preset without the delegation.
+            , false);
+            // A side child of a subagent would inherit the delegated approval policy and preset without the delegation.
+            if (request.origin === 'side' && source.header.origin === 'subagent') {
+                throw new RemoteError('gateway/bad-request', 'a subagent Session cannot be the source of a side conversation', {});
+            }
+            // Side conversations do not nest: every side conversation's source is the main conversation that lists it.
+            if (request.origin === 'side' && source.header.origin === 'side') {
+                throw new RemoteError('gateway/bad-request', 'a side conversation cannot be the source of another side conversation', {});
+            }
+            // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
             const boundary = atSeq ?? latestCompletedPrefixBoundary(source.events);
+            // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
             if (boundary === undefined || source.events[boundary]?.seq !== boundary) {
                 throw new RemoteError('session/fork-unavailable', request.atSeq === undefined
                     ? `session "${request.sessionId}" has no completed turn to fork from`
+                    // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
                     : `event ${String(request.atSeq)} does not exist in session "${request.sessionId}" (last seq: ${String(source.events.at(-1)?.seq ?? 'none')})`, { sessionId: request.sessionId });
             }
-            const seed = buildForkSeed(source.events, boundary);
             let workspace;
             try {
                 workspace = await this.forkWorkspace(source.header);
@@ -257,24 +282,26 @@ export class SessionCommandController {
             const composition = await this.agents.composeAgent(this.agents.presetForObservation(source));
             try {
                 const { provider, model } = this.ctx.agentDefaultModel.currentSelection();
-                const handle = await this.ctx.agents.create({
-                    sessionId: childId,
-                    seed,
-                    inheritedEventCount: SessionLogOffset(boundary + 1),
+                const agents = this.ctx.agents;
+                const child = await source.data.fork(childId, {
+                    at: boundary,
                     meta: {
-                        ...(source.header.cwd === undefined ? {} : { cwd: source.header.cwd }),
-                        isSeeded: true,
+                        // A side conversation records its source so the source can list its side conversations.
+                        ...(request.origin === 'side' ? { origin: request.origin, parentSession: request.sessionId } : {}),
                         ...(composition.agentPreset === undefined
                             ? {}
                             : { agentPreset: composition.agentPreset }),
                     },
+                });
+                const handle = await agents.createFromData(child, {
+                    mode: 'create',
                     agentOptions: { provider, model },
                     setup: composition.setup,
                 });
-                // LOCAL PATCH for dsh-vscode: the seed is a verbatim event prefix, so
-                // any agent/inbox/spliced written BEFORE the fork boundary's turn/end
-                // still rehydrates the parent's unclaimed next-turn/next-step inbox into
-                // the child; the child would claim that stale prompt first when the user
+                // LOCAL PATCH for dsh-vscode: the seed is a verbatim event prefix, so any
+                // agent/inbox/spliced written BEFORE the fork boundary's turn/end still
+                // rehydrates the parent's unclaimed next-turn/next-step inbox into the
+                // child; the child would claim that stale prompt first when the user
                 // sends, queueing the real new send behind it. Always start a forked child
                 // with an empty inbox.
                 handle.agent.inbox.clear();
@@ -326,7 +353,8 @@ export class SessionCommandController {
             catch (error) {
                 if (remoteErrorOf(error) !== undefined)
                     throw error;
-                throw new RemoteError('session/agent-busy', 'generation continuation was not accepted', { reason: String(error) });
+                const reason = String(error);
+                throw new RemoteError('session/agent-busy', `generation continuation was not accepted: ${reason}`, { reason });
             }
         }
         const admission = resolvePromptFileReceipts(request.content, receiptId => this.ctx.fileUploads.resolve(agent, receiptId));
@@ -377,7 +405,8 @@ export class SessionCommandController {
                 if (error instanceof AttachmentError) {
                     throw new RemoteError('session/attachment-invalid', error.message, { reason: error.code });
                 }
-                throw new RemoteError('session/agent-busy', 'prompt rejected', { reason: String(error) });
+                const reason = String(error);
+                throw new RemoteError('session/agent-busy', `prompt rejected: ${reason}`, { reason });
             }
             return { accepted: true };
         };
@@ -463,9 +492,11 @@ export class SessionCommandController {
             agent = found.agent;
         }
         if (hasApiSessionSubagentOwner(agent.session)) {
-            const identity = this.ctx.sessionProjections
-                .snapshot(agent.session, ['subagent'])
-                .values.subagent;
+            const snapshot = this.ctx.sessionProjections.getProjections(agent.session, ['subagent']);
+            // A stopped subagent unit fails the ownership check as its own fold did.
+            if ('error' in snapshot)
+                throw snapshot.error;
+            const identity = snapshot.values.subagent;
             if (identity?.mode !== 'continuable'
                 || !agent.session.isOwnSeq(identity.seq)) {
                 throw apiSessionSubagentOwnershipError(request.sessionId);
@@ -554,7 +585,8 @@ export class SessionCommandController {
     async forkWorkspace(source) {
         const workspaces = this.ctx.workspaceRegistry.list();
         const direct = workspaces.find(workspace => workspace.sessionIds.includes(source.id));
-        if (direct !== undefined || source.origin !== 'subagent')
+        // A subagent or side child that is not attached itself belongs with its creator's Workspace.
+        if (direct !== undefined || source.parentSession === undefined)
             return direct;
         const lineage = await this.ctx.sessionQuery.traceSession(source.id);
         for (const ancestor of lineage.ancestors) {

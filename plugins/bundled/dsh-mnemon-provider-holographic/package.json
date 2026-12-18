@@ -1,6 +1,6 @@
 {
   "name": "dsh-mnemon-provider-holographic",
-  "version": "0.5.7",
+  "version": "0.5.12",
   "description": "Holographic Provider child for the Memory Spaces Source.",
   "license": "MIT",
   "type": "module",
@@ -29,12 +29,12 @@
     "verify": "pnpm typecheck && pnpm test && pnpm build"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/cordis": "^4.0.1 || >=4.2.0-alpha.1 <5.0.0-0",
     "dsh-mnemon-source-memory-spaces": "^0.5.1"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "dsh-mnemon-source-memory-spaces": "^0.5.23",
+    "dsh-mnemon-source-memory-spaces": "^0.5.41",
     "tsdown": "^0.22.0",
     "typescript": "^5.9.0",
     "vitest": "^3.2.0"

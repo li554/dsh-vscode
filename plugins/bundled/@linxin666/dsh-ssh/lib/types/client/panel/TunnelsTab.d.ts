@@ -1,19 +1,12 @@
 import type { SshApi } from '../api.ts';
 import type { TunnelInfo } from '../../protocol.ts';
-/** Live-tunnel polling interval while the tab and page are visible (ms). */
 export declare const TUNNEL_POLL_MS = 5000;
-/**
- * Return `next` only when the tunnel list changed in a user-visible way
- * (identity, ordering or any renderable field), else `null` so a poll tick
- * with no real change keeps the previous reference and React skips the
- * re-render. `prev === null` (first load) always accepts the list.
- */
+/** Return `next` only for a user-visible change so an unchanged poll keeps the previous reference. */
 export declare function diffTunnels(prev: TunnelInfo[] | null, next: TunnelInfo[]): TunnelInfo[] | null;
-/** Tunnels tab props. */
 export interface TunnelsTabProps {
     api: SshApi;
-    /** Pause automatic reads while the owning panel is closed, preserving form state. */
+    /** Pause polling while the panel is closed without discarding form state. */
     active?: boolean;
+    onTunnelsChange?: (tunnels: readonly TunnelInfo[]) => void;
 }
-/** The tunnels tab. */
-export declare function TunnelsTab({ api, active }: TunnelsTabProps): import("react").JSX.Element;
+export declare function TunnelsTab({ api, active, onTunnelsChange }: TunnelsTabProps): import("react").JSX.Element;

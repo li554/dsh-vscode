@@ -350,6 +350,8 @@ export function createFauxCore(options) {
         cost: definition.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: definition.contextWindow ?? 128000,
         maxTokens: definition.maxTokens ?? 16384,
+        rank: definition.rank,
+        label: definition.label,
     }));
     const resolveResponse = async (step, context, streamOptions, requestModel) => {
         const resolved = typeof step === "function" ? await step(context, streamOptions, state, requestModel) : step;

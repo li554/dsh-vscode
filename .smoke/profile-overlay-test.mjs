@@ -1,8 +1,9 @@
 // Verifies the extension's `--patch` profile overlay end to end.
 //
 // Three things have to hold, and each has failed in some tool at some point:
-//   1. the extension materializes the overlay (the standing directory-picker
-//      browse pin and the built-in sidebar browser) into a valid overlay file;
+//   1. the extension materializes the overlay (the built-in sidebar browser;
+//      the 0.3 adaptive directory-picker is patched in the vendor tree) into a
+//      valid overlay file;
 //   2. dsh actually COMPOSES that overlay onto the profile (proved with
 //      --dump-config, not by assuming the flag works);
 //   3. the user's own <profile>/cordis.patch.yml is never rewritten.
@@ -104,11 +105,9 @@ const ext = require(path.join(ROOT, "src", "extension.js"));
   console.log("\n1. the extension materialized the overlay");
   check("overlay file written", fs.existsSync(overlay), overlay);
   const text = fs.existsSync(overlay) ? fs.readFileSync(overlay, "utf8") : "";
-  // The standing body: the browse directory-picker pin (replaces the old
-  // SSH_CONNECTION fake-ssh hack, which also emptied /open-in-app/apps).
-  check("disables the adaptive directory-picker row", /^- id: directory-picker$[\s\S]*^  disabled: true$/m.test(text));
-  check("mounts the browse host backend", text.includes("@deepseek-ai/dsh-host-directory-picker-browse"));
-  check("mounts the browse client surface", text.includes("@deepseek-ai/dsh-client-ui-directory-picker-browse"));
+  // DSH 0.3 mounts the adaptive directory-picker backend itself; the old
+  // overlay pin must be gone (it would duplicate directoryPicker services).
+  check("no adaptive directory-picker override in the overlay", !/^- id: directory-picker$/m.test(text) && !text.includes("dsh-host-directory-picker") && !text.includes("dsh-client-ui-directory-picker"));
   check("enables the built-in sidebar browser", /^- id: ui-sidebar-browser$\n  disabled: false$/m.test(text));
   check("overlay mentions no retired modlens plugin", !text.toLowerCase().includes("modlens"));
 
@@ -140,21 +139,19 @@ const ext = require(path.join(ROOT, "src", "extension.js"));
   const out = dump.out;
   check("--dump-config succeeded", dump.status === 0, `exit ${dump.status}: ${out.slice(-300)}`);
   check("composed config carries no retired modlens plugin", !out.toLowerCase().includes("modlens"));
-  // The standing picker pin must land in the composed config too.
-  check("directory-picker (auto) is disabled", /id: directory-picker\s+name: '@deepseek-ai\/dsh-host-directory-picker-auto'\s+disabled: true/.test(out));
-  check("browse host backend mounted", out.includes("@deepseek-ai/dsh-host-directory-picker-browse"));
-  check("browse client surface mounted", out.includes("@deepseek-ai/dsh-client-ui-directory-picker-browse"));
+  // The adaptive directory-picker row comes from the platform bundle itself.
+  check("directory-picker (auto) is present and enabled", /id: directory-picker\s+name: '@deepseek-ai\/dsh-host-directory-picker-auto'/.test(out) && !/id: directory-picker\s+name: '@deepseek-ai\/dsh-host-directory-picker-auto'\s+disabled: true/.test(out));
+  check("both directory-picker surfaces are declared by the platform", out.includes("@deepseek-ai/dsh-client-ui-directory-picker-browse") && out.includes("@deepseek-ai/dsh-client-ui-directory-picker-native"));
   check("sidebar browser is enabled", /id: ui-sidebar-browser\s+name: '@deepseek-ai\/dsh-client-ui-sidebar-browser'\s+disabled: false/.test(out));
 
-  // The overlay INTENTIONALLY adds exactly the browse pair and must not disturb
-  // any other row. A patch list row with a bare `id` could have been read as a
-  // top-level entry and re-composed the tree, which would unmount every other
-  // bundled plugin while this test still passed.
+  // The overlay must not add or remove any plugin rows: it only toggles the
+  // existing browser row. A patch row with a bare `id` could otherwise have
+  // re-composed the tree and unmounted every other plugin while still passing.
   const rowNames = (text) => new Set([...text.matchAll(/name:\s*'?([@a-z0-9._/-]+)'?/gi)].map((m) => m[1]));
   const withRows = rowNames(out);
   const withoutRows = rowNames(without.out);
   const added = [...withRows].filter((n) => !withoutRows.has(n));
-  check("the overlay adds only the browse pair", added.length === 2 && added.includes("@deepseek-ai/dsh-host-directory-picker-browse") && added.includes("@deepseek-ai/dsh-client-ui-directory-picker-browse"), "added: " + added.join(", "));
+  check("the overlay adds no rows", added.length === 0, "added: " + added.join(", "));
   const lost = [...withoutRows].filter((n) => !withRows.has(n));
   check("the overlay drops no rows", lost.length === 0, "missing: " + lost.slice(0, 8).join(", "));
   for (const plugin of ["dsh-rewind-plugin", "dsh-client-auto-continue"]) {

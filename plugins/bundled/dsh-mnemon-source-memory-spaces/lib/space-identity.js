@@ -2,61 +2,19 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 //#region src/mnemon-store-identity.ts
-/**
-* What a Mnemon store holds, as opposed to how it was used, and the merge of two versions of one.
-* The public `./space-identity` entry exposes it; its limits and test hooks stay here.
-*
-* Mnemon writes to a space whenever it is read: a recall, search or show raises
-* `access_count`, stamps `last_accessed_at` and logs the read in `oplog`. Two machines
-* that only read the same space therefore never hold the same `mnemon.db` bytes, and a
-* merge that compares bytes kept the other machine's space as a new one on every sync,
-* doubling the spaces each round (#370). Spaces are compared by their content instead:
-* every table, column and row, the edges included, except the usage columns, the read log
-* and the derived embedding and effective importance. An edge is the two memories it links
-* and its type, its table's key: a merge of spaces or a new link writes its weight, note and
-* time again, so the same edge with other values is still the same edge (#391). A memory's
-* update time is left out too: filling in its vector or keeping it from pruning moves it, while
-* an edit or a forget changes what is compared.
-*
-* Rows are compared by their columns in name order, so the order a table declares them in
-* does not matter. One version contains another when it holds every row of it. Two versions
-* of one space merge by adding to this machine's database the rows only the other holds:
-* this machine's rows, read counts, read log and schema stay as they are, and the result holds
-* the memories of both; an edge both hold keeps this machine's values. A row both sides hold
-* differently, a memory edited or forgotten on one of them, refuses the merge, and the caller
-* keeps a copy instead.
-*
-* It needs `node:sqlite` (Node 22.13, 23.4 and later). Without it, for bytes that are not a
-* readable database, for a database with a virtual table, or past the row limits, the identity
-* is the bytes' digest, and such a store contains and merges with no other, so a caller keeps
-* both versions rather than losing a memory.
-*/
-/** Written by reading a space: the read log. */
 const USAGE_TABLES = /* @__PURE__ */ new Set(["oplog"]);
-/** Written by reading a space, or derived from what it holds. */
 const USAGE_COLUMNS = /* @__PURE__ */ new Set([
 	"access_count",
 	"last_accessed_at",
 	"effective_importance",
 	"embedding"
 ]);
-/**
-* Values a row carries beside what it holds, which Mnemon writes again without changing that
-* (#391): an edge is its key, and an import or a new link writes its weight, note and time
-* again; a memory's update time moves when its vector is filled in or it is kept from pruning.
-*/
 const ROW_VALUES = /* @__PURE__ */ new Map([["edges", /* @__PURE__ */ new Set([
 	"weight",
 	"metadata",
 	"created_at"
 ])], ["insights", /* @__PURE__ */ new Set(["updated_at"])]]);
 const SCRATCH_PREFIX = ".dsh-space-identity-";
-/**
-* Past this many rows a store is compared by its bytes, and past the second limit, counted over
-* all of one identity's reads, so is every store it reads after that. Its caller may hold a lock
-* while it compares, so a crafted database must not take long: 120,000 real rows read in about
-* 0.4 s.
-*/
 const IDENTITY_MAX_ROWS = 5e5;
 const MERGE_MAX_ROWS = 2e6;
 function sqlite() {
@@ -69,14 +27,12 @@ function sqlite() {
 function quote(name) {
 	return "\"" + name.replaceAll("\"", "\"\"") + "\"";
 }
-/** A cell as JSON that keeps SQLite's types apart: 1, 1.0, '1', x'01' and NULL all differ. */
 function cell(value) {
 	if (value instanceof Uint8Array) return { blob: Buffer.from(value).toString("base64") };
 	if (typeof value === "bigint") return { integer: String(value) };
 	if (typeof value === "number") return { real: Object.is(value, -0) ? "-0" : String(value) };
 	return value;
 }
-/** 128 bits of a row's digest: enough to tell rows apart, half the memory of the whole digest. */
 function rowDigest(columns, row) {
 	return createHash("sha256").update(JSON.stringify(columns.map((column) => cell(row[column])))).digest("base64").slice(0, 22);
 }
@@ -86,7 +42,6 @@ function digest(bytes) {
 function sameBytes(left, right) {
 	return left === right || Buffer.from(left.buffer, left.byteOffset, left.byteLength).equals(right);
 }
-/** Cleanup never fails a merge: a copy another process holds open is swept by the next one. */
 function remove(path) {
 	try {
 		rmSync(path, {
@@ -96,11 +51,6 @@ function remove(path) {
 		});
 	} catch {}
 }
-/**
-* Reads what each database holds once, and merges two of them. Make one per comparison or merge
-* and dispose of it at the end. A process that stopped midway leaves its copies behind; the next
-* identity on the same parent sweeps them before it makes its own.
-*/
 var MnemonStoreIdentity = class {
 	parent;
 	scratch;
@@ -109,7 +59,6 @@ var MnemonStoreIdentity = class {
 	module;
 	maxRows;
 	remaining;
-	/** `parent` holds the short-lived copies a database is read from. */
 	constructor(parent, options = {}) {
 		this.parent = parent;
 		this.module = options.sqlite ?? sqlite;
@@ -119,7 +68,6 @@ var MnemonStoreIdentity = class {
 	of(bytes) {
 		return this.contents(bytes)?.identity ?? "bytes:" + digest(bytes);
 	}
-	/** Whether `outer` holds every row `inner` holds; `outer` may have columns `inner` lacks. */
 	contains(outer, inner) {
 		if (sameBytes(outer, inner)) return true;
 		const whole = this.contents(outer);
@@ -132,11 +80,6 @@ var MnemonStoreIdentity = class {
 		}
 		return true;
 	}
-	/**
-	* `local` with the rows only `incoming` holds added to it, or undefined when the two cannot
-	* merge: a row both hold differently, a table or column `local` lacks, or a database that
-	* cannot be read. `local` itself comes back when it already holds everything.
-	*/
 	merge(local, incoming) {
 		if (sameBytes(local, incoming)) return local;
 		const mine = this.contents(local);
@@ -212,7 +155,6 @@ var MnemonStoreIdentity = class {
 		this.known.set(bytes, contents ?? null);
 		return contents;
 	}
-	/** The digests of a table's rows over `columns`, which may leave out columns the table has. */
 	rowsOn(bytes, contents, name, columns) {
 		const table = contents.tables.get(name);
 		if (table === void 0 || !columns.every((column) => table.columns.includes(column))) return void 0;
@@ -247,7 +189,6 @@ var MnemonStoreIdentity = class {
 		}
 		return this.scratch;
 	}
-	/** A connection to a private copy, refused when the copy is missing or empty rather than created. */
 	open(module, path, readOnly) {
 		if (!existsSync(path)) return void 0;
 		const database = new module.DatabaseSync(path, { readOnly });
@@ -328,35 +269,20 @@ var MnemonStoreIdentity = class {
 };
 //#endregion
 //#region src/space-identity.ts
-/**
-* Whether two copies of a Mnemon Native space hold the same memories, and the merge of two
-* versions of one (#370, #391). Reading a space changes its bytes, so copies are compared by what
-* they hold; mnemon-store-identity.ts says exactly what that is. Node-only: it reads stores with
-* `node:sqlite` where Node has it and compares bytes where it does not.
-*/
 var MemorySpaceIdentity = class {
 	#identity;
-	/** `parent` holds the short-lived copies a store is read from; dispose of the identity when done. */
 	constructor(parent) {
 		this.#identity = new MnemonStoreIdentity(parent);
 	}
-	/** The store's content identity, or the digest of its bytes when its content cannot be read. */
 	of(bytes) {
 		return this.#identity.of(bytes);
 	}
-	/** Whether `outer` holds every row `inner` holds; `outer` may have columns `inner` lacks. */
 	contains(outer, inner) {
 		return this.#identity.contains(outer, inner);
 	}
-	/**
-	* `local` with the rows only `incoming` holds added to it, or undefined when the two cannot
-	* merge: a row both hold differently, a table or column `local` lacks, or a store that cannot
-	* be read. `local` itself comes back when it already holds everything.
-	*/
 	merge(local, incoming) {
 		return this.#identity.merge(local, incoming);
 	}
-	/** Remove the short-lived copies the identity made. */
 	dispose() {
 		this.#identity.dispose();
 	}

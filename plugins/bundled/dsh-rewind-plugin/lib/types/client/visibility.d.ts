@@ -64,7 +64,7 @@ export declare function installChatViewVisibility(ctx: VisibilityContext): void;
 export declare class RewindVisibilityBuilder implements BuilderLike {
     private readonly inner;
     private originals;
-    private commands;
+    private markers;
     private byTurn;
     private turnProcess;
     private derived;

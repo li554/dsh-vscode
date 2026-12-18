@@ -1,12 +1,7 @@
-import { t as descriptor } from "./descriptor-BxGaZkfv.js";
+import { t as descriptor } from "./descriptor-GWBu6pDl.js";
 import { HttpMemoryProvider, MEMORY_SPACE_PROVIDER_API_VERSION, defineMemorySpaceProvider, defineMemorySpaceProviderDefinition, firstArray, jsonArray, jsonNumber, jsonObject, jsonString } from "dsh-mnemon-source-memory-spaces/provider-sdk";
 import { randomUUID } from "node:crypto";
 //#region src/driver.ts
-/**
-* An entity name without the note Hindsight may append in parentheses, `Alice (person)`. The same
-* result as removing /\s*\([^)]*\)\s*$/u, in one pass: that pattern took quadratic time on a
-* name of many "(" without a ")", and the name comes from the server.
-*/
 function withoutTrailingNote(entry) {
 	const trimmed = entry.trimEnd();
 	if (!trimmed.endsWith(")")) return entry.trim();
@@ -192,15 +187,35 @@ var HindsightProvider = class extends HttpMemoryProvider {
 	}
 	async related(body, id, depth, _edge, signal) {
 		const graph = await this.graph(body, signal);
-		let frontier = /* @__PURE__ */ new Set([id]);
-		const visited = /* @__PURE__ */ new Set([id]);
-		for (let level = 0; level < depth; level += 1) {
-			const next = /* @__PURE__ */ new Set();
-			for (const edge of graph.edges) {
-				if (frontier.has(edge.sourceId) && !visited.has(edge.targetId)) next.add(edge.targetId);
-				if (frontier.has(edge.targetId) && !visited.has(edge.sourceId)) next.add(edge.sourceId);
+		if (depth <= 0 || graph.edges.length === 0) return [];
+		const adjacency = /* @__PURE__ */ new Map();
+		for (const edge of graph.edges) {
+			const { sourceId, targetId } = edge;
+			let fromNeighbors = adjacency.get(sourceId);
+			if (fromNeighbors === void 0) {
+				fromNeighbors = [];
+				adjacency.set(sourceId, fromNeighbors);
 			}
-			for (const value of next) visited.add(value);
+			fromNeighbors.push(targetId);
+			let toNeighbors = adjacency.get(targetId);
+			if (toNeighbors === void 0) {
+				toNeighbors = [];
+				adjacency.set(targetId, toNeighbors);
+			}
+			toNeighbors.push(sourceId);
+		}
+		let frontier = [id];
+		const visited = /* @__PURE__ */ new Set([id]);
+		for (let level = 0; level < depth && frontier.length > 0; level += 1) {
+			const next = [];
+			for (const current of frontier) {
+				const neighbors = adjacency.get(current);
+				if (neighbors === void 0) continue;
+				for (const neighbor of neighbors) if (!visited.has(neighbor)) {
+					visited.add(neighbor);
+					next.push(neighbor);
+				}
+			}
 			frontier = next;
 		}
 		return graph.nodes.filter((node) => node.id !== id && visited.has(node.id)).map(({ color: _color, ...node }) => node);
@@ -264,7 +279,7 @@ const definition = defineMemorySpaceProviderDefinition({
 		kind: "provider",
 		typeId: descriptor.id,
 		packageName: "dsh-mnemon-provider-hindsight",
-		version: "0.5.7",
+		version: "0.5.11",
 		label: descriptor.label,
 		icon: descriptor.icon,
 		summary: descriptor.summary,

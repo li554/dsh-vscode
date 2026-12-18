@@ -1,6 +1,10 @@
-/** `rewind` namespace dictionaries for the client plugin. */
+/** `dsh-rewind` namespace dictionaries for the client plugin. */
 /** English dictionary — the canonical key set (the harness fallback language). */
 export declare const en: {
+    'command.rewindLabel': string;
+    'command.undoLabel': string;
+    'command.description': string;
+    'command.undoDescription': string;
     'button.title': string;
     'button.aria': string;
     'button.retract.aria': string;
@@ -11,6 +15,7 @@ export declare const en: {
     'popover.both': string;
     'popover.both.hint': string;
     'popover.checking': string;
+    'popover.check.timeout': string;
     'popover.noChanges': string;
     'popover.backupDisabled': string;
     'popover.impact.loading': string;
@@ -19,6 +24,13 @@ export declare const en: {
     'popover.impact.restore': string;
     'popover.impact.delete': string;
     'popover.confirm': string;
+    'error.head-changed': string;
+    'error.turn-running': string;
+    'error.commit-in-flight': string;
+    'error.internal': string;
+    'files.unavailable': string;
+    'files.unavailable.no-checkpoint': string;
+    'files.unavailable.store-unsupported': string;
     'popover.back': string;
     'popover.retract.title': string;
     'popover.retract.target': string;
@@ -41,12 +53,12 @@ export declare const en: {
     'cleanup.readonly': string;
     'cleanup.unavailable': string;
 };
-/** The rewind namespace key union. */
+/** The dsh-rewind namespace key union. */
 export type RewindKey = keyof typeof en;
 declare module '@deepseek-ai/dsh-client-ui-slots' {
     interface LocaleNamespaceMap {
         /** The in-place rewind controls' copy. */
-        rewind: RewindKey;
+        'dsh-rewind': RewindKey;
     }
 }
 /** Chinese dictionary, checked complete against the en key set. */
@@ -70,6 +82,10 @@ export declare const pt: Record<RewindKey, string>;
  */
 export declare const CLIENT_DICTS: {
     en: {
+        'command.rewindLabel': string;
+        'command.undoLabel': string;
+        'command.description': string;
+        'command.undoDescription': string;
         'button.title': string;
         'button.aria': string;
         'button.retract.aria': string;
@@ -80,6 +96,7 @@ export declare const CLIENT_DICTS: {
         'popover.both': string;
         'popover.both.hint': string;
         'popover.checking': string;
+        'popover.check.timeout': string;
         'popover.noChanges': string;
         'popover.backupDisabled': string;
         'popover.impact.loading': string;
@@ -88,6 +105,13 @@ export declare const CLIENT_DICTS: {
         'popover.impact.restore': string;
         'popover.impact.delete': string;
         'popover.confirm': string;
+        'error.head-changed': string;
+        'error.turn-running': string;
+        'error.commit-in-flight': string;
+        'error.internal': string;
+        'files.unavailable': string;
+        'files.unavailable.no-checkpoint': string;
+        'files.unavailable.store-unsupported': string;
         'popover.back': string;
         'popover.retract.title': string;
         'popover.retract.target': string;
@@ -110,11 +134,11 @@ export declare const CLIENT_DICTS: {
         'cleanup.readonly': string;
         'cleanup.unavailable': string;
     };
-    zh: Record<"backup.off" | "backup.on" | "backup.title" | "button.aria" | "button.retract.aria" | "button.title" | "cleanup.auto" | "cleanup.auto.off" | "cleanup.auto.on" | "cleanup.invalid" | "cleanup.maxAge" | "cleanup.maxAge.hint" | "cleanup.overridden" | "cleanup.readonly" | "cleanup.reset" | "cleanup.save" | "cleanup.saveFailed" | "cleanup.saving" | "cleanup.unavailable" | "popover.back" | "popover.backupDisabled" | "popover.both" | "popover.both.hint" | "popover.cancel" | "popover.chat" | "popover.chat.hint" | "popover.checking" | "popover.confirm" | "popover.impact.delete" | "popover.impact.failed" | "popover.impact.loading" | "popover.impact.none" | "popover.impact.restore" | "popover.noChanges" | "popover.noText" | "popover.retract.hint" | "popover.retract.target" | "popover.retract.title" | "popover.title", string>;
-    ja: Record<"backup.off" | "backup.on" | "backup.title" | "button.aria" | "button.retract.aria" | "button.title" | "cleanup.auto" | "cleanup.auto.off" | "cleanup.auto.on" | "cleanup.invalid" | "cleanup.maxAge" | "cleanup.maxAge.hint" | "cleanup.overridden" | "cleanup.readonly" | "cleanup.reset" | "cleanup.save" | "cleanup.saveFailed" | "cleanup.saving" | "cleanup.unavailable" | "popover.back" | "popover.backupDisabled" | "popover.both" | "popover.both.hint" | "popover.cancel" | "popover.chat" | "popover.chat.hint" | "popover.checking" | "popover.confirm" | "popover.impact.delete" | "popover.impact.failed" | "popover.impact.loading" | "popover.impact.none" | "popover.impact.restore" | "popover.noChanges" | "popover.noText" | "popover.retract.hint" | "popover.retract.target" | "popover.retract.title" | "popover.title", string>;
-    es: Record<"backup.off" | "backup.on" | "backup.title" | "button.aria" | "button.retract.aria" | "button.title" | "cleanup.auto" | "cleanup.auto.off" | "cleanup.auto.on" | "cleanup.invalid" | "cleanup.maxAge" | "cleanup.maxAge.hint" | "cleanup.overridden" | "cleanup.readonly" | "cleanup.reset" | "cleanup.save" | "cleanup.saveFailed" | "cleanup.saving" | "cleanup.unavailable" | "popover.back" | "popover.backupDisabled" | "popover.both" | "popover.both.hint" | "popover.cancel" | "popover.chat" | "popover.chat.hint" | "popover.checking" | "popover.confirm" | "popover.impact.delete" | "popover.impact.failed" | "popover.impact.loading" | "popover.impact.none" | "popover.impact.restore" | "popover.noChanges" | "popover.noText" | "popover.retract.hint" | "popover.retract.target" | "popover.retract.title" | "popover.title", string>;
-    fr: Record<"backup.off" | "backup.on" | "backup.title" | "button.aria" | "button.retract.aria" | "button.title" | "cleanup.auto" | "cleanup.auto.off" | "cleanup.auto.on" | "cleanup.invalid" | "cleanup.maxAge" | "cleanup.maxAge.hint" | "cleanup.overridden" | "cleanup.readonly" | "cleanup.reset" | "cleanup.save" | "cleanup.saveFailed" | "cleanup.saving" | "cleanup.unavailable" | "popover.back" | "popover.backupDisabled" | "popover.both" | "popover.both.hint" | "popover.cancel" | "popover.chat" | "popover.chat.hint" | "popover.checking" | "popover.confirm" | "popover.impact.delete" | "popover.impact.failed" | "popover.impact.loading" | "popover.impact.none" | "popover.impact.restore" | "popover.noChanges" | "popover.noText" | "popover.retract.hint" | "popover.retract.target" | "popover.retract.title" | "popover.title", string>;
-    de: Record<"backup.off" | "backup.on" | "backup.title" | "button.aria" | "button.retract.aria" | "button.title" | "cleanup.auto" | "cleanup.auto.off" | "cleanup.auto.on" | "cleanup.invalid" | "cleanup.maxAge" | "cleanup.maxAge.hint" | "cleanup.overridden" | "cleanup.readonly" | "cleanup.reset" | "cleanup.save" | "cleanup.saveFailed" | "cleanup.saving" | "cleanup.unavailable" | "popover.back" | "popover.backupDisabled" | "popover.both" | "popover.both.hint" | "popover.cancel" | "popover.chat" | "popover.chat.hint" | "popover.checking" | "popover.confirm" | "popover.impact.delete" | "popover.impact.failed" | "popover.impact.loading" | "popover.impact.none" | "popover.impact.restore" | "popover.noChanges" | "popover.noText" | "popover.retract.hint" | "popover.retract.target" | "popover.retract.title" | "popover.title", string>;
-    ru: Record<"backup.off" | "backup.on" | "backup.title" | "button.aria" | "button.retract.aria" | "button.title" | "cleanup.auto" | "cleanup.auto.off" | "cleanup.auto.on" | "cleanup.invalid" | "cleanup.maxAge" | "cleanup.maxAge.hint" | "cleanup.overridden" | "cleanup.readonly" | "cleanup.reset" | "cleanup.save" | "cleanup.saveFailed" | "cleanup.saving" | "cleanup.unavailable" | "popover.back" | "popover.backupDisabled" | "popover.both" | "popover.both.hint" | "popover.cancel" | "popover.chat" | "popover.chat.hint" | "popover.checking" | "popover.confirm" | "popover.impact.delete" | "popover.impact.failed" | "popover.impact.loading" | "popover.impact.none" | "popover.impact.restore" | "popover.noChanges" | "popover.noText" | "popover.retract.hint" | "popover.retract.target" | "popover.retract.title" | "popover.title", string>;
-    pt: Record<"backup.off" | "backup.on" | "backup.title" | "button.aria" | "button.retract.aria" | "button.title" | "cleanup.auto" | "cleanup.auto.off" | "cleanup.auto.on" | "cleanup.invalid" | "cleanup.maxAge" | "cleanup.maxAge.hint" | "cleanup.overridden" | "cleanup.readonly" | "cleanup.reset" | "cleanup.save" | "cleanup.saveFailed" | "cleanup.saving" | "cleanup.unavailable" | "popover.back" | "popover.backupDisabled" | "popover.both" | "popover.both.hint" | "popover.cancel" | "popover.chat" | "popover.chat.hint" | "popover.checking" | "popover.confirm" | "popover.impact.delete" | "popover.impact.failed" | "popover.impact.loading" | "popover.impact.none" | "popover.impact.restore" | "popover.noChanges" | "popover.noText" | "popover.retract.hint" | "popover.retract.target" | "popover.retract.title" | "popover.title", string>;
+    zh: Record<"backup.off" | "backup.on" | "backup.title" | "button.aria" | "button.retract.aria" | "button.title" | "cleanup.auto" | "cleanup.auto.off" | "cleanup.auto.on" | "cleanup.invalid" | "cleanup.maxAge" | "cleanup.maxAge.hint" | "cleanup.overridden" | "cleanup.readonly" | "cleanup.reset" | "cleanup.save" | "cleanup.saveFailed" | "cleanup.saving" | "cleanup.unavailable" | "command.description" | "command.rewindLabel" | "command.undoDescription" | "command.undoLabel" | "error.commit-in-flight" | "error.head-changed" | "error.internal" | "error.turn-running" | "files.unavailable" | "files.unavailable.no-checkpoint" | "files.unavailable.store-unsupported" | "popover.back" | "popover.backupDisabled" | "popover.both" | "popover.both.hint" | "popover.cancel" | "popover.chat" | "popover.chat.hint" | "popover.check.timeout" | "popover.checking" | "popover.confirm" | "popover.impact.delete" | "popover.impact.failed" | "popover.impact.loading" | "popover.impact.none" | "popover.impact.restore" | "popover.noChanges" | "popover.noText" | "popover.retract.hint" | "popover.retract.target" | "popover.retract.title" | "popover.title", string>;
+    ja: Record<"backup.off" | "backup.on" | "backup.title" | "button.aria" | "button.retract.aria" | "button.title" | "cleanup.auto" | "cleanup.auto.off" | "cleanup.auto.on" | "cleanup.invalid" | "cleanup.maxAge" | "cleanup.maxAge.hint" | "cleanup.overridden" | "cleanup.readonly" | "cleanup.reset" | "cleanup.save" | "cleanup.saveFailed" | "cleanup.saving" | "cleanup.unavailable" | "command.description" | "command.rewindLabel" | "command.undoDescription" | "command.undoLabel" | "error.commit-in-flight" | "error.head-changed" | "error.internal" | "error.turn-running" | "files.unavailable" | "files.unavailable.no-checkpoint" | "files.unavailable.store-unsupported" | "popover.back" | "popover.backupDisabled" | "popover.both" | "popover.both.hint" | "popover.cancel" | "popover.chat" | "popover.chat.hint" | "popover.check.timeout" | "popover.checking" | "popover.confirm" | "popover.impact.delete" | "popover.impact.failed" | "popover.impact.loading" | "popover.impact.none" | "popover.impact.restore" | "popover.noChanges" | "popover.noText" | "popover.retract.hint" | "popover.retract.target" | "popover.retract.title" | "popover.title", string>;
+    es: Record<"backup.off" | "backup.on" | "backup.title" | "button.aria" | "button.retract.aria" | "button.title" | "cleanup.auto" | "cleanup.auto.off" | "cleanup.auto.on" | "cleanup.invalid" | "cleanup.maxAge" | "cleanup.maxAge.hint" | "cleanup.overridden" | "cleanup.readonly" | "cleanup.reset" | "cleanup.save" | "cleanup.saveFailed" | "cleanup.saving" | "cleanup.unavailable" | "command.description" | "command.rewindLabel" | "command.undoDescription" | "command.undoLabel" | "error.commit-in-flight" | "error.head-changed" | "error.internal" | "error.turn-running" | "files.unavailable" | "files.unavailable.no-checkpoint" | "files.unavailable.store-unsupported" | "popover.back" | "popover.backupDisabled" | "popover.both" | "popover.both.hint" | "popover.cancel" | "popover.chat" | "popover.chat.hint" | "popover.check.timeout" | "popover.checking" | "popover.confirm" | "popover.impact.delete" | "popover.impact.failed" | "popover.impact.loading" | "popover.impact.none" | "popover.impact.restore" | "popover.noChanges" | "popover.noText" | "popover.retract.hint" | "popover.retract.target" | "popover.retract.title" | "popover.title", string>;
+    fr: Record<"backup.off" | "backup.on" | "backup.title" | "button.aria" | "button.retract.aria" | "button.title" | "cleanup.auto" | "cleanup.auto.off" | "cleanup.auto.on" | "cleanup.invalid" | "cleanup.maxAge" | "cleanup.maxAge.hint" | "cleanup.overridden" | "cleanup.readonly" | "cleanup.reset" | "cleanup.save" | "cleanup.saveFailed" | "cleanup.saving" | "cleanup.unavailable" | "command.description" | "command.rewindLabel" | "command.undoDescription" | "command.undoLabel" | "error.commit-in-flight" | "error.head-changed" | "error.internal" | "error.turn-running" | "files.unavailable" | "files.unavailable.no-checkpoint" | "files.unavailable.store-unsupported" | "popover.back" | "popover.backupDisabled" | "popover.both" | "popover.both.hint" | "popover.cancel" | "popover.chat" | "popover.chat.hint" | "popover.check.timeout" | "popover.checking" | "popover.confirm" | "popover.impact.delete" | "popover.impact.failed" | "popover.impact.loading" | "popover.impact.none" | "popover.impact.restore" | "popover.noChanges" | "popover.noText" | "popover.retract.hint" | "popover.retract.target" | "popover.retract.title" | "popover.title", string>;
+    de: Record<"backup.off" | "backup.on" | "backup.title" | "button.aria" | "button.retract.aria" | "button.title" | "cleanup.auto" | "cleanup.auto.off" | "cleanup.auto.on" | "cleanup.invalid" | "cleanup.maxAge" | "cleanup.maxAge.hint" | "cleanup.overridden" | "cleanup.readonly" | "cleanup.reset" | "cleanup.save" | "cleanup.saveFailed" | "cleanup.saving" | "cleanup.unavailable" | "command.description" | "command.rewindLabel" | "command.undoDescription" | "command.undoLabel" | "error.commit-in-flight" | "error.head-changed" | "error.internal" | "error.turn-running" | "files.unavailable" | "files.unavailable.no-checkpoint" | "files.unavailable.store-unsupported" | "popover.back" | "popover.backupDisabled" | "popover.both" | "popover.both.hint" | "popover.cancel" | "popover.chat" | "popover.chat.hint" | "popover.check.timeout" | "popover.checking" | "popover.confirm" | "popover.impact.delete" | "popover.impact.failed" | "popover.impact.loading" | "popover.impact.none" | "popover.impact.restore" | "popover.noChanges" | "popover.noText" | "popover.retract.hint" | "popover.retract.target" | "popover.retract.title" | "popover.title", string>;
+    ru: Record<"backup.off" | "backup.on" | "backup.title" | "button.aria" | "button.retract.aria" | "button.title" | "cleanup.auto" | "cleanup.auto.off" | "cleanup.auto.on" | "cleanup.invalid" | "cleanup.maxAge" | "cleanup.maxAge.hint" | "cleanup.overridden" | "cleanup.readonly" | "cleanup.reset" | "cleanup.save" | "cleanup.saveFailed" | "cleanup.saving" | "cleanup.unavailable" | "command.description" | "command.rewindLabel" | "command.undoDescription" | "command.undoLabel" | "error.commit-in-flight" | "error.head-changed" | "error.internal" | "error.turn-running" | "files.unavailable" | "files.unavailable.no-checkpoint" | "files.unavailable.store-unsupported" | "popover.back" | "popover.backupDisabled" | "popover.both" | "popover.both.hint" | "popover.cancel" | "popover.chat" | "popover.chat.hint" | "popover.check.timeout" | "popover.checking" | "popover.confirm" | "popover.impact.delete" | "popover.impact.failed" | "popover.impact.loading" | "popover.impact.none" | "popover.impact.restore" | "popover.noChanges" | "popover.noText" | "popover.retract.hint" | "popover.retract.target" | "popover.retract.title" | "popover.title", string>;
+    pt: Record<"backup.off" | "backup.on" | "backup.title" | "button.aria" | "button.retract.aria" | "button.title" | "cleanup.auto" | "cleanup.auto.off" | "cleanup.auto.on" | "cleanup.invalid" | "cleanup.maxAge" | "cleanup.maxAge.hint" | "cleanup.overridden" | "cleanup.readonly" | "cleanup.reset" | "cleanup.save" | "cleanup.saveFailed" | "cleanup.saving" | "cleanup.unavailable" | "command.description" | "command.rewindLabel" | "command.undoDescription" | "command.undoLabel" | "error.commit-in-flight" | "error.head-changed" | "error.internal" | "error.turn-running" | "files.unavailable" | "files.unavailable.no-checkpoint" | "files.unavailable.store-unsupported" | "popover.back" | "popover.backupDisabled" | "popover.both" | "popover.both.hint" | "popover.cancel" | "popover.chat" | "popover.chat.hint" | "popover.check.timeout" | "popover.checking" | "popover.confirm" | "popover.impact.delete" | "popover.impact.failed" | "popover.impact.loading" | "popover.impact.none" | "popover.impact.restore" | "popover.noChanges" | "popover.noText" | "popover.retract.hint" | "popover.retract.target" | "popover.retract.title" | "popover.title", string>;
 };

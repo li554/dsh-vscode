@@ -46,6 +46,18 @@ export declare function normalizeGuideRows(rows: number): number;
  */
 export declare function orderGuideEntries<T extends GuideLayoutEntry>(entries: readonly T[], order: readonly string[]): T[];
 /**
+ * Move one key one place in an explicit order. The move is a pure function of
+ * the order it is given, so the reorder dialog builds it from the CURRENT
+ * local order (not a render-time snapshot) — two presses inside one render
+ * must accumulate instead of computing the same next array twice (#1339).
+ * @param keys - the full order the move starts from.
+ * @param key - the card to move.
+ * @param delta - -1 for one place up, 1 for one place down.
+ * @returns the next order, or null when the key is absent or the move leaves
+ *   the list.
+ */
+export declare function moveGuideEntry(keys: readonly string[], key: string, delta: -1 | 1): string[] | null;
+/**
  * Resolve the cards one start page draws.
  *
  * Hidden cards are removed before the capacity check, so hiding a card never

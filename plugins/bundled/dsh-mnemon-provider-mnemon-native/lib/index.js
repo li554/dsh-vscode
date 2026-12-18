@@ -4,12 +4,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 //#region src/driver.ts
-/**
-* Output cap for the two whole-Store reads: the full readonly recall and the
-* HTML graph. Their size grows with the Store, not with a misbehaving command,
-* and a Store of about 1,000 insights already produces 3–9 MB (issue #320).
-* Every other command keeps the Source's 2 MiB default.
-*/
 const STORE_DUMP_MAX_OUTPUT_BYTES = 134217728;
 function record(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
@@ -71,7 +65,6 @@ function decodeJsString(value) {
 	if (typeof decoded !== "string") throw new Error("Mnemon viz contained an invalid string");
 	return decoded;
 }
-/** Parse the official Mnemon vis.js export without executing its HTML or loading its CDN script. */
 function parseMemoryGraph(html, now = /* @__PURE__ */ new Date()) {
 	const nodes = [];
 	const edges = [];
@@ -113,7 +106,6 @@ function commaList(values, label, limit) {
 	if (normalized.some((value) => value.includes(","))) throw new Error(`${label} values cannot contain commas`);
 	return normalized.length === 0 ? void 0 : normalized.join(",");
 }
-/** Native CLI data plane owned and independently testable by this Provider. */
 var MnemonNativeProvider = class {
 	runner;
 	config;
@@ -357,7 +349,6 @@ var MnemonNativeProvider = class {
 		}
 		return ordered;
 	}
-	/** Import entries as written, record their receipts and return what Mnemon pruned after it. */
 	async importExact(body, batch, ordered, signal) {
 		const temporary = mkdtempSync(join(tmpdir(), "dsh-mnemon-runtime-archive-"));
 		const draftPath = join(temporary, "memory-draft.json");
@@ -417,7 +408,6 @@ var MnemonNativeProvider = class {
 			});
 		}
 	}
-	/** One stored memory by exact id, read from a snapshot without touching access counts or the log. */
 	async get(body, id, signal) {
 		try {
 			return normalizeInsight(await this.runner.runJson([
@@ -478,7 +468,7 @@ const definition = defineMemorySpaceProviderDefinition({
 		kind: "provider",
 		typeId: descriptor.id,
 		packageName: "dsh-mnemon-provider-mnemon-native",
-		version: "0.5.11",
+		version: "0.5.13",
 		label: descriptor.label,
 		icon: descriptor.icon,
 		summary: descriptor.summary,

@@ -115,6 +115,8 @@ const plain = probe({});
 const hidden = probe({ windowsHide: true });
 if (plain.status !== 0 || hidden.status !== 0 || plain.out === "") {
   console.log("  SKIP powershell/Add-Type unavailable here, so the mechanism cannot be observed in this shell");
+} else if (plain.out === "NO_CONSOLE" && hidden.out === "NO_CONSOLE") {
+  console.log("  SKIP console-less parent shell: a plain spawn cannot inherit a console here; static checks and the sandbox path still apply");
 } else {
   check("a plain spawn is given a console", plain.out === "HAS_CONSOLE", plain.out);
   check("a windowsHide spawn is given none", hidden.out === "NO_CONSOLE", hidden.out);

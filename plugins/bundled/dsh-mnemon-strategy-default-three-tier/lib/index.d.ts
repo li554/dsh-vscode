@@ -1,7 +1,7 @@
 import * as projectionSDK from "dsh-mnemon/extension-sdk";
+import { MemoryAvailableSource, MemoryJsonValue, MemoryViewRequest, MemoryViewSpec } from "dsh-mnemon/contracts";
 import { Context } from "@deepseek-ai/cordis";
 //#region src/strategy.d.ts
-/** Pure View composition; no dependency on any Source implementation. */
 declare const DEFAULT_THREE_TIER_VIEW_STRATEGY: {
   createTurn: (view: projectionSDK.ComposableMemoryView) => projectionSDK.MemoryStrategyTurn;
   manifest: {
@@ -17,14 +17,16 @@ declare const DEFAULT_THREE_TIER_VIEW_STRATEGY: {
     extensionSlots: string[];
     workflows: ("idle-review" | "runtime-capacity")[];
   };
-  compose(request: projectionSDK.MemoryViewRequest, sources: readonly projectionSDK.MemoryAvailableSource[], contributions?: readonly projectionSDK.MemoryStrategyContribution[] | undefined): projectionSDK.MemoryViewSpec;
+  compose: (request: MemoryViewRequest, sources: readonly MemoryAvailableSource[], contributions?: readonly projectionSDK.MemoryStrategyContribution[]) => MemoryViewSpec;
 };
 //#endregion
 //#region src/index.d.ts
 declare const name = "dsh-mnemon-strategy-default-three-tier";
 declare const inject: string[];
-declare const memoryPlugin: import("dsh-mnemon/extension-sdk").MemoryPluginDescriptor;
-declare const memoryStrategyConfiguration: import("dsh-mnemon/extension-sdk").MemoryStrategyConfiguration;
-declare function apply(ctx: Context): void;
+declare const memoryPlugin: projectionSDK.MemoryPluginDescriptor;
+declare const memoryStrategyConfiguration: projectionSDK.MemoryStrategyConfiguration;
+declare function apply(ctx: Context, config?: {
+  routedSourceKeys?: string[];
+}): void;
 //#endregion
 export { DEFAULT_THREE_TIER_VIEW_STRATEGY, apply, inject, memoryPlugin, memoryStrategyConfiguration, name };

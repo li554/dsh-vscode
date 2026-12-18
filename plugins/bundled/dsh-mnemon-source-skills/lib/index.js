@@ -1,13 +1,59 @@
-import { a as SKILL_ROOT_KINDS, c as compareAutomaticSkillRuns, i as EVOLUTION_SIGNALS, l as skillCaseSignature, n as AUTO_ADOPTION_STAGES, o as SKILL_ROOT_RANK, r as DEFAULT_SKILLS_POLICY, t as AUTO_ADOPTION_REASONS } from "./contracts-CgBkFgJP.js";
+import { a as EVOLUTION_SIGNALS, c as SKILL_ROOT_RANK, d as skillDraftSignature, f as compareAutomaticSkillRuns, i as DEFAULT_SKILLS_POLICY, n as AUTO_ADOPTION_STAGES, o as MAX_SKILL_BYTES, p as skillCaseSignature, r as BUILTIN_SKILL_ROOT_KINDS, s as SKILL_ROOT_KINDS, t as AUTO_ADOPTION_REASONS, u as parseSkillDraftFiles } from "./contracts-CyN9F809.js";
 import { defineMemoryPlugin, defineMemorySource, installMemory, memoryConfigurationDigest, memoryInputRecord, memoryInputStringArray, memoryInputText, withMemoryStorageLock } from "dsh-mnemon/extension-sdk";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { COMPOSABLE_MEMORY_API_VERSION } from "dsh-mnemon/contracts";
 import { createHash, randomUUID } from "node:crypto";
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { parse } from "yaml";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, inflateRawSync } from "node:zlib";
+//#region src/creation-roots.ts
+function isAbsoluteSkillRootPath(value) {
+	if (value === "" || value.length > 2e3 || value.includes("\0")) return false;
+	if (value === "~" || value.startsWith("~/") || value.startsWith("~\\")) return true;
+	return isAbsolute(value);
+}
+function validateCreationConfig(value) {
+	if (value === void 0) return void 0;
+	if (value === null || typeof value !== "object" || !Array.isArray(value.create) || value.create.length === 0 || value.create.length > SKILL_ROOT_KINDS.length || value.create.some((root) => !SKILL_ROOT_KINDS.includes(root)) || new Set(value.create).size !== value.create.length || !value.create.includes(value.default)) throw new Error(`skillRoots requires 1..${SKILL_ROOT_KINDS.length} unique known create roots and a default included in create`);
+	let customRoot;
+	if (value.customRoot !== void 0) {
+		if (typeof value.customRoot !== "string") throw new Error("skillRoots.customRoot must be an absolute path string");
+		const trimmed = value.customRoot.trim();
+		if (trimmed !== "") {
+			if (!isAbsoluteSkillRootPath(trimmed)) throw new Error("skillRoots.customRoot must be an absolute path or start with ~/");
+			customRoot = trimmed;
+		}
+	}
+	if ((value.create.includes("custom") || value.default === "custom") && customRoot === void 0) throw new Error("skillRoots requires customRoot when custom is selected");
+	let customLinks;
+	if (value.customLinks !== void 0) {
+		if (!Array.isArray(value.customLinks) || value.customLinks.length > BUILTIN_SKILL_ROOT_KINDS.length || value.customLinks.some((root) => !BUILTIN_SKILL_ROOT_KINDS.includes(root)) || new Set(value.customLinks).size !== value.customLinks.length) throw new Error("skillRoots.customLinks requires unique built-in skill roots");
+		if (value.customLinks.length > 0) {
+			if (customRoot === void 0) throw new Error("skillRoots.customLinks requires customRoot");
+			customLinks = [...value.customLinks];
+		}
+	}
+	return {
+		...customRoot === void 0 ? {} : { customRoot },
+		...customLinks === void 0 ? {} : { customLinks },
+		create: [...value.create],
+		default: value.default
+	};
+}
+function creationChoices(config, catalog) {
+	const available = (root) => catalog.roots.some((entry) => entry.kind === root);
+	const roots = config.create.filter(available);
+	const fallback = config.default === "project-agents" ? "user-agents" : "user-dsh";
+	const selected = available(config.default) ? config.default : fallback;
+	if (!roots.includes(selected)) roots.push(selected);
+	return {
+		roots,
+		default: selected
+	};
+}
+//#endregion
 //#region src/auto-adoption-budget.ts
 function quotaSettings(limit, timeZone) {
 	if (!Number.isInteger(limit) || limit < 0 || limit > 100) throw new Error("Automatic adoption daily limit must be 0..100");
@@ -50,7 +96,6 @@ function quota(entries, now, limit, timeZone) {
 function inQuotaDay(entry, value) {
 	return dateIn(entry.at, value.timeZone) === value.date;
 }
-/** Three days cover a calendar day even after changing between extreme IANA offsets. */
 function retainedBudget(entries, now) {
 	return entries.filter((entry) => Date.parse(entry.at) >= now.getTime() - 2592e5);
 }
@@ -62,12 +107,11 @@ function readBudget(value) {
 }
 //#endregion
 //#region src/triage.ts
-/** Only admitted evidence counts. Signals and model-supplied reuse labels do not. */
 function triageSuggestion(suggestion, trajectories) {
 	const windows = /* @__PURE__ */ new Set();
 	const sessions = /* @__PURE__ */ new Set();
 	const steps = /* @__PURE__ */ new Set();
-	const known = new Map(trajectories.map((trajectory) => [trajectory.id, trajectory]));
+	const known = trajectories instanceof Map ? trajectories : new Map(trajectories.map((trajectory) => [trajectory.id, trajectory]));
 	for (const reference of suggestion.evidence) {
 		const trajectory = known.get(reference.trajectoryId);
 		if (trajectory === void 0) continue;
@@ -89,7 +133,6 @@ function triageSuggestion(suggestion, trajectories) {
 }
 //#endregion
 //#region src/fence.ts
-/** The same fence rules as `dsh-skill-filesystem`: `---` on the first line and on a later line of its own. */
 function splitFrontmatter(raw) {
 	const firstLineEnd = raw.indexOf("\n");
 	if (firstLineEnd < 0 || raw.slice(0, firstLineEnd).replace(/\r$/u, "") !== "---") return void 0;
@@ -110,11 +153,15 @@ function splitFrontmatter(raw) {
 }
 //#endregion
 //#region src/frontmatter.ts
-/** DSH's skill name rule, shared by the registry and the filesystem provider. */
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
-const MAX_SKILL_BYTES = 65536;
 function isSkillName(value) {
 	return value.length <= 64 && SKILL_NAME.test(value);
+}
+function frontmatterStringList(data, key) {
+	if (!Object.hasOwn(data, key)) return void 0;
+	const value = data[key];
+	const items = (typeof value === "string" ? [value] : Array.isArray(value) ? value : []).filter((entry) => typeof entry === "string").map((entry) => entry.trim()).filter(Boolean).slice(0, 20).map((entry) => entry.slice(0, 400));
+	return items.length === 0 ? void 0 : items;
 }
 function frontmatterBoolean(data, key) {
 	if (!Object.hasOwn(data, key)) return void 0;
@@ -132,10 +179,6 @@ function frontmatterBoolean(data, key) {
 	}
 	throw new Error(`frontmatter field "${key}" must be a boolean`);
 }
-/**
-* Parse a skill the way DSH does, so the page never lists a file DSH would
-* skip as if it were loaded: the reason is returned instead.
-*/
 function parseSkill(raw) {
 	let split;
 	let data;
@@ -151,7 +194,7 @@ function parseSkill(raw) {
 	const name = typeof fields.name === "string" && fields.name.length > 0 ? fields.name : void 0;
 	const description = typeof fields.description === "string" && fields.description.length > 0 ? fields.description : void 0;
 	if (name === void 0 || description === void 0) return { problem: "frontmatter requires name and description" };
-	if (!SKILL_NAME.test(name)) return { problem: `invalid skill name "${name}"` };
+	if (!isSkillName(name)) return { problem: `invalid skill name "${name}"` };
 	for (const [legacy, canonical] of [
 		["disableModelInvocation", "disable-model-invocation"],
 		["modelInvocable", "disable-model-invocation"],
@@ -166,10 +209,21 @@ function parseSkill(raw) {
 	} catch (error) {
 		return { problem: "invalid invocation frontmatter: " + (error instanceof Error ? error.message : String(error)) };
 	}
+	let evolutionDisabled;
+	try {
+		evolutionDisabled = frontmatterBoolean(fields, "disable-evolution") === true;
+	} catch (error) {
+		return { problem: "invalid evolution frontmatter: " + (error instanceof Error ? error.message : String(error)) };
+	}
+	const scope = frontmatterStringList(fields, "scope");
+	const outOfScope = frontmatterStringList(fields, "out-of-scope");
 	return { skill: {
 		name,
 		description,
 		invocation,
+		...evolutionDisabled ? { evolutionDisabled: true } : {},
+		...scope === void 0 ? {} : { scope },
+		...outOfScope === void 0 ? {} : { outOfScope },
 		...typeof fields.whenToUse === "string" && fields.whenToUse.length > 0 ? { whenToUse: fields.whenToUse } : {},
 		frontmatter: split.frontmatter,
 		body: split.body
@@ -179,10 +233,6 @@ const KEY_LINE = (key) => {
 	if (!/^[A-Za-z0-9-]+$/u.test(key)) throw new Error("unsupported frontmatter key: " + key);
 	return new RegExp(`^${key}\\s*:.*(?:\\r?\\n|$)`, "mu");
 };
-/**
-* Set or remove one top-level scalar key in the frontmatter and keep every
-* other byte of the file. Removing restores DSH's default for that key.
-*/
 function setFrontmatterKey(raw, key, value) {
 	const split = splitFrontmatter(raw);
 	if (split === void 0) throw new Error("the skill has no YAML frontmatter");
@@ -196,316 +246,23 @@ function setFrontmatterKey(raw, key, value) {
 	else block = `${block}${block === "" || block.endsWith("\n") ? "" : eol}${key}: ${value}${eol}`;
 	return before + block + after;
 }
-/** Write DSH's two invocation switches, leaving each key out when it holds DSH's default. */
 function withInvocation(raw, invocation) {
 	return setFrontmatterKey(setFrontmatterKey(raw, "disable-model-invocation", invocation.modelInvocable ? void 0 : "true"), "user-invocable", invocation.userInvocable ? void 0 : "false");
 }
-/** Validate content about to be written as one skill named `name`. */
 function validateSkillContent(content, name) {
-	if (Buffer.byteLength(content, "utf8") > 65536) throw new Error(`SKILL.md is too large (max ${MAX_SKILL_BYTES} bytes)`);
+	const bytes = Buffer.byteLength(content, "utf8");
+	if (bytes > 65536) throw new Error(`SKILL.md is too large (max ${MAX_SKILL_BYTES} bytes); got ${bytes} UTF-8 bytes. For a bundle, move detailed examples/tables into references/ and link them from SKILL.md. For a single .md skill, shorten it in place without adding supporting files. Preserve required steps and information.`);
 	const parsed = parseSkill(content);
 	if ("problem" in parsed) throw new Error("SKILL.md would not load in DSH: " + parsed.problem);
 	if (parsed.skill.name !== name) throw new Error(`SKILL.md names "${parsed.skill.name}", not "${name}"`);
 	return parsed.skill;
 }
-/** A starting SKILL.md for a new skill, in DSH's format. */
 function skillTemplate(name, description, body = "") {
 	const quoted = JSON.stringify(description.replace(/\s+/gu, " ").trim());
 	const rest = body.trim() === "" ? `# ${name}\n\n## Steps\n1. The first thing to do, with the exact command or tool.\n\n## Pitfalls\n- What tends to go wrong, and how to avoid it.\n\n## Verification\n- How to confirm the result is right.\n` : body.trimStart();
 	return `---\nname: ${name}\ndescription: ${quoted}\n---\n\n${rest}${rest.endsWith("\n") ? "" : "\n"}`;
 }
-//#endregion
-//#region src/catalog.ts
-const MAX_FILE_BYTES$1 = 1048576;
-const MAX_RESOURCES = 40;
-function expandHome(path) {
-	return path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
-}
-function configuredHome(explicit, variable, fallback) {
-	const value = explicit?.trim() || process.env[variable]?.trim() || fallback;
-	return resolve(expandHome(value));
-}
-/** The nearest ancestor holding `.git`, as DSH finds a project; the workspace itself otherwise. */
-function projectRoot(workspace) {
-	let current = resolve(workspace);
-	while (true) {
-		if (existsSync(join(current, ".git"))) return current;
-		const parent = dirname(current);
-		if (parent === current) return resolve(workspace);
-		current = parent;
-	}
-}
-function skillRoots(options) {
-	const dshHome = configuredHome(options.dshHome, "DSH_HOME", join(homedir(), ".dsh"));
-	const agentsHome = configuredHome(options.agentsHome, "DSH_AGENTS_HOME", join(homedir(), ".agents"));
-	const workspace = options.workspace?.trim();
-	const project = workspace === void 0 || workspace === "" ? void 0 : projectRoot(workspace);
-	const roots = [
-		...project === void 0 ? [] : [{
-			kind: "project-dsh",
-			path: join(project, ".dsh", "skills")
-		}, {
-			kind: "project-agents",
-			path: join(project, ".agents", "skills")
-		}],
-		{
-			kind: "user-dsh",
-			path: join(dshHome, "skills")
-		},
-		{
-			kind: "user-agents",
-			path: join(agentsHome, "skills")
-		}
-	];
-	return {
-		...project === void 0 ? {} : { projectRoot: project },
-		roots
-	};
-}
-function sha256(content) {
-	return createHash("sha256").update(content).digest("hex");
-}
-/** Detect links at the skill root, bundle directory or document.
-* Do not resolve OS aliases (for example macOS /tmp) or compare path casing. */
-function linkedSkill(rootPath, path) {
-	return [
-		rootPath,
-		dirname(path),
-		path
-	].some((candidate) => lstatSync(candidate).isSymbolicLink());
-}
-function requireWritableRoot(path) {
-	try {
-		if (lstatSync(path).isSymbolicLink()) throw new Error("Linked skill roots are read-only; select a local skill root.");
-	} catch (error) {
-		if (error.code !== "ENOENT") throw error;
-	}
-}
-function requireWritableSkill(skill, allowLinkedUpdates = false) {
-	if (!linkedSkill(skill.rootPath, skill.path)) return skill.path;
-	if (!allowLinkedUpdates) throw new Error("Linked skills are read-only; edit the original skill in its source repository or use a local copy.");
-	return realpathSync(skill.path);
-}
-function entryKind(root, entry) {
-	if (entry.isDirectory()) return "directory";
-	if (entry.isFile()) return "file";
-	if (!entry.isSymbolicLink()) return void 0;
-	try {
-		const info = statSync(join(root, entry.name));
-		return info.isDirectory() ? "directory" : info.isFile() ? "file" : void 0;
-	} catch {
-		return;
-	}
-}
-function resources(directory) {
-	const found = [];
-	const visit = (path, depth) => {
-		let entries;
-		try {
-			entries = readdirSync(path, { withFileTypes: true });
-		} catch {
-			return;
-		}
-		for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-			if (found.length >= MAX_RESOURCES || entry.name.startsWith(".")) continue;
-			const full = join(path, entry.name);
-			if (entry.isDirectory()) {
-				if (depth < 2) visit(full, depth + 1);
-			} else if (relative(directory, full) !== "SKILL.md") found.push(relative(directory, full));
-		}
-	};
-	visit(directory, 0);
-	return found;
-}
-/** Discover every skill in the four roots with `dsh-skill-filesystem`'s rules. */
-function readCatalog(options) {
-	const { projectRoot: project, roots } = skillRoots(options);
-	const listedRoots = [];
-	const skills = [];
-	const problems = [];
-	for (const root of roots) {
-		const exists = existsSync(root.path);
-		const listed = {
-			kind: root.kind,
-			path: root.path,
-			exists
-		};
-		listedRoots.push(listed);
-		if (!exists) continue;
-		let entries;
-		try {
-			entries = readdirSync(root.path, { withFileTypes: true });
-			if (lstatSync(root.path).isSymbolicLink()) listed.readOnly = true;
-		} catch (error) {
-			problems.push({
-				root: root.kind,
-				path: root.path,
-				reason: error instanceof Error ? error.message : String(error)
-			});
-			continue;
-		}
-		const seen = /* @__PURE__ */ new Set();
-		for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-			if (root.kind === "user-dsh" && entry.name === ".system") continue;
-			const kind = entryKind(root.path, entry);
-			const layout = kind === "directory" ? "bundle" : kind === "file" && entry.name.endsWith(".md") ? "flat" : void 0;
-			if (layout === void 0) continue;
-			const path = layout === "bundle" ? join(root.path, entry.name, "SKILL.md") : join(root.path, entry.name);
-			let raw;
-			let modifiedAt;
-			let readOnly;
-			try {
-				const info = statSync(path);
-				if (!info.isFile()) continue;
-				if (info.size > MAX_FILE_BYTES$1) {
-					problems.push({
-						root: root.kind,
-						path,
-						reason: "file is larger than 1 MiB"
-					});
-					continue;
-				}
-				raw = readFileSync(path);
-				modifiedAt = info.mtime.toISOString();
-				readOnly = linkedSkill(root.path, path);
-			} catch {
-				continue;
-			}
-			const parsed = parseSkill(raw.toString("utf8"));
-			if ("problem" in parsed) {
-				problems.push({
-					root: root.kind,
-					path,
-					reason: parsed.problem
-				});
-				continue;
-			}
-			if (seen.has(parsed.skill.name)) {
-				problems.push({
-					root: root.kind,
-					path,
-					reason: `another file in this root already names "${parsed.skill.name}"`
-				});
-				continue;
-			}
-			seen.add(parsed.skill.name);
-			skills.push({
-				key: `${root.kind}:${parsed.skill.name}`,
-				name: parsed.skill.name,
-				description: parsed.skill.description,
-				...parsed.skill.whenToUse === void 0 ? {} : { whenToUse: parsed.skill.whenToUse },
-				root: root.kind,
-				rootPath: root.path,
-				path,
-				layout,
-				...readOnly ? {
-					linked: true,
-					...options.allowLinkedUpdates === true ? {} : { readOnly: true }
-				} : {},
-				invocation: parsed.skill.invocation,
-				hash: sha256(raw),
-				bytes: raw.byteLength,
-				modifiedAt,
-				...layout === "bundle" ? { resources: resources(dirname(path)) } : {}
-			});
-		}
-	}
-	const winners = /* @__PURE__ */ new Map();
-	for (const skill of skills) {
-		const current = winners.get(skill.name);
-		if (current === void 0 || SKILL_ROOT_RANK[skill.root] < SKILL_ROOT_RANK[current.root]) winners.set(skill.name, skill);
-	}
-	for (const skill of skills) {
-		const winner = winners.get(skill.name);
-		if (winner !== skill) skill.shadowedBy = winner.key;
-	}
-	skills.sort((a, b) => a.name.localeCompare(b.name) || SKILL_ROOT_KINDS.indexOf(a.root) - SKILL_ROOT_KINDS.indexOf(b.root));
-	return {
-		...project === void 0 ? {} : { projectRoot: project },
-		roots: listedRoots,
-		skills,
-		problems
-	};
-}
-/** A cheap fingerprint of the roots: names, sizes and times, no content. */
-function catalogFingerprint(options) {
-	const hash = createHash("sha256");
-	hash.update(`linked-updates:${options.allowLinkedUpdates === true}\0`);
-	for (const root of skillRoots(options).roots) {
-		hash.update(`${root.kind}\0${root.path}\0`);
-		let entries;
-		try {
-			entries = readdirSync(root.path, { withFileTypes: true });
-			hash.update(`${lstatSync(root.path).isSymbolicLink()}\0`);
-		} catch {
-			hash.update("missing\0");
-			continue;
-		}
-		for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-			const candidate = entry.name.endsWith(".md") ? join(root.path, entry.name) : join(root.path, entry.name, "SKILL.md");
-			try {
-				const info = statSync(candidate);
-				hash.update(`${entry.name}\0${info.size}\0${info.mtimeMs}\0${linkedSkill(root.path, candidate)}\0`);
-			} catch {
-				hash.update(`${entry.name}\0-\0`);
-			}
-		}
-	}
-	return hash.digest("hex").slice(0, 24);
-}
-function findSkill(catalog, key) {
-	const skill = catalog.skills.find((candidate) => candidate.key === key);
-	if (skill === void 0) throw new Error("skill is not in this catalog: " + key);
-	return skill;
-}
-/** The skill DSH loads for a name, if any root holds one. */
-function activeSkill(catalog, name) {
-	return catalog.skills.find((skill) => skill.name === name && skill.shadowedBy === void 0);
-}
-function readSkillDocument(summary) {
-	const content = readFileSync(summary.path, "utf8");
-	const split = splitFrontmatter(content);
-	return {
-		...summary,
-		hash: sha256(content),
-		bytes: Buffer.byteLength(content, "utf8"),
-		content,
-		frontmatter: split?.frontmatter ?? "",
-		body: split?.body ?? content
-	};
-}
-function rootPath(catalog, kind) {
-	const root = catalog.roots.find((candidate) => candidate.kind === kind);
-	if (root === void 0) throw new Error(kind.startsWith("project") ? "project skill roots need a selected workspace" : "unknown skill root: " + kind);
-	return root.path;
-}
-//#endregion
-//#region src/identity.ts
-function skillOrigin(catalog, skill) {
-	return {
-		path: skill.path,
-		...skill.root.startsWith("project-") ? { workspace: catalog.projectRoot } : {}
-	};
-}
-function validOrigin(key, origin) {
-	return origin !== null && typeof origin === "object" && typeof origin.path === "string" && isAbsolute(origin.path) && (key.startsWith("project-") ? typeof origin.workspace === "string" && isAbsolute(origin.workspace) : origin.workspace === void 0);
-}
-/** Old reviews kept their cwd in the cited trajectory, even before origins existed. */
-function legacySuggestionWorkspace(ledger, suggestion) {
-	if (!suggestion.skillKey?.startsWith("project-")) return void 0;
-	const cited = new Set(suggestion.evidence.map((reference) => reference.trajectoryId));
-	const trajectories = ledger.trajectories.filter((trajectory) => cited.has(trajectory.id) && (suggestion.reviewId === void 0 || trajectory.reviewId === suggestion.reviewId));
-	if (suggestion.reviewId === void 0 && trajectories.length !== cited.size) return void 0;
-	if (trajectories.length === 0 || trajectories.some((trajectory) => typeof trajectory.workspace !== "string" || !isAbsolute(trajectory.workspace))) return void 0;
-	const roots = new Set(trajectories.map((trajectory) => projectRoot(trajectory.workspace)));
-	return roots.size === 1 ? [...roots][0] : void 0;
-}
-/** A name alone, or identical contents in another project, is not an identity. */
-function sameSuggestionSkill(ledger, suggestion, catalog, skill) {
-	if (suggestion.skillKey !== skill.key) return false;
-	if (suggestion.origin !== void 0) return validOrigin(skill.key, suggestion.origin) && resolve(suggestion.origin.path) === resolve(skill.path) && (!skill.root.startsWith("project-") || resolve(suggestion.origin.workspace) === catalog.projectRoot);
-	return !skill.root.startsWith("project-") || legacySuggestionWorkspace(ledger, suggestion) === catalog.projectRoot;
-}
+const MAX_BUNDLE_SNAPSHOT_FILES = 1024;
 function emptyLedger() {
 	return {
 		version: 1,
@@ -531,11 +288,9 @@ function object$1(value) {
 function array(value) {
 	return Array.isArray(value) ? value : [];
 }
-/** An opaque, filesystem-safe directory name for one skill key. */
 function keyDirectory(skillKey) {
 	return createHash("sha256").update(skillKey).digest("hex").slice(0, 16);
 }
-/** A dangling symlink still occupies its name and must never be overwritten. */
 function entryExists(path) {
 	try {
 		lstatSync(path);
@@ -545,7 +300,13 @@ function entryExists(path) {
 		throw error;
 	}
 }
-/** Bytes an entry occupies on disk; an unreadable entry reports 0. */
+function stringRecord(value) {
+	const map = object$1(value);
+	if (map === void 0) return void 0;
+	const out = {};
+	for (const [key, item] of Object.entries(map)) if (typeof item === "string" && key.trim() !== "" && item.trim() !== "" && key !== item) out[key] = item;
+	return Object.keys(out).length === 0 ? void 0 : out;
+}
 function trashSize(path) {
 	try {
 		const info = lstatSync(path);
@@ -556,12 +317,10 @@ function trashSize(path) {
 		return 0;
 	}
 }
-/** The removal time encoded in an entry id, for entries that predate sidecars. */
 function trashStamp(id) {
 	const match = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z-/u.exec(id);
 	return match === null ? void 0 : `${match[1]}T${match[2]}:${match[3]}:${match[4]}.${match[5]}Z`;
 }
-/** References are navigation links, not evidence: keep the records when a suggestion is deleted. */
 function pruneSuggestionLinks(ledger) {
 	const ids = new Set(ledger.suggestions.map((suggestion) => suggestion.id));
 	for (const review of ledger.reviews) {
@@ -574,61 +333,94 @@ function pruneSuggestionLinks(ledger) {
 	for (const trajectory of ledger.trajectories) trajectory.suggestionIds = trajectory.suggestionIds.filter((id) => ids.has(id));
 	return ledger;
 }
-/**
-* The Skills Source's own files under `<dataDir>/skills`. Every file is
-* replaced atomically; callers serialize writes with the storage lock.
-*/
+function writeFileAtomic(path, content, options) {
+	mkdirSync(dirname(path), options?.dirMode === void 0 ? { recursive: true } : {
+		recursive: true,
+		mode: options.dirMode
+	});
+	const temporary = `${path}.${process.pid}-${randomUUID()}.tmp`;
+	try {
+		writeFileSync(temporary, content, options?.fileMode === void 0 ? void 0 : { mode: options.fileMode });
+		if (options?.fileMode !== void 0) chmodSync(temporary, options.fileMode);
+		renameSync(temporary, path);
+	} finally {
+		rmSync(temporary, { force: true });
+	}
+}
+function fileStamp(path) {
+	try {
+		const info = statSync(path, { bigint: true });
+		return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}:${info.mode}`;
+	} catch {
+		return "-";
+	}
+}
 var SkillsStore = class {
 	directory;
+	jsonCache = /* @__PURE__ */ new Map();
+	ledgerCache;
 	constructor(directory) {
 		this.directory = directory;
 	}
 	path(name) {
 		return join(this.directory, name);
 	}
-	/** A directory beside the data, for staging a download before it is moved into place. */
 	stagingDirectory() {
 		return this.path("staging");
 	}
 	readJson(name) {
 		const path = this.path(name);
-		if (!existsSync(path)) return void 0;
+		const stamp = fileStamp(path);
+		if (stamp === "-") {
+			this.jsonCache.delete(name);
+			return;
+		}
+		const cached = this.jsonCache.get(name);
+		if (cached !== void 0 && cached.stamp === stamp) return structuredClone(cached.value);
+		let parsed;
 		try {
-			return JSON.parse(readFileSync(path, "utf8"));
+			parsed = JSON.parse(readFileSync(path, "utf8"));
 		} catch (error) {
 			throw new Error(`Skills Source file is unreadable: ${path}: ${error instanceof Error ? error.message : String(error)}`);
 		}
+		if (this.jsonCache.size >= 32 && !this.jsonCache.has(name)) {
+			const oldest = this.jsonCache.keys().next().value;
+			if (oldest !== void 0) this.jsonCache.delete(oldest);
+		}
+		this.jsonCache.set(name, {
+			stamp,
+			value: parsed
+		});
+		return structuredClone(parsed);
 	}
 	writeAtomic(path, content) {
-		mkdirSync(join(path, ".."), {
-			recursive: true,
-			mode: 448
+		writeFileAtomic(path, content, {
+			dirMode: 448,
+			fileMode: 384
 		});
-		const temporary = `${path}.${process.pid}-${randomUUID()}.tmp`;
-		try {
-			writeFileSync(temporary, content, { mode: 384 });
-			renameSync(temporary, path);
-		} finally {
-			rmSync(temporary, { force: true });
-		}
 	}
 	writeJson(name, value) {
+		this.jsonCache.delete(name);
+		if (name === "ledger.json") this.ledgerCache = void 0;
 		this.writeAtomic(this.path(name), `${JSON.stringify(value, null, 2)}\n`);
 	}
-	/** Name, size and time of each file the revision depends on. */
 	fingerprint() {
-		return [
+		const tracked = [
 			"ledger.json",
 			"evals.json",
-			"auto-adoption-budget.json"
-		].map((name) => {
-			try {
-				const info = statSync(this.path(name));
-				return `${name}:${info.size}:${info.mtimeMs}`;
-			} catch {
-				return `${name}:-`;
-			}
-		}).join("|");
+			"auto-adoption-budget.json",
+			join("market", "registries.json"),
+			join("market", "installs.json")
+		].map((name) => `${name}:${fileStamp(this.path(name))}`);
+		const cacheDir = this.path(join("market", "cache"));
+		let cacheEntries;
+		try {
+			cacheEntries = readdirSync(cacheDir).filter((name) => name.endsWith(".json")).sort().map((name) => `${name}:${fileStamp(join(cacheDir, name))}`);
+		} catch {
+			cacheEntries = ["-"];
+		}
+		tracked.push(`market/cache:${cacheEntries.join(",")}`);
+		return tracked.join("|");
 	}
 	autoAdoptionBudget() {
 		return readBudget(this.readJson("auto-adoption-budget.json"));
@@ -640,9 +432,18 @@ var SkillsStore = class {
 		});
 	}
 	ledger() {
+		const path = this.path("ledger.json");
+		const stamp = fileStamp(path);
+		if (stamp === "-") {
+			this.jsonCache.delete("ledger.json");
+			this.ledgerCache = void 0;
+			return emptyLedger();
+		}
+		if (this.ledgerCache?.stamp === stamp) return structuredClone(this.ledgerCache.value);
 		const value = object$1(this.readJson("ledger.json"));
 		if (value === void 0) return emptyLedger();
-		return pruneSuggestionLinks({
+		const aliases = stringRecord(value.aliases);
+		const normalized = pruneSuggestionLinks({
 			version: 1,
 			generation: typeof value.generation === "number" ? value.generation : 0,
 			suggestions: array(value.suggestions),
@@ -650,13 +451,15 @@ var SkillsStore = class {
 			reviews: array(value.reviews),
 			versions: array(value.versions),
 			trajectories: array(value.trajectories),
-			installs: array(value.installs)
+			installs: array(value.installs),
+			...aliases === void 0 ? {} : { aliases }
 		});
+		if (fileStamp(path) === stamp) this.ledgerCache = {
+			stamp,
+			value: structuredClone(normalized)
+		};
+		return normalized;
 	}
-	/**
-	* What the user picked for draft and backtest runs, kept out of `fingerprint()`
-	* on purpose: changing a picker must not invalidate an open page's revision.
-	*/
 	preferences() {
 		const stored = object$1(this.readJson("preferences.json")) ?? {};
 		const route = (value) => {
@@ -700,6 +503,7 @@ var SkillsStore = class {
 			kept.add(draft.id);
 			return kept.size <= 60;
 		});
+		if (ledger.aliases !== void 0 && Object.keys(ledger.aliases).length === 0) delete ledger.aliases;
 		this.writeJson("ledger.json", ledger);
 	}
 	evals() {
@@ -717,14 +521,17 @@ var SkillsStore = class {
 			counts.set(run.skillName, count);
 			return run.status === "running" || count <= 20;
 		});
+		this.writeEvals(evals);
+	}
+	writeEvals(evals) {
 		this.writeJson("evals.json", evals);
 	}
-	trajectory(id) {
+	trajectory(id, ledger) {
 		if (!/^[a-z0-9-]{1,80}$/u.test(id)) throw new Error("invalid trajectory id");
 		const value = object$1(this.readJson(join("trajectories", `${id}.json`)));
 		if (value === void 0) throw new Error("trajectory not found: " + id);
 		const trajectory = value;
-		const ids = new Set(this.ledger().suggestions.map((suggestion) => suggestion.id));
+		const ids = new Set((ledger ?? this.ledger()).suggestions.map((suggestion) => suggestion.id));
 		trajectory.suggestionIds = trajectory.suggestionIds.filter((id) => ids.has(id));
 		for (const annotation of trajectory.annotations) {
 			if (annotation.suggestionIds === void 0) continue;
@@ -747,8 +554,145 @@ var SkillsStore = class {
 	saveVersionContent(version, content) {
 		this.writeAtomic(this.path(join("versions", keyDirectory(version.skillKey), `${version.id}.md`)), content);
 	}
+	versionResources(version) {
+		const name = join("versions", keyDirectory(version.skillKey), `${version.id}.bundle.json`);
+		const raw = this.readJson(name);
+		if (raw !== void 0) {
+			const value = object$1(raw);
+			const files = object$1(value?.files);
+			if (value === void 0 || files === void 0) throw new Error("Invalid supporting-file version snapshot");
+			const scope = version.bundlePaths;
+			if (scope !== void 0) {
+				if (value.version !== 2 || value.complete !== false || !Array.isArray(value.absent)) throw new Error("Invalid supporting-file version snapshot");
+				const paths = [...Object.keys(files), ...value.absent];
+				if (paths.length === 0 || paths.length > 20 || new Set(paths).size !== paths.length || paths.length !== scope.length || paths.some((path) => !scope.includes(path))) throw new Error("Invalid supporting-file version scope");
+			} else if (value.version !== 1 || value.complete !== true) throw new Error("Invalid supporting-file version snapshot");
+			if (Object.keys(files).length > 1024) throw new Error("Supporting-file snapshot is too large");
+			let bytes = 0;
+			for (const entry of Object.values(files)) {
+				const file = object$1(entry);
+				if (typeof file?.base64 !== "string" || Buffer.from(file.base64, "base64").toString("base64") !== file.base64 || typeof file.mode !== "number" || !Number.isInteger(file.mode) || file.mode < 0 || file.mode > 511) throw new Error("Invalid supporting-file version entry");
+				bytes += Buffer.from(file.base64, "base64").length;
+				if (bytes > 16777216) throw new Error("Supporting-file snapshot is too large");
+			}
+			return value;
+		}
+		if (version.bundleSnapshot === true) throw new Error("Supporting-file version snapshot is missing; no files were restored");
+		const legacy = object$1(this.readJson(join("versions", keyDirectory(version.skillKey), `${version.id}.files.json`)));
+		if (legacy === void 0) return void 0;
+		const files = Object.create(null);
+		for (const [path, content] of Object.entries(legacy)) {
+			if (typeof content !== "string") throw new Error("Invalid legacy supporting-file version");
+			files[path] = { base64: Buffer.from(content, "utf8").toString("base64") };
+		}
+		return {
+			version: 1,
+			complete: false,
+			files
+		};
+	}
+	saveVersionResources(version, snapshot) {
+		this.writeJson(join("versions", keyDirectory(version.skillKey), `${version.id}.bundle.json`), snapshot);
+		version.bundleSnapshot = true;
+		if (snapshot.version === 2) version.bundlePaths = [...Object.keys(snapshot.files), ...snapshot.absent];
+	}
 	deleteVersionContent(version) {
+		rmSync(this.path(join("versions", keyDirectory(version.skillKey), `${version.id}.bundle.json`)), { force: true });
 		rmSync(this.path(join("versions", keyDirectory(version.skillKey), `${version.id}.md`)), { force: true });
+		rmSync(this.path(join("versions", keyDirectory(version.skillKey), `${version.id}.files.json`)), { force: true });
+	}
+	migrateVersionFiles(versions, fromKey, toKey, runs) {
+		const fromHash = keyDirectory(fromKey);
+		const toHash = keyDirectory(toKey);
+		if (fromHash === toHash || versions.length === 0) return { rollback: () => {} };
+		const fromDir = this.path(join("versions", fromHash));
+		const toDir = this.path(join("versions", toHash));
+		const moved = [];
+		const renamedIds = [];
+		const moveFile = (from, to, fromCacheKey, toCacheKey) => {
+			mkdirSync(dirname(to), {
+				recursive: true,
+				mode: 448
+			});
+			try {
+				renameSync(from, to);
+			} catch (error) {
+				if (error.code !== "EXDEV") throw error;
+				cpSync(from, to, { errorOnExist: true });
+				rmSync(from, { force: true });
+			}
+			this.jsonCache.delete(fromCacheKey);
+			this.jsonCache.delete(toCacheKey);
+			moved.push({
+				from,
+				to,
+				fromCacheKey,
+				toCacheKey
+			});
+		};
+		const rollback = () => {
+			for (const entry of [...moved].reverse()) try {
+				if (!existsSync(entry.to)) continue;
+				mkdirSync(dirname(entry.from), {
+					recursive: true,
+					mode: 448
+				});
+				renameSync(entry.to, entry.from);
+				this.jsonCache.delete(entry.fromCacheKey);
+				this.jsonCache.delete(entry.toCacheKey);
+			} catch {}
+			for (const item of renamedIds) item.version.id = item.previousId;
+			try {
+				if (existsSync(toDir) && readdirSync(toDir).length === 0) rmSync(toDir, {
+					recursive: true,
+					force: true
+				});
+			} catch {}
+		};
+		try {
+			const extensions = [
+				".md",
+				".bundle.json",
+				".files.json"
+			];
+			for (const version of versions) {
+				const sourceId = version.id;
+				if (!sourceId || basename(sourceId) !== sourceId) throw new Error("invalid skill version id");
+				let targetId = sourceId;
+				let suffix = 1;
+				while (extensions.some((ext) => existsSync(join(toDir, `${targetId}${ext}`)))) targetId = `${sourceId}-m${suffix++}`;
+				if (targetId !== sourceId) {
+					renamedIds.push({
+						version,
+						previousId: sourceId
+					});
+					version.id = targetId;
+				}
+				for (const ext of extensions) {
+					const from = join(fromDir, `${sourceId}${ext}`);
+					if (!existsSync(from)) continue;
+					moveFile(from, join(toDir, `${targetId}${ext}`), join("versions", fromHash, `${sourceId}${ext}`), join("versions", toHash, `${targetId}${ext}`));
+				}
+			}
+			try {
+				if (existsSync(fromDir) && readdirSync(fromDir).length === 0) rmSync(fromDir, {
+					recursive: true,
+					force: true
+				});
+			} catch {}
+			if (renamedIds.length > 0) {
+				const renamedByPreviousId = new Map(renamedIds.map((item) => [item.previousId, item.version.id]));
+				for (const run of runs) {
+					if (run.target.skillKey !== fromKey || run.target.versionId === void 0) continue;
+					const movedId = renamedByPreviousId.get(run.target.versionId);
+					if (movedId !== void 0) run.target.versionId = movedId;
+				}
+			}
+			return { rollback };
+		} catch (error) {
+			rollback();
+			throw error;
+		}
 	}
 	registries() {
 		return array(object$1(this.readJson(join("market", "registries.json")))?.registries);
@@ -770,10 +714,6 @@ var SkillsStore = class {
 	deleteRegistryCache(id) {
 		if (/^[a-z0-9][a-z0-9-]{0,62}$/u.test(id)) rmSync(this.path(join("market", "cache", `${id}.json`)), { force: true });
 	}
-	/**
-	* Move a bundle or a flat file out of DSH's reach, never deleting it, and
-	* record where it came from so the page can offer to put it back.
-	*/
 	trash(path, name, source = {}) {
 		const file = basename(path).endsWith(".md") && !existsSync(join(path, "SKILL.md"));
 		const trashedAt = /* @__PURE__ */ new Date();
@@ -813,7 +753,6 @@ var SkillsStore = class {
 		} catch {}
 		return target;
 	}
-	/** Every entry waiting in the Trash, newest first; entries removed before records existed still list. */
 	trashEntries() {
 		let names;
 		try {
@@ -839,18 +778,18 @@ var SkillsStore = class {
 				...stored?.root === void 0 ? {} : { root: stored.root },
 				...typeof stored?.key === "string" ? { key: stored.key } : {},
 				...typeof stored?.originalPath === "string" ? { originalPath: stored.originalPath } : {},
-				...typeof stored?.workspace === "string" ? { workspace: stored.workspace } : {}
+				...typeof stored?.workspace === "string" ? { workspace: stored.workspace } : {},
+				...typeof stored?.mergedInto === "string" ? { mergedInto: stored.mergedInto } : {},
+				...typeof stored?.mergedIntoKey === "string" ? { mergedIntoKey: stored.mergedIntoKey } : {}
 			});
 		}
 		return entries.sort((a, b) => b.trashedAt.localeCompare(a.trashedAt) || b.id.localeCompare(a.id));
 	}
-	/** The entry with this id, or a refusal: the caller names what it wants back or gone. */
 	trashEntry(id) {
 		const entry = this.trashEntries().find((candidate) => candidate.id === id);
 		if (entry === void 0) throw new Error("trash entry not found: " + id);
 		return entry;
 	}
-	/** Stage a complete restore beside the target before removing the recoverable entry. */
 	restoreTrash(entry, to, content) {
 		const from = this.path(join("trash", entry.id));
 		if (entryExists(to)) throw new Error(`${entry.name} already exists there; rename or remove it first`);
@@ -890,7 +829,6 @@ var SkillsStore = class {
 	trashContent(entry) {
 		return readFileSync(this.path(join("trash", entry.id, ...entry.kind === "file" ? [] : ["SKILL.md"])), "utf8");
 	}
-	/** Delete an entry for good. */
 	purgeTrash(entry) {
 		rmSync(this.path(join("trash", entry.id)), {
 			recursive: true,
@@ -898,17 +836,835 @@ var SkillsStore = class {
 		});
 		rmSync(this.path(join("trash", `${entry.id}.json`)), { force: true });
 	}
+	untrash(trashedPath, originalPath) {
+		if (!entryExists(trashedPath) || entryExists(originalPath)) return;
+		mkdirSync(dirname(originalPath), { recursive: true });
+		try {
+			renameSync(trashedPath, originalPath);
+		} catch (error) {
+			if (error.code !== "EXDEV") throw error;
+			cpSync(trashedPath, originalPath, {
+				recursive: true,
+				errorOnExist: true,
+				verbatimSymlinks: true
+			});
+			rmSync(trashedPath, {
+				recursive: true,
+				force: true
+			});
+		}
+		rmSync(`${trashedPath}.json`, { force: true });
+		this.jsonCache.delete(join("trash", `${basename(trashedPath)}.json`));
+	}
 };
+const MAX_DRAFT_RESOURCE_FILE_BYTES = 262144;
+const MAX_READ_RESOURCES = 40;
+const IGNORED_BUNDLE_DIRECTORIES = /* @__PURE__ */ new Set([
+	"node_modules",
+	"__pycache__",
+	"venv"
+]);
+function isDependencyDirectory(name) {
+	return IGNORED_BUNDLE_DIRECTORIES.has(name.toLowerCase());
+}
+function isDependencyPath(path) {
+	return path.trim().replaceAll("\\", "/").split("/").slice(0, -1).some(isDependencyDirectory);
+}
+function sha256Hex(value) {
+	return createHash("sha256").update(value).digest("hex");
+}
+function insideDirectory(rootReal, candidateReal) {
+	return candidateReal === rootReal || candidateReal.startsWith(rootReal.endsWith(sep) ? rootReal : `${rootReal}${sep}`);
+}
+function normalizeBundleRelativePath(raw) {
+	if (typeof raw !== "string" || raw.includes("\0")) throw new Error("invalid supporting file path");
+	const normalized = raw.trim().replaceAll("\\", "/").replace(/^\.\//u, "").replace(/\/+$/u, "");
+	if (normalized === "" || normalized.length > 200 || normalized.startsWith("/") || /^[a-zA-Z]:/u.test(normalized)) throw new Error(`supporting file path must be relative to the skill directory: ${raw}`);
+	const segments = normalized.split("/");
+	if (segments.some((seg) => seg === "" || seg === "." || seg === ".." || seg.startsWith(".")) || isDependencyPath(normalized)) throw new Error(`invalid segment in supporting file path: ${raw}`);
+	if (segments.length > 4) throw new Error(`supporting file path is nested too deeply: ${raw}`);
+	const canonical = segments.join("/");
+	if (canonical === "SKILL.md" || canonical.toLowerCase() === "skill.md") throw new Error("SKILL.md is edited via content rather than supporting files");
+	return canonical;
+}
+function ensureContainedParents(bundleReal, relPath) {
+	const segments = relPath.split("/");
+	let current = bundleReal;
+	for (let i = 0; i < segments.length - 1; i++) {
+		current = join(current, segments[i]);
+		try {
+			const info = lstatSync(current);
+			if (info.isSymbolicLink() || !info.isDirectory()) throw new Error(`refusing non-directory or symlink segment: ${segments.slice(0, i + 1).join("/")}`);
+			if (!insideDirectory(bundleReal, realpathSync(current))) throw new Error(`supporting path escapes skill directory: ${relPath}`);
+		} catch (error) {
+			if (error.code !== "ENOENT") throw error;
+		}
+	}
+	return join(bundleReal, ...segments);
+}
+function* bundleFiles(root, strict, directory = root, depth = 0) {
+	let entries;
+	try {
+		entries = readdirSync(directory, { withFileTypes: true });
+	} catch (error) {
+		if (strict) throw error;
+		return;
+	}
+	for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+		if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
+		if (entry.isDirectory() && isDependencyDirectory(entry.name)) continue;
+		const full = join(directory, entry.name);
+		if (entry.isDirectory()) {
+			if (depth < 3) yield* bundleFiles(root, strict, full, depth + 1);
+			continue;
+		}
+		if (!entry.isFile()) continue;
+		const path = relative(root, full).replaceAll("\\", "/");
+		try {
+			if (normalizeBundleRelativePath(path) !== path) continue;
+		} catch {
+			continue;
+		}
+		try {
+			const info = lstatSync(full);
+			if (!info.isFile() || info.isSymbolicLink() || !insideDirectory(root, realpathSync(full))) throw new Error("supporting file changed during read: " + path);
+			yield {
+				path,
+				full,
+				bytes: info.size,
+				mode: info.mode & 511
+			};
+		} catch (error) {
+			if (strict) throw error;
+		}
+	}
+}
+function readSkillResourceFiles(summary) {
+	if (summary.layout !== "bundle") return [];
+	let root;
+	try {
+		root = realpathSync(dirname(summary.path));
+	} catch {
+		return [];
+	}
+	const resources = [];
+	let count = 0, textBytes = 0;
+	for (const { path, full, bytes } of bundleFiles(root, false)) {
+		if (count++ >= MAX_READ_RESOURCES) break;
+		if (bytes > 1048576) continue;
+		try {
+			const data = readFileSync(full);
+			const binary = data.includes(0);
+			const text = !binary && data.length <= 32768 && textBytes + data.length <= 98304;
+			if (text) textBytes += data.length;
+			resources.push({
+				path,
+				hash: sha256Hex(data),
+				bytes: data.length,
+				...binary ? { binary: true } : {},
+				...text ? { content: data.toString("utf8") } : {}
+			});
+		} catch {}
+	}
+	return resources;
+}
+function readBundleResourceState(bundleDir, relPath) {
+	const canonical = normalizeBundleRelativePath(relPath);
+	const bundleReal = realpathSync(bundleDir);
+	const full = ensureContainedParents(bundleReal, canonical);
+	let info;
+	try {
+		info = lstatSync(full);
+	} catch (error) {
+		if (error.code === "ENOENT") return {
+			exists: false,
+			hash: null
+		};
+		throw error;
+	}
+	if (info.isSymbolicLink() || !info.isFile()) throw new Error(`supporting path is not a regular file: ${canonical}`);
+	const fileReal = realpathSync(full);
+	if (!insideDirectory(bundleReal, fileReal)) throw new Error(`supporting file escapes skill directory: ${canonical}`);
+	const buf = readFileSync(fileReal);
+	return {
+		exists: true,
+		hash: sha256Hex(buf),
+		...buf.includes(0) || buf.byteLength > 262144 ? {} : { content: buf.toString("utf8") }
+	};
+}
+function topLevelBucket(relPath) {
+	const slash = relPath.indexOf("/");
+	return slash === -1 ? relPath : `${relPath.slice(0, slash)}/`;
+}
+var BundleBackupOverflow = class extends Error {};
+function backupOverflowError(reason, path, totals) {
+	const largest = [...totals.entries()].sort((a, b) => reason === "bytes" ? b[1].bytes - a[1].bytes : b[1].count - a[1].count)[0]?.[0];
+	const limit = reason === "bytes" ? "over 16 MiB" : `over ${MAX_BUNDLE_SNAPSHOT_FILES} files`;
+	return new BundleBackupOverflow(`Skill supporting-file backup exceeds 16 MiB or 1024 files (${largest === void 0 ? `${limit} at ${path}` : `${limit} at ${path}; largest: ${largest}`}); no files were changed`);
+}
+function* scopedBundleFiles(root, paths) {
+	for (const path of paths) {
+		if (normalizeBundleRelativePath(path) !== path) throw new Error("Invalid supporting-file version path");
+		const full = ensureContainedParents(root, path);
+		let info;
+		try {
+			info = lstatSync(full);
+		} catch (error) {
+			if (error.code === "ENOENT") continue;
+			throw error;
+		}
+		if (!info.isFile() || info.isSymbolicLink() || !insideDirectory(root, realpathSync(full))) throw new Error("Invalid supporting file: " + path);
+		yield {
+			path,
+			full,
+			bytes: info.size,
+			mode: info.mode & 511
+		};
+	}
+}
+function snapshotWithScope(files, paths) {
+	if (paths === void 0) return {
+		version: 1,
+		complete: true,
+		files
+	};
+	return {
+		version: 2,
+		complete: false,
+		files,
+		absent: paths.filter((path) => !Object.hasOwn(files, path))
+	};
+}
+function snapshotScope(snapshot) {
+	return snapshot.version === 2 ? [...Object.keys(snapshot.files), ...snapshot.absent] : void 0;
+}
+function snapshotBundleFiles(bundleDir, paths) {
+	const files = Object.create(null);
+	const totals = /* @__PURE__ */ new Map();
+	let bytes = 0, count = 0;
+	const root = realpathSync(bundleDir);
+	for (const file of paths === void 0 ? bundleFiles(root, true) : scopedBundleFiles(root, paths)) {
+		bytes += file.bytes;
+		count++;
+		const bucket = topLevelBucket(file.path);
+		const entry = totals.get(bucket) ?? {
+			bytes: 0,
+			count: 0
+		};
+		entry.bytes += file.bytes;
+		entry.count++;
+		totals.set(bucket, entry);
+		if (bytes > 16777216) throw backupOverflowError("bytes", file.path, totals);
+		if (count > 1024) throw backupOverflowError("files", file.path, totals);
+		const data = readFileSync(file.full);
+		if (data.length !== file.bytes) throw new Error("supporting file changed during backup: " + file.path);
+		files[file.path] = {
+			base64: data.toString("base64"),
+			mode: file.mode
+		};
+	}
+	return snapshotWithScope(files, paths);
+}
+function draftBundleSnapshots(bundleDir, changes) {
+	const capture = (paths) => {
+		const previous = snapshotBundleFiles(bundleDir, paths);
+		return {
+			previous,
+			current: changedBundleSnapshot(previous, changes)
+		};
+	};
+	try {
+		return capture();
+	} catch (error) {
+		if (!(error instanceof BundleBackupOverflow)) throw error;
+		return capture(changes.map((change) => normalizeBundleRelativePath(change.path)));
+	}
+}
+function changedBundleSnapshot(before, changes) {
+	const files = Object.assign(Object.create(null), before.files);
+	for (const change of changes) {
+		const path = normalizeBundleRelativePath(change.path);
+		if (change.action === "delete") delete files[path];
+		else files[path] = {
+			base64: Buffer.from(change.content ?? "", "utf8").toString("base64"),
+			mode: files[path]?.mode ?? 384
+		};
+	}
+	return boundedSnapshot(files, snapshotScope(before));
+}
+function boundedSnapshot(files, paths) {
+	const totals = /* @__PURE__ */ new Map();
+	let bytes = 0, count = 0;
+	for (const [path, file] of Object.entries(files)) {
+		const size = Buffer.from(file.base64, "base64").length;
+		bytes += size;
+		count++;
+		const bucket = topLevelBucket(path);
+		const entry = totals.get(bucket) ?? {
+			bytes: 0,
+			count: 0
+		};
+		entry.bytes += size;
+		entry.count++;
+		totals.set(bucket, entry);
+		if (bytes > 16777216) throw backupOverflowError("bytes", path, totals);
+		if (count > 1024) throw backupOverflowError("files", path, totals);
+	}
+	return snapshotWithScope(files, paths);
+}
+function restoreBundleFiles(bundleDir, target, current) {
+	const currentFiles = Object.entries(current.files).filter(([path]) => !isDependencyPath(path));
+	const targetFiles = Object.entries(target.files).filter(([path]) => !isDependencyPath(path));
+	const files = Object.create(null);
+	if (target.version === 1 && !target.complete) for (const [path, file] of currentFiles) files[path] = file;
+	for (const [path, file] of targetFiles) files[path] = {
+		...file,
+		mode: file.mode ?? current.files[path]?.mode ?? 384
+	};
+	const snapshot = boundedSnapshot(files, snapshotScope(target));
+	const changes = targetFiles.map(([path, file]) => ({
+		path,
+		action: "upsert",
+		content: Buffer.from(file.base64, "base64"),
+		...file.mode === void 0 ? {} : { mode: file.mode }
+	}));
+	if (target.version === 2) for (const path of target.absent) changes.push({
+		path,
+		action: "delete"
+	});
+	if (target.complete) {
+		for (const [path] of currentFiles) if (!Object.hasOwn(target.files, path)) changes.push({
+			path,
+			action: "delete"
+		});
+	}
+	return {
+		...applyBundleFileChanges(bundleDir, changes),
+		snapshot
+	};
+}
+function snapshotResourcePreview(snapshot) {
+	let bytes = 0;
+	return Object.keys(snapshot.files).filter((path) => !isDependencyPath(path)).sort((a, b) => a.localeCompare(b)).slice(0, MAX_READ_RESOURCES).flatMap((path) => {
+		const data = Buffer.from(snapshot.files[path].base64, "base64");
+		if (data.includes(0) || data.length > 32768 || bytes + data.length > 98304) return [];
+		bytes += data.length;
+		return [{
+			path,
+			content: data.toString("utf8")
+		}];
+	});
+}
+const REFERENCE_LINK = /\[[^\]]*\]\(([^)\s]+)\)/gu;
+const REFERENCE_CODE = /`((?:\.\/)?(?:references|scripts|assets)\/[^`\s]+)`/gu;
+const TEMPLATE_HINT = /[*<>{}$[\]]|\.\.\./u;
+const CONCRETE_EXT = /\.[a-z0-9]{1,10}$/iu;
+function extractConcreteBundleReferences(markdown) {
+	const found = /* @__PURE__ */ new Set();
+	const consider = (raw) => {
+		const stripped = raw.split("#")[0].split("?")[0].trim().replace(/^\.\//u, "").replaceAll("\\", "/");
+		if (!/^(?:references|scripts|assets)\//u.test(stripped)) return;
+		if (TEMPLATE_HINT.test(stripped) || !CONCRETE_EXT.test(stripped)) return;
+		try {
+			found.add(normalizeBundleRelativePath(stripped));
+		} catch {}
+	};
+	for (const match of markdown.matchAll(REFERENCE_LINK)) consider(match[1]);
+	for (const match of markdown.matchAll(REFERENCE_CODE)) consider(match[1]);
+	return [...found];
+}
+function brokenBundleReferences(markdown, existingPaths) {
+	return extractConcreteBundleReferences(markdown).filter((path) => !existingPaths.has(path));
+}
+function prepareDraftFileChanges(input) {
+	const rawFiles = input.files ?? [];
+	if (rawFiles.length > 20) throw new Error(`a skill draft can change at most 20 supporting files`);
+	if (rawFiles.length > 0 && input.action === "update" && input.isFlatSkill) throw new Error("This skill is a single .md file and has no bundle directory for supporting files; keep all changes in SKILL.md.");
+	const existingByPath = new Map(input.existingResources.map((file) => [file.path, file]));
+	const seen = /* @__PURE__ */ new Set();
+	const normalized = [];
+	const baseFileHashes = Object.create(null);
+	for (const entry of rawFiles) {
+		const path = normalizeBundleRelativePath(entry.path);
+		if (seen.has(path)) throw new Error(`duplicate supporting file operation: ${path}`);
+		seen.add(path);
+		const current = existingByPath.get(path);
+		if (input.action === "create" && entry.action === "delete") throw new Error(`cannot delete supporting file while creating a new skill: ${path}`);
+		if (entry.action === "delete") {
+			if (current === void 0) throw new Error(`cannot delete supporting file that does not exist: ${path}`);
+		} else if (entry.action === "upsert") {
+			if (typeof entry.content !== "string" || entry.content.trim() === "") throw new Error(`supporting file requires non-empty text content: ${path}`);
+			if (Buffer.byteLength(entry.content, "utf8") > 262144) throw new Error(`supporting file exceeds ${MAX_DRAFT_RESOURCE_FILE_BYTES} bytes: ${path}`);
+		} else throw new Error(`unsupported file operation for ${path}`);
+		const actualBaseHash = current?.hash ?? null;
+		if (entry.baseHash !== void 0 && entry.baseHash !== actualBaseHash) throw new Error(`supporting file changed since it was read: ${path}`);
+		if (input.action === "update") baseFileHashes[path] = actualBaseHash;
+		normalized.push({
+			path,
+			action: entry.action,
+			...entry.action === "upsert" ? { content: entry.content } : {}
+		});
+	}
+	const resultingPaths = new Set(input.existingResources.map((file) => file.path));
+	for (const change of normalized) if (change.action === "delete") resultingPaths.delete(change.path);
+	else resultingPaths.add(change.path);
+	const preExistingBroken = input.baseContent === void 0 ? /* @__PURE__ */ new Set() : new Set(brokenBundleReferences(input.baseContent, new Set(input.existingResources.map((file) => file.path))));
+	const broken = brokenBundleReferences(input.skillContent, resultingPaths).filter((path) => input.action === "create" || !preExistingBroken.has(path) || normalized.some((change) => change.action === "delete" && change.path === path));
+	if (broken.length > 0) throw new Error(`SKILL.md links supporting file(s) missing from the skill directory: ${broken.join(", ")}. Include them in files or fix the link.`);
+	return normalized.length === 0 ? {} : {
+		files: normalized,
+		...input.action === "update" ? { baseFileHashes } : {}
+	};
+}
+function applyBundleFileChanges(bundleDir, changes) {
+	const bundleReal = realpathSync(resolve(bundleDir));
+	const targets = changes.map((change) => {
+		const path = normalizeBundleRelativePath(change.path);
+		const full = ensureContainedParents(bundleReal, path);
+		let previous = null;
+		let mode = 384;
+		try {
+			const info = lstatSync(full);
+			if (info.isSymbolicLink() || !info.isFile()) throw new Error(`refusing non-regular supporting file: ${path}`);
+			const fileReal = realpathSync(full);
+			if (!insideDirectory(bundleReal, fileReal)) throw new Error(`supporting path escapes skill directory: ${path}`);
+			previous = readFileSync(fileReal);
+			mode = info.mode & 511;
+		} catch (error) {
+			if (error.code !== "ENOENT") throw error;
+		}
+		return {
+			change,
+			full,
+			previous,
+			mode
+		};
+	});
+	const applied = [];
+	const rollback = () => {
+		for (const entry of applied.reverse()) try {
+			if (entry.previous === null) rmSync(entry.full, { force: true });
+			else {
+				mkdirSync(dirname(entry.full), {
+					recursive: true,
+					mode: 448
+				});
+				writeFileAtomic(entry.full, entry.previous, {
+					dirMode: 448,
+					fileMode: entry.mode
+				});
+			}
+		} catch {}
+	};
+	try {
+		for (const { change, full, previous, mode } of targets) if (change.action === "delete") {
+			if (previous !== null) {
+				rmSync(full, { force: true });
+				applied.push({
+					full,
+					previous,
+					mode
+				});
+				let parent = dirname(full);
+				while (parent !== bundleReal && insideDirectory(bundleReal, parent)) {
+					if (readdirSync(parent).length > 0) break;
+					rmSync(parent, {
+						recursive: true,
+						force: true
+					});
+					parent = dirname(parent);
+				}
+			}
+		} else {
+			mkdirSync(dirname(full), {
+				recursive: true,
+				mode: 448
+			});
+			writeFileAtomic(full, change.content ?? "", {
+				dirMode: 448,
+				fileMode: change.mode ?? mode
+			});
+			applied.push({
+				full,
+				previous,
+				mode
+			});
+		}
+	} catch (error) {
+		rollback();
+		throw error;
+	}
+	return { rollback };
+}
+//#endregion
+//#region src/catalog.ts
+const MAX_FILE_BYTES$1 = 1048576;
+const MAX_RESOURCES = 40;
+const MAX_PARSED_SKILL_CACHE = 2048;
+const parsedSkillCache = /* @__PURE__ */ new Map();
+function expandHome(path) {
+	return path === "~" ? homedir() : path.startsWith("~/") || path.startsWith("~\\") ? join(homedir(), path.slice(2)) : path;
+}
+function configuredHome(explicit, variable, fallback) {
+	const value = explicit?.trim() || process.env[variable]?.trim() || fallback;
+	return resolve(expandHome(value));
+}
+function projectRoot(workspace) {
+	let current = resolve(workspace);
+	while (true) {
+		if (existsSync(join(current, ".git"))) return current;
+		const parent = dirname(current);
+		if (parent === current) return resolve(workspace);
+		current = parent;
+	}
+}
+function skillRoots(options) {
+	const dshHome = configuredHome(options.dshHome, "DSH_HOME", join(homedir(), ".dsh"));
+	const agentsHome = configuredHome(options.agentsHome, "DSH_AGENTS_HOME", join(homedir(), ".agents"));
+	const workspace = options.workspace === void 0 || options.workspace.trim() === "" ? void 0 : options.workspace;
+	const project = workspace === void 0 ? void 0 : projectRoot(workspace);
+	const custom = options.customRoot === void 0 || options.customRoot.trim() === "" ? void 0 : resolve(expandHome(options.customRoot.trim()));
+	const roots = [
+		...project === void 0 ? [] : [{
+			kind: "project-dsh",
+			path: join(project, ".dsh", "skills")
+		}, {
+			kind: "project-agents",
+			path: join(project, ".agents", "skills")
+		}],
+		...custom === void 0 ? [] : [{
+			kind: "custom",
+			path: custom
+		}],
+		{
+			kind: "user-dsh",
+			path: join(dshHome, "skills")
+		},
+		{
+			kind: "user-agents",
+			path: join(agentsHome, "skills")
+		}
+	];
+	return {
+		...project === void 0 ? {} : { projectRoot: project },
+		roots
+	};
+}
+function sha256(content) {
+	return createHash("sha256").update(content).digest("hex");
+}
+function linkedSkill(rootPath, path) {
+	return [
+		rootPath,
+		dirname(path),
+		path
+	].some((candidate) => lstatSync(candidate).isSymbolicLink());
+}
+function requireWritableRoot(path) {
+	try {
+		if (lstatSync(path).isSymbolicLink()) throw new Error("Linked skill roots are read-only; select a local skill root.");
+	} catch (error) {
+		if (error.code !== "ENOENT") throw error;
+	}
+}
+function requireWritableSkill(skill, allowLinkedUpdates = false) {
+	if (skill.root === "custom") requireWritableRoot(skill.rootPath);
+	if (!linkedSkill(skill.rootPath, skill.path)) return skill.path;
+	if (!allowLinkedUpdates) throw new Error("Linked skills are read-only; edit the original skill in its source repository or use a local copy.");
+	return realpathSync(skill.path);
+}
+function entryKind(root, entry) {
+	if (entry.isDirectory()) return "directory";
+	if (entry.isFile()) return "file";
+	if (!entry.isSymbolicLink()) return void 0;
+	try {
+		const info = statSync(join(root, entry.name));
+		return info.isDirectory() ? "directory" : info.isFile() ? "file" : void 0;
+	} catch {
+		return;
+	}
+}
+function resources(directory) {
+	const found = [];
+	const visit = (path, prefix, depth) => {
+		let entries;
+		try {
+			entries = readdirSync(path, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		if (entries.length > 1) entries.sort((a, b) => a.name.localeCompare(b.name));
+		for (const entry of entries) {
+			if (found.length >= MAX_RESOURCES || entry.name.startsWith(".")) continue;
+			if (entry.isDirectory()) {
+				if (depth < 2) visit(join(path, entry.name), prefix === "" ? entry.name : join(prefix, entry.name), depth + 1);
+			} else if (depth > 0 || entry.name !== "SKILL.md") found.push(prefix === "" ? entry.name : join(prefix, entry.name));
+		}
+	};
+	visit(directory, "", 0);
+	return found;
+}
+function canonicalSkillPath(path) {
+	let real;
+	try {
+		real = realpathSync(path);
+	} catch {
+		real = resolve(path);
+	}
+	return process.platform === "win32" ? real.toLowerCase() : real;
+}
+function requireNoDiscoveryLinks(catalog, skill) {
+	if (skill.root !== "custom" || skill.layout !== "bundle") return;
+	const directory = canonicalSkillPath(dirname(skill.path));
+	for (const root of catalog.roots) {
+		if (!root.exists || root.kind === "custom") continue;
+		const link = join(root.path, skill.name);
+		if (existsSync(link) && lstatSync(link).isSymbolicLink() && canonicalSkillPath(link) === directory) throw new Error(`Remove the discovery link at ${link} before moving this custom skill.`);
+	}
+}
+function readCatalog(options) {
+	const { projectRoot: project, roots } = skillRoots(options);
+	const listedRoots = [];
+	const skills = [];
+	const problems = [];
+	for (const root of roots) {
+		const exists = existsSync(root.path);
+		const listed = {
+			kind: root.kind,
+			path: root.path,
+			exists
+		};
+		listedRoots.push(listed);
+		if (!exists) continue;
+		let entries;
+		let rootLinked = false;
+		try {
+			entries = readdirSync(root.path, { withFileTypes: true });
+			rootLinked = lstatSync(root.path).isSymbolicLink();
+			if (rootLinked) listed.readOnly = true;
+		} catch (error) {
+			problems.push({
+				root: root.kind,
+				path: root.path,
+				reason: error instanceof Error ? error.message : String(error)
+			});
+			continue;
+		}
+		const seen = /* @__PURE__ */ new Set();
+		for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+			if (root.kind === "user-dsh" && entry.name === ".system") continue;
+			const kind = entryKind(root.path, entry);
+			const layout = kind === "directory" ? "bundle" : kind === "file" && entry.name.endsWith(".md") ? "flat" : void 0;
+			if (layout === void 0) continue;
+			const path = layout === "bundle" ? join(root.path, entry.name, "SKILL.md") : join(root.path, entry.name);
+			let loaded;
+			let readOnly;
+			try {
+				const linfo = lstatSync(path, { bigint: true });
+				const pathIsLink = linfo.isSymbolicLink();
+				const info = pathIsLink ? statSync(path, { bigint: true }) : linfo;
+				if (!info.isFile()) continue;
+				if (info.size > BigInt(MAX_FILE_BYTES$1)) {
+					problems.push({
+						root: root.kind,
+						path,
+						reason: "file is larger than 1 MiB"
+					});
+					continue;
+				}
+				readOnly = rootLinked || entry.isSymbolicLink() || pathIsLink;
+				const identity = `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}:${info.mode}`;
+				const cached = parsedSkillCache.get(path);
+				if (cached?.identity === identity) {
+					parsedSkillCache.delete(path);
+					parsedSkillCache.set(path, cached);
+					loaded = cached;
+				} else {
+					parsedSkillCache.delete(path);
+					const raw = readFileSync(path);
+					const parsed = parseSkill(raw.toString("utf8"));
+					loaded = {
+						identity,
+						parsed,
+						hash: "problem" in parsed ? "" : sha256(raw),
+						bytes: raw.byteLength,
+						modifiedAt: info.mtime.toISOString()
+					};
+					try {
+						const after = statSync(path, { bigint: true });
+						if (`${after.dev}:${after.ino}:${after.size}:${after.mtimeNs}:${after.ctimeNs}:${after.mode}` === identity) {
+							if (parsedSkillCache.size >= MAX_PARSED_SKILL_CACHE) {
+								const oldest = parsedSkillCache.keys().next().value;
+								if (oldest !== void 0) parsedSkillCache.delete(oldest);
+							}
+							parsedSkillCache.set(path, loaded);
+						}
+					} catch {}
+				}
+			} catch {
+				continue;
+			}
+			const { parsed } = loaded;
+			if ("problem" in parsed) {
+				problems.push({
+					root: root.kind,
+					path,
+					reason: parsed.problem
+				});
+				continue;
+			}
+			if (seen.has(parsed.skill.name)) {
+				problems.push({
+					root: root.kind,
+					path,
+					reason: `another file in this root already names "${parsed.skill.name}"`
+				});
+				continue;
+			}
+			seen.add(parsed.skill.name);
+			skills.push({
+				key: `${root.kind}:${parsed.skill.name}`,
+				name: parsed.skill.name,
+				description: parsed.skill.description,
+				...parsed.skill.whenToUse === void 0 ? {} : { whenToUse: parsed.skill.whenToUse },
+				root: root.kind,
+				rootPath: root.path,
+				path,
+				layout,
+				...readOnly ? {
+					linked: true,
+					...options.allowLinkedUpdates === true && !(root.kind === "custom" && listed.readOnly) ? {} : { readOnly: true }
+				} : {},
+				invocation: parsed.skill.invocation,
+				...parsed.skill.evolutionDisabled === true ? { evolutionDisabled: true } : {},
+				...parsed.skill.scope === void 0 ? {} : { scope: parsed.skill.scope },
+				...parsed.skill.outOfScope === void 0 ? {} : { outOfScope: parsed.skill.outOfScope },
+				hash: loaded.hash,
+				bytes: loaded.bytes,
+				modifiedAt: loaded.modifiedAt,
+				...layout === "bundle" ? { resources: resources(dirname(path)) } : {}
+			});
+		}
+	}
+	const customFiles = new Set(skills.filter((skill) => skill.root === "custom" && !skill.linked).map((skill) => canonicalSkillPath(skill.path)));
+	const uniqueSkills = customFiles.size === 0 ? skills : skills.filter((skill) => !skill.linked || !customFiles.has(canonicalSkillPath(skill.path)));
+	const winners = /* @__PURE__ */ new Map();
+	for (const skill of uniqueSkills) {
+		const current = winners.get(skill.name);
+		if (current === void 0 || SKILL_ROOT_RANK[skill.root] < SKILL_ROOT_RANK[current.root]) winners.set(skill.name, skill);
+	}
+	for (const skill of uniqueSkills) {
+		const winner = winners.get(skill.name);
+		if (winner !== skill) skill.shadowedBy = winner.key;
+	}
+	uniqueSkills.sort((a, b) => a.name.localeCompare(b.name) || SKILL_ROOT_RANK[a.root] - SKILL_ROOT_RANK[b.root]);
+	return {
+		...project === void 0 ? {} : { projectRoot: project },
+		roots: listedRoots,
+		skills: uniqueSkills,
+		problems
+	};
+}
+function catalogFingerprint(options) {
+	const hash = createHash("sha256");
+	hash.update(`linked-updates:${options.allowLinkedUpdates === true}\0`);
+	for (const root of skillRoots(options).roots) {
+		hash.update(`${root.kind}\0${root.path}\0`);
+		let entries;
+		let rootLinked = false;
+		try {
+			entries = readdirSync(root.path, { withFileTypes: true });
+			rootLinked = lstatSync(root.path).isSymbolicLink();
+			hash.update(`${rootLinked}\0`);
+		} catch {
+			hash.update("missing\0");
+			continue;
+		}
+		for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+			const flat = entry.name.endsWith(".md");
+			const candidate = flat ? join(root.path, entry.name) : join(root.path, entry.name, "SKILL.md");
+			try {
+				const linfo = lstatSync(candidate);
+				const candidateIsLink = linfo.isSymbolicLink();
+				const info = candidateIsLink ? statSync(candidate) : linfo;
+				const isLinked = rootLinked || entry.isSymbolicLink() || candidateIsLink;
+				hash.update(`${entry.name}\0${info.size}\0${info.mtimeMs}\0${isLinked}\0`);
+				if (!flat) {
+					const bundleDir = join(root.path, entry.name);
+					for (const rel of resources(bundleDir)) try {
+						const resInfo = statSync(join(bundleDir, rel));
+						hash.update(`res:${rel}\0${resInfo.size}\0${resInfo.mtimeMs}\0`);
+					} catch {
+						hash.update(`res:${rel}\0-\0`);
+					}
+				}
+			} catch {
+				hash.update(`${entry.name}\0-\0`);
+			}
+		}
+	}
+	return hash.digest("hex").slice(0, 24);
+}
+function findSkill(catalog, key) {
+	const skill = catalog.skills.find((candidate) => candidate.key === key);
+	if (skill === void 0) throw new Error("skill is not in this catalog: " + key);
+	return skill;
+}
+function activeSkill(catalog, name) {
+	return catalog.skills.find((skill) => skill.name === name && skill.shadowedBy === void 0);
+}
+function readSkillDocument(summary) {
+	const content = readFileSync(summary.path, "utf8");
+	const split = splitFrontmatter(content);
+	const resourceFiles = summary.layout === "bundle" ? readSkillResourceFiles(summary) : [];
+	return {
+		...summary,
+		hash: sha256(content),
+		bytes: Buffer.byteLength(content, "utf8"),
+		content,
+		frontmatter: split?.frontmatter ?? "",
+		body: split?.body ?? content,
+		...resourceFiles.length === 0 ? {} : { resourceFiles }
+	};
+}
+function rootPath(catalog, kind) {
+	const root = catalog.roots.find((candidate) => candidate.kind === kind);
+	if (root === void 0) throw new Error(kind.startsWith("project") ? "project skill roots need a selected workspace" : "unknown skill root: " + kind);
+	return root.path;
+}
+//#endregion
+//#region src/identity.ts
+function skillOrigin(catalog, skill) {
+	return {
+		path: skill.path,
+		...skill.root.startsWith("project-") ? { workspace: catalog.projectRoot } : {}
+	};
+}
+function validOrigin(key, origin) {
+	return origin !== null && typeof origin === "object" && typeof origin.path === "string" && isAbsolute(origin.path) && (key.startsWith("project-") ? typeof origin.workspace === "string" && isAbsolute(origin.workspace) : origin.workspace === void 0);
+}
+function legacySuggestionWorkspace(ledger, suggestion) {
+	if (!suggestion.skillKey?.startsWith("project-")) return void 0;
+	const cited = new Set(suggestion.evidence.map((reference) => reference.trajectoryId));
+	const trajectories = ledger.trajectories.filter((trajectory) => cited.has(trajectory.id) && (suggestion.reviewId === void 0 || trajectory.reviewId === suggestion.reviewId));
+	if (suggestion.reviewId === void 0 && trajectories.length !== cited.size) return void 0;
+	if (trajectories.length === 0 || trajectories.some((trajectory) => typeof trajectory.workspace !== "string" || !isAbsolute(trajectory.workspace))) return void 0;
+	const roots = new Set(trajectories.map((trajectory) => projectRoot(trajectory.workspace)));
+	return roots.size === 1 ? [...roots][0] : void 0;
+}
+function sameSuggestionSkill(ledger, suggestion, catalog, skill) {
+	if (suggestion.skillKey !== skill.key) return false;
+	if (suggestion.origin !== void 0) return validOrigin(skill.key, suggestion.origin) && resolve(suggestion.origin.path) === resolve(skill.path) && (!skill.root.startsWith("project-") || resolve(suggestion.origin.workspace) === catalog.projectRoot);
+	return !skill.root.startsWith("project-") || legacySuggestionWorkspace(ledger, suggestion) === catalog.projectRoot;
+}
 //#endregion
 //#region src/policy.ts
 const DISMISSED_COOLDOWN_MS = 864e5;
-/** Statuses in which a suggestion still holds its skill+action. */
 const OPEN_STATUSES = /* @__PURE__ */ new Set([
 	"pending",
 	"drafting",
 	"review"
 ]);
-/** Character bigrams, so similarity works for Chinese as well as English. */
 function bigrams(value) {
 	const text = value.toLowerCase().replace(/\s+/gu, " ").trim();
 	const grams = /* @__PURE__ */ new Map();
@@ -919,19 +1675,19 @@ function bigrams(value) {
 	}
 	return grams;
 }
-/** Dice coefficient over character bigrams. */
-function similarity(left, right) {
-	const a = bigrams(left);
-	const b = bigrams(right);
+function gramTotal(grams) {
 	let total = 0;
+	for (const count of grams.values()) total += count;
+	return total;
+}
+function similarityWithPrecomputedRight(left, rightTrimmed, rightGrams, rightTotal) {
+	const a = bigrams(left);
+	const total = gramTotal(a) + rightTotal;
+	if (total === 0) return left.trim() === rightTrimmed ? 1 : 0;
 	let shared = 0;
-	for (const count of a.values()) total += count;
-	for (const count of b.values()) total += count;
-	if (total === 0) return left.trim() === right.trim() ? 1 : 0;
-	for (const [gram, count] of a) shared += Math.min(count, b.get(gram) ?? 0);
+	for (const [gram, count] of a) shared += Math.min(count, rightGrams.get(gram) ?? 0);
 	return 2 * shared / total;
 }
-/** A reviewer's free-form name, made into DSH's kebab-case when it can be. */
 function normalizeSkillName(value) {
 	const name = value.trim().toLowerCase().replace(/[\s_]+/gu, "-").replace(/[^a-z0-9-]/gu, "").replace(/-+/gu, "-").replace(/^-|-$/gu, "");
 	return isSkillName(name) ? name : void 0;
@@ -943,24 +1699,17 @@ function clip$1(value, maximum) {
 	const text = value.trim();
 	return text.length <= maximum ? text : text.slice(0, maximum - 1) + "…";
 }
-/**
-* `drafting` was set before this process started, so no live writer owns it any
-* more. A draft write is cancelled only by the Host going away, and the catch
-* that would put the suggestion back never runs then, so the row would sit in
-* "drafting" forever and refuse both a retry and a delete.
-*/
 const PROCESS_STARTED_AT = Date.now() - Math.round(process.uptime() * 1e3);
 const ORPHAN_DRAFT_ERROR = "the host restarted while this draft was being written";
 function orphanedDraft(suggestion) {
 	const at = Date.parse(suggestion.updatedAt);
 	return !Number.isFinite(at) || at < PROCESS_STARTED_AT;
 }
-/**
-* Move pending suggestions past their expiry to `expired`, and suggestions whose
-* draft was abandoned by a dead process back to `pending`; true when anything changed.
-*/
 function expireSuggestions(ledger, now) {
 	let changed = false;
+	const nowMs = now.getTime();
+	let nowIso;
+	let reviewsById;
 	for (const suggestion of ledger.suggestions) {
 		const lastAuto = suggestion.autoAdoption?.at(-1);
 		if (lastAuto !== void 0 && [
@@ -968,29 +1717,36 @@ function expireSuggestions(ledger, now) {
 			"drafting",
 			"backtesting",
 			"rewriting"
-		].includes(lastAuto.stage) && (!Number.isFinite(Date.parse(lastAuto.at)) || Date.parse(lastAuto.at) < PROCESS_STARTED_AT)) {
-			const event = {
-				at: now.toISOString(),
-				stage: "paused",
-				attempt: lastAuto.attempt,
-				reason: "interrupted"
-			};
-			suggestion.autoAdoption = [...suggestion.autoAdoption, event].slice(-16);
-			const review = ledger.reviews.find((entry) => entry.id === suggestion.reviewId);
-			if (review !== void 0) review.autoAdoptions = [...review.autoAdoptions ?? [], {
-				...event,
-				suggestionId: suggestion.id,
-				skillName: suggestion.skillName
-			}].slice(-160);
-			changed = true;
+		].includes(lastAuto.stage)) {
+			const lastAutoMs = Date.parse(lastAuto.at);
+			if (!Number.isFinite(lastAutoMs) || lastAutoMs < PROCESS_STARTED_AT) {
+				nowIso ??= now.toISOString();
+				const event = {
+					at: nowIso,
+					stage: "paused",
+					attempt: lastAuto.attempt,
+					reason: "interrupted"
+				};
+				suggestion.autoAdoption = [...suggestion.autoAdoption, event].slice(-16);
+				reviewsById ??= new Map(ledger.reviews.map((entry) => [entry.id, entry]));
+				const review = suggestion.reviewId === void 0 ? void 0 : reviewsById.get(suggestion.reviewId);
+				if (review !== void 0) review.autoAdoptions = [...review.autoAdoptions ?? [], {
+					...event,
+					suggestionId: suggestion.id,
+					skillName: suggestion.skillName
+				}].slice(-160);
+				changed = true;
+			}
 		}
-		if (suggestion.status === "pending" && Date.parse(suggestion.expiresAt) < now.getTime()) {
+		if (suggestion.status === "pending" && Date.parse(suggestion.expiresAt) < nowMs) {
+			nowIso ??= now.toISOString();
 			suggestion.status = "expired";
-			suggestion.updatedAt = now.toISOString();
+			suggestion.updatedAt = nowIso;
 			changed = true;
 		} else if (suggestion.status === "drafting" && orphanedDraft(suggestion)) {
+			nowIso ??= now.toISOString();
 			suggestion.status = "pending";
-			suggestion.updatedAt = now.toISOString();
+			suggestion.updatedAt = nowIso;
 			suggestion.lastError = ORPHAN_DRAFT_ERROR;
 			changed = true;
 		}
@@ -1001,21 +1757,25 @@ function summaryOf(trajectory) {
 	const { steps: _steps, annotations: _annotations, reviewSummary: _summary, ...summary } = trajectory;
 	return summary;
 }
-/** Keep the newest trajectories; pinned ones and those a suggestion or case cites stay longest. */
 function boundedTrajectories(ledger, evals) {
 	if (ledger.trajectories.length <= 100) return [];
 	const cited = /* @__PURE__ */ new Set([...ledger.suggestions.filter((suggestion) => OPEN_STATUSES.has(suggestion.status)).flatMap((suggestion) => suggestion.evidence.map((reference) => reference.trajectoryId)), ...evals.cases.flatMap((entry) => entry.origin.trajectoryId === void 0 ? [] : [entry.origin.trajectoryId])]);
-	const order = [...ledger.trajectories].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+	const order = ledger.trajectories.map((entry) => ({
+		entry,
+		createdAtMs: Date.parse(entry.createdAt)
+	})).sort((a, b) => a.createdAtMs - b.createdAtMs).map((item) => item.entry);
 	const removed = [...order.filter((entry) => !entry.pinned && !cited.has(entry.id) && entry.outcome !== "suggested"), ...order.filter((entry) => !entry.pinned && !cited.has(entry.id) && entry.outcome === "suggested")].slice(0, ledger.trajectories.length - 100).map((entry) => entry.id);
-	ledger.trajectories = ledger.trajectories.filter((entry) => !removed.includes(entry.id));
+	const removedSet = new Set(removed);
+	ledger.trajectories = ledger.trajectories.filter((entry) => !removedSet.has(entry.id));
 	return removed;
 }
-/** Similar cases already in a skill's set, by title and prompt. */
 function similarCase(cases, skillName, title, prompt) {
 	const candidate = `${title}\n${prompt}`;
-	return cases.find((entry) => entry.skillName === skillName && similarity(`${entry.title}\n${entry.prompt}`, candidate) >= .8);
+	const candidateTrimmed = candidate.trim();
+	const candidateGrams = bigrams(candidate);
+	const candidateTotal = gramTotal(candidateGrams);
+	return cases.find((entry) => entry.skillName === skillName && similarityWithPrecomputedRight(`${entry.title}\n${entry.prompt}`, candidateTrimmed, candidateGrams, candidateTotal) >= .8);
 }
-/** The admission rules a review asked for, each kept within its range or left at its default. */
 function policyFrom(value) {
 	const pick = (key, minimum, maximum) => {
 		const candidate = value?.[key];
@@ -1034,11 +1794,6 @@ function policyFrom(value) {
 		maxPendingPerSession: Math.round(pick("maxPendingPerSession", 1, 20))
 	};
 }
-/**
-* Record one review: the trajectory it read, the log entry, and whatever of
-* its suggestions and cases pass the admission rules. Mutates the files in
-* the context; returns the trajectory to persist and what happened.
-*/
 function admitReview(context, input) {
 	const { ledger, evals, policy, catalog, now } = context;
 	const at = now.toISOString();
@@ -1053,6 +1808,8 @@ function admitReview(context, input) {
 	let updated = 0;
 	let casesAdded = 0;
 	expireSuggestions(ledger, now);
+	const activeByName = /* @__PURE__ */ new Map();
+	for (const skill of catalog.skills) if (skill.shadowedBy === void 0) activeByName.set(skill.name, skill);
 	const batch = /* @__PURE__ */ new Map();
 	for (const raw of input.suggestions) {
 		const name = normalizeSkillName(raw.skillName);
@@ -1088,13 +1845,21 @@ function admitReview(context, input) {
 			});
 			continue;
 		}
-		const existing = activeSkill(catalog, name);
+		const existing = activeByName.get(name);
 		const action = existing !== void 0 ? "update" : "create";
 		if (existing?.readOnly) {
 			skipped.push({
 				skillName: name,
 				action,
 				reason: "linked_skill"
+			});
+			continue;
+		}
+		if (existing?.evolutionDisabled) {
+			skipped.push({
+				skillName: name,
+				action,
+				reason: "evolution_disabled"
 			});
 			continue;
 		}
@@ -1137,7 +1902,7 @@ function admitReview(context, input) {
 			});
 			continue;
 		}
-		const skill = activeSkill(catalog, proposal.skillName);
+		const skill = activeByName.get(proposal.skillName);
 		const sameSkill = (suggestion) => suggestion.skillName === proposal.skillName && suggestion.action === proposal.action && (skill === void 0 || sameSuggestionSkill(ledger, suggestion, catalog, skill));
 		if (ledger.suggestions.find((suggestion) => sameSkill(suggestion) && suggestion.status === "dismissed" && suggestion.sourceSessionId === input.review.sessionId && now.getTime() - Date.parse(suggestion.updatedAt) < DISMISSED_COOLDOWN_MS) !== void 0) {
 			skipped.push({
@@ -1208,6 +1973,8 @@ function admitReview(context, input) {
 		}
 	}
 	const caseIds = [];
+	const caseCountBySkill = /* @__PURE__ */ new Map();
+	for (const existingCase of evals.cases) caseCountBySkill.set(existingCase.skillName, (caseCountBySkill.get(existingCase.skillName) ?? 0) + 1);
 	for (const raw of input.cases) {
 		const name = normalizeSkillName(raw.skillName);
 		const title = clip$1(raw.title, 120);
@@ -1225,7 +1992,15 @@ function admitReview(context, input) {
 			});
 			continue;
 		}
-		if (!allowed(activeSkill(catalog, name) === void 0 ? "create" : "update")) {
+		const existing = activeByName.get(name);
+		if (existing?.evolutionDisabled) {
+			skipped.push({
+				skillName: name,
+				reason: "evolution_disabled"
+			});
+			continue;
+		}
+		if (!allowed(existing === void 0 ? "create" : "update")) {
 			skipped.push({
 				skillName: name,
 				reason: "suggestion_type_disabled"
@@ -1239,7 +2014,8 @@ function admitReview(context, input) {
 			});
 			continue;
 		}
-		if (evals.cases.filter((entry) => entry.skillName === name).length >= 40) {
+		const currentCaseCount = caseCountBySkill.get(name) ?? 0;
+		if (currentCaseCount >= 40) {
 			skipped.push({
 				skillName: name,
 				reason: "case_limit"
@@ -1260,11 +2036,12 @@ function admitReview(context, input) {
 				steps: cited,
 				...suggestion === void 0 ? {} : { suggestionId: suggestion.id }
 			},
-			enabled: true,
+			enabled: existing === void 0,
 			createdAt: at,
 			updatedAt: at
 		};
 		evals.cases.unshift(entry);
+		caseCountBySkill.set(name, currentCaseCount + 1);
 		caseIds.push(entry.id);
 		casesAdded++;
 	}
@@ -1293,7 +2070,10 @@ function admitReview(context, input) {
 		...input.review.summary === void 0 ? {} : { reviewSummary: clip$1(input.review.summary, 600) }
 	};
 	ledger.trajectories.unshift(summaryOf(trajectory));
-	for (const suggestion of touched) suggestion.triage = triageSuggestion(suggestion, ledger.trajectories);
+	if (touched.length > 0) {
+		const trajectoriesById = new Map(ledger.trajectories.map((entry) => [entry.id, entry]));
+		for (const suggestion of touched) suggestion.triage = triageSuggestion(suggestion, trajectoriesById);
+	}
 	const log = {
 		...input.review,
 		id: reviewId,
@@ -1325,14 +2105,12 @@ function trajectorySummary(trajectory) {
 }
 //#endregion
 //#region src/archive.ts
-/** A path inside the skill folder, or undefined when it would leave it. */
 function insidePath(raw) {
 	const path = raw.replace(/\\/gu, "/").replace(/^(?:\.\/)+/u, "");
 	if (path === "" || path.startsWith("/") || /^[A-Za-z]:/u.test(path)) return void 0;
 	if (path.split("/").some((part) => part === ".." || part === "." || part === "")) return void 0;
 	return path;
 }
-/** Files an archiver adds that are not part of a skill. */
 function isJunk(path) {
 	return path.startsWith("__MACOSX/") || path.split("/").at(-1) === ".DS_Store";
 }
@@ -1368,7 +2146,6 @@ function octal(buffer, start, length) {
 	if (!/^[0-7]+$/u.test(value)) throw new Error("the archive has a corrupt header");
 	return Number.parseInt(value, 8);
 }
-/** The `path` of a PAX extended header, which overrides the next entry's name. */
 function paxPath(body) {
 	let offset = 0;
 	while (offset < body.length) {
@@ -1382,7 +2159,6 @@ function paxPath(body) {
 		offset += length;
 	}
 }
-/** A POSIX tar stream (ustar, PAX or GNU long names) of regular files and folders. */
 function readTar(buffer, limits) {
 	const collector = new Collector(limits);
 	let offset = 0;
@@ -1419,7 +2195,6 @@ function readTar(buffer, limits) {
 const ZIP_LOCAL = 67324752;
 const ZIP_CENTRAL = 33639248;
 const ZIP_END = 101010256;
-/** A zip archive of stored or deflated files; encrypted, zip64 and linked entries are refused. */
 function readZip(buffer, limits) {
 	let end = -1;
 	for (let index = buffer.length - 22; index >= Math.max(0, buffer.length - 22 - 65535); index--) if (buffer.readUInt32LE(index) === ZIP_END) {
@@ -1460,12 +2235,6 @@ function readZip(buffer, limits) {
 	}
 	return collector.files;
 }
-/**
-* The files of a skill archive, a `.tar.gz` or a `.zip` told apart by their
-* first bytes. Paths stay inside the skill folder; links, special files and
-* oversized content are refused. A single folder wrapping a skill whose
-* `SKILL.md` is not at the top is unwrapped.
-*/
 function readArchive(data, limits) {
 	let files;
 	if (data.length >= 2 && data[0] === 31 && data[1] === 139) {
@@ -1489,7 +2258,6 @@ function readArchive(data, limits) {
 }
 //#endregion
 //#region src/source-kind.ts
-/** A GitHub account: letters, digits and single hyphens, never a dot, so `example.com/skills` stays a website. */
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/u;
 const NAME = /^[A-Za-z0-9_.-]+$/u;
 const REF$1 = /^[A-Za-z0-9_./-]{1,200}$/u;
@@ -1498,7 +2266,6 @@ function githubUrl(location) {
 	if (location.ref === void 0 && location.path === "") return base;
 	return `${base}/tree/${location.ref ?? "HEAD"}${location.path === "" ? "" : "/" + location.path}`;
 }
-/** Read a GitHub location back from what {@link githubUrl} stored, or from what a user pasted. */
 function parseGithub(input) {
 	const text = input.trim().replace(/\.git$/u, "").replace(/\/+$/u, "");
 	const short = /^([^/\s]+)\/([^/\s]+)$/u.exec(text);
@@ -1534,12 +2301,6 @@ function parseGithub(input) {
 function isAbsolutePath(text) {
 	return text.startsWith("/") || /^[A-Za-z]:[\\/]/u.test(text) || text.startsWith("file://");
 }
-/**
-* What a pasted string names, without fetching it: a GitHub repository
-* (`owner/repo`, a github.com URL, or a skills.sh page of one), a JSON file
-* by URL, a website that may publish an Agent Skills index, or an absolute
-* path to a local catalog. Undefined when it is none of these.
-*/
 function detectSource(input) {
 	const text = input.trim();
 	if (text === "") return void 0;
@@ -1590,11 +2351,23 @@ var official_default = {
 	id: "official",
 	name: {
 		"en": "Featured",
-		"zh-CN": "精选"
+		"zh-CN": "精选",
+		"ja": "おすすめ",
+		"es": "Destacadas",
+		"fr": "Sélection",
+		"de": "Empfohlen",
+		"ru": "Избранное",
+		"pt": "Destaque"
 	},
 	description: {
 		"en": "Open-source skills from their original repositories. Each installs from its upstream source; check its license there.",
-		"zh-CN": "来自原始仓库的开源技能。每个技能都从上游源安装，许可证以上游为准。"
+		"zh-CN": "来自原始仓库的开源技能。每个技能都从上游源安装，许可证以上游为准。",
+		"ja": "オリジナルリポジトリから提供されるオープンソーススキルです。各スキルは上流からインストールされるため、ライセンスは上流で確認してください。",
+		"es": "Habilidades de código abierto desde sus repositorios originales. Cada una se instala desde su fuente original; consulta allí su licencia.",
+		"fr": "Compétences open source issues de leurs dépôts d'origine. Chacune s'installe depuis sa source amont ; vérifiez-y sa licence.",
+		"de": "Open-Source-Skills direkt aus ihren Original-Repositories. Jeder Skill wird von seiner Upstream-Quelle installiert; prüfen Sie dort die jeweilige Lizenz.",
+		"ru": "Навыки с открытым исходным кодом из оригинальных репозиториев. Каждый устанавливается из своего источника; проверяйте лицензию там.",
+		"pt": "Habilidades de código aberto diretamente dos repositórios originais. Cada uma é instalada da fonte upstream; consulte a licença lá."
 	},
 	homepage: "https://github.com/omdsh-dev/dsh-mnemon/tree/main/plugins/dsh-mnemon-source-skills/market",
 	categories: [
@@ -1602,56 +2375,104 @@ var official_default = {
 			"id": "docs-writing",
 			"label": {
 				"en": "Writing",
-				"zh-CN": "文档写作"
+				"zh-CN": "文档写作",
+				"ja": "ライティング",
+				"es": "Redacción",
+				"fr": "Rédaction",
+				"de": "Text & Doku",
+				"ru": "Тексты",
+				"pt": "Escrita"
 			}
 		},
 		{
 			"id": "content-creation",
 			"label": {
 				"en": "Content",
-				"zh-CN": "内容创作"
+				"zh-CN": "内容创作",
+				"ja": "コンテンツ制作",
+				"es": "Contenido",
+				"fr": "Contenu",
+				"de": "Inhalte",
+				"ru": "Контент",
+				"pt": "Conteúdo"
 			}
 		},
 		{
 			"id": "design-ui",
 			"label": {
 				"en": "Design",
-				"zh-CN": "设计与界面"
+				"zh-CN": "设计与界面",
+				"ja": "デザイン・UI",
+				"es": "Diseño",
+				"fr": "Design",
+				"de": "Design & UI",
+				"ru": "Дизайн",
+				"pt": "Design"
 			}
 		},
 		{
 			"id": "development",
 			"label": {
 				"en": "Development",
-				"zh-CN": "开发"
+				"zh-CN": "开发",
+				"ja": "開発",
+				"es": "Desarrollo",
+				"fr": "Développement",
+				"de": "Entwicklung",
+				"ru": "Разработка",
+				"pt": "Desenvolvimento"
 			}
 		},
 		{
 			"id": "devops",
 			"label": {
 				"en": "Deploy",
-				"zh-CN": "部署运维"
+				"zh-CN": "部署运维",
+				"ja": "デプロイ・運用",
+				"es": "Despliegue",
+				"fr": "Déploiement",
+				"de": "Deployment",
+				"ru": "Деплой",
+				"pt": "Implantação"
 			}
 		},
 		{
 			"id": "research-analysis",
 			"label": {
 				"en": "Research",
-				"zh-CN": "研究分析"
+				"zh-CN": "研究分析",
+				"ja": "リサーチ・分析",
+				"es": "Investigación",
+				"fr": "Recherche",
+				"de": "Recherche",
+				"ru": "Исследования",
+				"pt": "Pesquisa"
 			}
 		},
 		{
 			"id": "productivity",
 			"label": {
 				"en": "Productivity",
-				"zh-CN": "效率工具"
+				"zh-CN": "效率工具",
+				"ja": "生産性向上",
+				"es": "Productividad",
+				"fr": "Productivité",
+				"de": "Produktivität",
+				"ru": "Продуктивность",
+				"pt": "Produtividade"
 			}
 		},
 		{
 			"id": "marketing",
 			"label": {
 				"en": "Marketing",
-				"zh-CN": "市场营销"
+				"zh-CN": "市场营销",
+				"ja": "マーケティング",
+				"es": "Marketing",
+				"fr": "Marketing",
+				"de": "Marketing",
+				"ru": "Маркетинг",
+				"pt": "Marketing"
 			}
 		}
 	],
@@ -1660,11 +2481,23 @@ var official_default = {
 			"name": "frontend-design",
 			"title": {
 				"en": "Frontend design",
-				"zh-CN": "前端设计"
+				"zh-CN": "前端设计",
+				"ja": "フロントエンドデザイン",
+				"es": "Diseño frontend",
+				"fr": "Design frontend",
+				"de": "Frontend-Design",
+				"ru": "Дизайн фронтенда",
+				"pt": "Design de frontend"
 			},
 			"description": {
 				"en": "Gives new or reworked UI a deliberate visual direction: typography, color and layout choices instead of generic templates.",
-				"zh-CN": "为新界面或改版确定有辨识度的视觉方向：排版、配色与布局取舍，避免千篇一律的模板感。"
+				"zh-CN": "为新界面或改版确定有辨识度的视觉方向：排版、配色与布局取舍，避免千篇一律的模板感。",
+				"ja": "ありきたりなテンプレートを避け、タイポグラフィ・配色・レイアウトを意図的に設計して新規 UI やリデザインに明確な視覚的方向性を与えます。",
+				"es": "Da a interfaces nuevas o rediseñadas una dirección visual intencionada: tipografía, color y composición en lugar de plantillas genéricas.",
+				"fr": "Donne aux interfaces neuves ou refondues une direction visuelle affirmée : typographie, couleurs et mise en page au lieu de modèles génériques.",
+				"de": "Verleiht neuen oder überarbeiteten Oberflächen eine bewusste visuelle Handschrift: Typografie, Farben und Layout statt generischer Vorlagen.",
+				"ru": "Задаёт новому или обновляемому интерфейсу продуманное визуальное направление: типографику, цвет и компоновку вместо шаблонных решений.",
+				"pt": "Dá a interfaces novas ou reformuladas uma direção visual intencional: escolhas de tipografia, cor e layout em vez de modelos genéricos."
 			},
 			"category": "design-ui",
 			"author": "Anthropic",
@@ -1682,11 +2515,23 @@ var official_default = {
 			"name": "theme-factory",
 			"title": {
 				"en": "Theme factory",
-				"zh-CN": "主题工厂"
+				"zh-CN": "主题工厂",
+				"ja": "テーマファクトリー",
+				"es": "Fábrica de temas",
+				"fr": "Fabrique de thèmes",
+				"de": "Theme-Factory",
+				"ru": "Фабрика тем",
+				"pt": "Fábrica de temas"
 			},
 			"description": {
 				"en": "Styles slides, docs, reports and landing pages with one of ten preset themes or a theme generated on the spot.",
-				"zh-CN": "用 10 套预设或现场生成的配色与字体主题，统一幻灯片、文档、报告和落地页的风格。"
+				"zh-CN": "用 10 套预设或现场生成的配色与字体主题，统一幻灯片、文档、报告和落地页的风格。",
+				"ja": "10 種のプリセットテーマまたはその場で生成するテーマを使い、スライド・ドキュメント・レポート・LP の見た目を統一します。",
+				"es": "Aplica estilo a presentaciones, documentos, informes y páginas de destino con uno de diez temas predefinidos o uno generado al instante.",
+				"fr": "Habille diapositives, documents, rapports et pages d'atterrissage avec l'un des dix thèmes prédéfinis ou un thème généré sur mesure.",
+				"de": "Gestaltet Folien, Dokumente, Berichte und Landingpages mit einem von zehn vordefinierten oder spontan erzeugten Themes.",
+				"ru": "Оформляет слайды, документы, отчёты и лендинги в одной из десяти готовых тем или в теме, созданной на лету.",
+				"pt": "Estiliza apresentações, documentos, relatórios e páginas de destino com um de dez temas predefinidos ou um tema gerado na hora."
 			},
 			"category": "design-ui",
 			"author": "Anthropic",
@@ -1703,11 +2548,23 @@ var official_default = {
 			"name": "brand-guidelines",
 			"title": {
 				"en": "Brand guidelines",
-				"zh-CN": "品牌规范"
+				"zh-CN": "品牌规范",
+				"ja": "ブランドガイドライン",
+				"es": "Guía de marca",
+				"fr": "Charte de marque",
+				"de": "Markenrichtlinien",
+				"ru": "Брендбук",
+				"pt": "Diretrizes de marca"
 			},
 			"description": {
 				"en": "Applies a brand's colors and typography to an artifact; a template for writing your own brand skill.",
-				"zh-CN": "把一套品牌的颜色与字体规范应用到产物上；可作为编写自家品牌技能的范例。"
+				"zh-CN": "把一套品牌的颜色与字体规范应用到产物上；可作为编写自家品牌技能的范例。",
+				"ja": "ブランドの配色やフォント規定を成果物に適用します。自社ブランド用スキルを作るテンプレートとしても活用できます。",
+				"es": "Aplica los colores y la tipografía de una marca a un entregable; sirve de plantilla para crear tu propia habilidad de marca.",
+				"fr": "Applique les couleurs et la typographie d'une marque à un livrable ; un modèle pour créer votre propre compétence de marque.",
+				"de": "Wendet Markenfarben und Typografie auf ein Artefakt an; dient auch als Vorlage für eigene Marken-Skills.",
+				"ru": "Применяет цвета и типографику бренда к артефакту; шаблон для создания собственного брендового навыка.",
+				"pt": "Aplica as cores e a tipografia de uma marca a um artefato; serve de modelo para criar sua própria habilidade de marca."
 			},
 			"category": "design-ui",
 			"author": "Anthropic",
@@ -1724,11 +2581,23 @@ var official_default = {
 			"name": "canvas-design",
 			"title": {
 				"en": "Canvas design",
-				"zh-CN": "海报与视觉设计"
+				"zh-CN": "海报与视觉设计",
+				"ja": "キャンバスデザイン",
+				"es": "Diseño en lienzo",
+				"fr": "Design visuel",
+				"de": "Canvas-Design",
+				"ru": "Визуальный дизайн",
+				"pt": "Design em tela"
 			},
 			"description": {
 				"en": "Creates posters and other visual pieces as PNG or PDF from a stated design philosophy.",
-				"zh-CN": "先确立设计理念，再输出海报、插画等 PNG/PDF 视觉作品。"
+				"zh-CN": "先确立设计理念，再输出海报、插画等 PNG/PDF 视觉作品。",
+				"ja": "定めたデザイン方針に基づき、ポスターやビジュアル作品を PNG または PDF として制作します。",
+				"es": "Crea pósteres y otras piezas visuales en PNG o PDF a partir de una filosofía de diseño definida.",
+				"fr": "Crée des affiches et d'autres créations visuelles en PNG ou PDF à partir d'une philosophie de design définie.",
+				"de": "Erstellt Poster und visuelle Werke als PNG oder PDF auf Basis einer definierten Designphilosophie.",
+				"ru": "Создаёт постеры и другие визуальные работы в PNG или PDF на основе заданной дизайн-концепции.",
+				"pt": "Cria cartazes e outras peças visuais em PNG ou PDF a partir de uma filosofia de design definida."
 			},
 			"category": "design-ui",
 			"author": "Anthropic",
@@ -1745,11 +2614,23 @@ var official_default = {
 			"name": "algorithmic-art",
 			"title": {
 				"en": "Algorithmic art",
-				"zh-CN": "算法艺术"
+				"zh-CN": "算法艺术",
+				"ja": "アルゴリズミックアート",
+				"es": "Arte algorítmico",
+				"fr": "Art algorithmique",
+				"de": "Algorithmische Kunst",
+				"ru": "Алгоритмическое искусство",
+				"pt": "Arte algorítmica"
 			},
 			"description": {
 				"en": "Creates generative art with p5.js, seeded randomness and interactive parameters.",
-				"zh-CN": "用 p5.js 和可复现的随机种子创作生成艺术，并提供可交互调整的参数。"
+				"zh-CN": "用 p5.js 和可复现的随机种子创作生成艺术，并提供可交互调整的参数。",
+				"ja": "p5.js とシード付き乱数、対話的なパラメータを使ってジェネレーティブアートを制作します。",
+				"es": "Crea arte generativo con p5.js, aleatoriedad con semilla y parámetros interactivos.",
+				"fr": "Crée de l'art génératif avec p5.js, un aléatoire déterministe par graine et des paramètres interactifs.",
+				"de": "Erzeugt generative Kunst mit p5.js, reproduzierbarem Zufalls-Seed und interaktiven Parametern.",
+				"ru": "Создаёт генеративное искусство с p5.js, воспроизводимой случайностью и интерактивными параметрами.",
+				"pt": "Cria arte generativa com p5.js, aleatoriedade com semente reproduzível e parâmetros interativos."
 			},
 			"category": "content-creation",
 			"author": "Anthropic",
@@ -1766,11 +2647,23 @@ var official_default = {
 			"name": "slack-gif-creator",
 			"title": {
 				"en": "Slack GIF creator",
-				"zh-CN": "Slack 动图"
+				"zh-CN": "Slack 动图",
+				"ja": "Slack GIF 作成",
+				"es": "Creador de GIF para Slack",
+				"fr": "Créateur de GIF Slack",
+				"de": "Slack-GIF-Generator",
+				"ru": "GIF для Slack",
+				"pt": "Criador de GIF para Slack"
 			},
 			"description": {
 				"en": "Makes animated GIFs that fit Slack's size limits, with validation tools.",
-				"zh-CN": "按 Slack 的尺寸与体积限制制作动图，并自带校验工具。"
+				"zh-CN": "按 Slack 的尺寸与体积限制制作动图，并自带校验工具。",
+				"ja": "Slack のサイズ・容量制限に収まるアニメーション GIF を検証ツール付きで作成します。",
+				"es": "Genera GIF animados ajustados a los límites de tamaño de Slack, con herramientas de validación.",
+				"fr": "Produit des GIF animés adaptés aux limites de taille de Slack, avec outils de validation.",
+				"de": "Erstellt animierte GIFs passend zu den Größenlimits von Slack, inklusive Validierungstools.",
+				"ru": "Создаёт анимированные GIF под ограничения размера Slack с инструментами проверки.",
+				"pt": "Cria GIFs animados adequados aos limites de tamanho do Slack, com ferramentas de validação."
 			},
 			"category": "content-creation",
 			"author": "Anthropic",
@@ -1787,11 +2680,23 @@ var official_default = {
 			"name": "internal-comms",
 			"title": {
 				"en": "Internal comms",
-				"zh-CN": "内部沟通"
+				"zh-CN": "内部沟通",
+				"ja": "社内コミュニケーション",
+				"es": "Comunicación interna",
+				"fr": "Communication interne",
+				"de": "Interne Kommunikation",
+				"ru": "Внутренние коммуникации",
+				"pt": "Comunicação interna"
 			},
 			"description": {
 				"en": "Writes status reports, announcements, FAQs, incident write-ups and other internal communications in familiar formats.",
-				"zh-CN": "按团队常用格式撰写周报、通告、FAQ、事故复盘等内部沟通文稿。"
+				"zh-CN": "按团队常用格式撰写周报、通告、FAQ、事故复盘等内部沟通文稿。",
+				"ja": "進捗報告、お知らせ、FAQ、障害報告書など社内向けの文書を定番フォーマットで作成します。",
+				"es": "Redacta informes de estado, anuncios, FAQ, resúmenes de incidentes y otras comunicaciones internas en formatos habituales.",
+				"fr": "Rédige rapports d'avancement, annonces, FAQ, bilans d'incident et autres communications internes dans des formats habituels.",
+				"de": "Verfasst Statusberichte, Ankündigungen, FAQs, Vorfallberichte und andere interne Texte in bewährten Formaten.",
+				"ru": "Пишет отчёты о статусе, объявления, FAQ, разборы инцидентов и другие внутренние материалы в привычных форматах.",
+				"pt": "Redige relatórios de status, comunicados, FAQs, análises de incidentes e outros textos internos em formatos familiares."
 			},
 			"category": "docs-writing",
 			"author": "Anthropic",
@@ -1808,11 +2713,23 @@ var official_default = {
 			"name": "skill-creator",
 			"title": {
 				"en": "Skill creator",
-				"zh-CN": "技能创作"
+				"zh-CN": "技能创作",
+				"ja": "スキル作成",
+				"es": "Creador de habilidades",
+				"fr": "Créateur de compétences",
+				"de": "Skill-Erstellung",
+				"ru": "Создание навыков",
+				"pt": "Criador de habilidades"
 			},
 			"description": {
 				"en": "Creates, edits and evaluates skills, and tunes their descriptions so they trigger when they should.",
-				"zh-CN": "从零编写、修改和评测技能，并优化技能描述以便被正确触发。"
+				"zh-CN": "从零编写、修改和评测技能，并优化技能描述以便被正确触发。",
+				"ja": "スキルの作成・編集・評価を行い、適切なタイミングで発火するよう説明文を調整します。",
+				"es": "Crea, edita y evalúa habilidades, y ajusta sus descripciones para que se activen cuando corresponda.",
+				"fr": "Crée, modifie et évalue des compétences, et ajuste leurs descriptions pour qu'elles se déclenchent au bon moment.",
+				"de": "Erstellt, bearbeitet und bewertet Skills und optimiert deren Beschreibungen für zuverlässiges Auslösen.",
+				"ru": "Создаёт, редактирует и оценивает навыки, а также настраивает их описания для точного срабатывания.",
+				"pt": "Cria, edita e avalia habilidades, ajustando suas descrições para que sejam acionadas no momento certo."
 			},
 			"category": "development",
 			"author": "Anthropic",
@@ -1830,11 +2747,23 @@ var official_default = {
 			"name": "mcp-builder",
 			"title": {
 				"en": "MCP builder",
-				"zh-CN": "MCP 服务开发"
+				"zh-CN": "MCP 服务开发",
+				"ja": "MCP ビルダー",
+				"es": "Constructor de MCP",
+				"fr": "Constructeur MCP",
+				"de": "MCP-Server-Entwicklung",
+				"ru": "Разработка MCP",
+				"pt": "Construtor de MCP"
 			},
 			"description": {
 				"en": "Designs and builds high-quality MCP servers that give models well-shaped tools for external services.",
-				"zh-CN": "设计并实现高质量的 MCP 服务器，让模型通过精心设计的工具访问外部服务。"
+				"zh-CN": "设计并实现高质量的 MCP 服务器，让模型通过精心设计的工具访问外部服务。",
+				"ja": "モデルが外部サービスを扱いやすいツール設計を備えた高品質な MCP サーバーを設計・実装します。",
+				"es": "Diseña y construye servidores MCP de alta calidad que ofrecen a los modelos herramientas bien estructuradas para servicios externos.",
+				"fr": "Conçoit et réalise des serveurs MCP de haute qualité offrant aux modèles des outils bien structurés pour des services externes.",
+				"de": "Entwirft und erstellt hochwertige MCP-Server mit sauber strukturierten Tools für externe Dienste.",
+				"ru": "Проектирует и создаёт качественные MCP-серверы, дающие моделям продуманные инструменты для внешних сервисов.",
+				"pt": "Projeta e constrói servidores MCP de alta qualidade que oferecem aos modelos ferramentas bem estruturadas para serviços externos."
 			},
 			"category": "development",
 			"author": "Anthropic",
@@ -1851,11 +2780,23 @@ var official_default = {
 			"name": "webapp-testing",
 			"title": {
 				"en": "Web app testing",
-				"zh-CN": "Web 应用测试"
+				"zh-CN": "Web 应用测试",
+				"ja": "Web アプリテスト",
+				"es": "Pruebas de aplicaciones web",
+				"fr": "Test d'applications Web",
+				"de": "Web-App-Tests",
+				"ru": "Тестирование веб-приложений",
+				"pt": "Testes de aplicativos Web"
 			},
 			"description": {
 				"en": "Drives local web apps with Playwright to verify behavior, debug the UI, capture screenshots and read browser logs.",
-				"zh-CN": "用 Playwright 驱动本地 Web 应用：验证功能、排查界面问题、截图与读取浏览器日志。"
+				"zh-CN": "用 Playwright 驱动本地 Web 应用：验证功能、排查界面问题、截图与读取浏览器日志。",
+				"ja": "Playwright でローカル Web アプリを操作し、動作確認、UI デバッグ、スクリーンショット取得、ブラウザログ確認を行います。",
+				"es": "Controla aplicaciones web locales con Playwright para verificar comportamiento, depurar la interfaz, tomar capturas y leer registros del navegador.",
+				"fr": "Pilote des applications Web locales avec Playwright pour vérifier le comportement, déboguer l'interface, capturer l'écran et lire les journaux du navigateur.",
+				"de": "Steuert lokale Web-Apps mit Playwright, um Verhalten zu prüfen, UI-Fehler zu finden, Screenshots aufzunehmen und Browser-Logs zu lesen.",
+				"ru": "Управляет локальными веб-приложениями через Playwright для проверки поведения, отладки интерфейса, снятия скриншотов и чтения логов браузера.",
+				"pt": "Controla aplicativos Web locais com Playwright para verificar comportamento, depurar a interface, capturar telas e ler logs do navegador."
 			},
 			"category": "development",
 			"author": "Anthropic",
@@ -1872,11 +2813,23 @@ var official_default = {
 			"name": "web-artifacts-builder",
 			"title": {
 				"en": "Web artifacts builder",
-				"zh-CN": "复杂网页产物"
+				"zh-CN": "复杂网页产物",
+				"ja": "Web アーティファクト構築",
+				"es": "Constructor de artefactos web",
+				"fr": "Constructeur d'artefacts Web",
+				"de": "Web-Artefakt-Builder",
+				"ru": "Сборка веб-артефактов",
+				"pt": "Construtor de artefatos Web"
 			},
 			"description": {
 				"en": "Builds multi-component, stateful HTML artifacts with React, Tailwind CSS and shadcn/ui.",
-				"zh-CN": "用 React、Tailwind 与 shadcn/ui 构建多组件、带状态的复杂 HTML 产物。"
+				"zh-CN": "用 React、Tailwind 与 shadcn/ui 构建多组件、带状态的复杂 HTML 产物。",
+				"ja": "React、Tailwind CSS、shadcn/ui を使って多コンポーネント・状態管理付きの HTML アーティファクトを構築します。",
+				"es": "Construye artefactos HTML multicomponente con estado usando React, Tailwind CSS y shadcn/ui.",
+				"fr": "Construit des artefacts HTML multi-composants avec état à l'aide de React, Tailwind CSS et shadcn/ui.",
+				"de": "Erstellt zustandsbehaftete HTML-Artefakte mit mehreren Komponenten auf Basis von React, Tailwind CSS und shadcn/ui.",
+				"ru": "Собирает многокомпонентные HTML-артефакты с состоянием на React, Tailwind CSS и shadcn/ui.",
+				"pt": "Constrói artefatos HTML multicomponente e com estado usando React, Tailwind CSS e shadcn/ui."
 			},
 			"category": "development",
 			"author": "Anthropic",
@@ -1893,11 +2846,23 @@ var official_default = {
 			"name": "changelog-generator",
 			"title": {
 				"en": "Changelog generator",
-				"zh-CN": "更新日志生成"
+				"zh-CN": "更新日志生成",
+				"ja": "変更履歴生成",
+				"es": "Generador de changelog",
+				"fr": "Générateur de changelog",
+				"de": "Changelog-Generator",
+				"ru": "Генератор списка изменений",
+				"pt": "Gerador de changelog"
 			},
 			"description": {
 				"en": "Turns git history into a categorized, user-facing changelog.",
-				"zh-CN": "分析 git 提交并归类，把技术提交改写成面向用户的更新日志。"
+				"zh-CN": "分析 git 提交并归类，把技术提交改写成面向用户的更新日志。",
+				"ja": "Git のコミット履歴を分類し、ユーザー向けの分かりやすい変更履歴（Changelog）に変換します。",
+				"es": "Convierte el historial de git en un registro de cambios categorizado y orientado al usuario.",
+				"fr": "Transforme l'historique Git en journal des modifications catégorisé et lisible par les utilisateurs.",
+				"de": "Verwandelt die Git-Historie in ein kategorisiertes, nutzerfreundliches Changelog.",
+				"ru": "Превращает историю git в структурированный, понятный пользователям список изменений.",
+				"pt": "Transforma o histórico git em um changelog categorizado e voltado ao usuário."
 			},
 			"category": "docs-writing",
 			"author": "Composio community",
@@ -1913,11 +2878,23 @@ var official_default = {
 			"name": "content-research-writer",
 			"title": {
 				"en": "Content research writer",
-				"zh-CN": "研究型写作"
+				"zh-CN": "研究型写作",
+				"ja": "リサーチ執筆アシスタント",
+				"es": "Redactor con investigación",
+				"fr": "Rédacteur de recherche",
+				"de": "Recherche-Redakteur",
+				"ru": "Исследовательское письмо",
+				"pt": "Redator de pesquisa de conteúdo"
 			},
 			"description": {
 				"en": "Researches while you write: adds citations, sharpens hooks and outlines, and reviews each section.",
-				"zh-CN": "边研究边写作：补充引用、打磨开头与大纲，并逐节给出反馈。"
+				"zh-CN": "边研究边写作：补充引用、打磨开头与大纲，并逐节给出反馈。",
+				"ja": "調べながら執筆を進め、出典の追加、導入と構成の磨き上げ、各セクションのレビューを行います。",
+				"es": "Investiga mientras redactas: añade citas, afina introducciones y esquemas, y revisa cada sección.",
+				"fr": "Effectue des recherches pendant que vous écrivez : ajoute des citations, affine accroches et plans, et relit chaque section.",
+				"de": "Recherchiert beim Schreiben: ergänzt Quellenangaben, schärft Einstiege sowie Gliederungen und prüft jeden Abschnitt.",
+				"ru": "Исследует тему в процессе письма: добавляет ссылки, усиливает вступление и план, проверяет каждый раздел.",
+				"pt": "Pesquisa enquanto você escreve: adiciona citações, aprimora ganchos e estruturas e revisa cada seção."
 			},
 			"category": "docs-writing",
 			"author": "Composio community",
@@ -1933,11 +2910,23 @@ var official_default = {
 			"name": "competitive-ads-extractor",
 			"title": {
 				"en": "Competitive ads extractor",
-				"zh-CN": "竞品广告分析"
+				"zh-CN": "竞品广告分析",
+				"ja": "競合広告分析",
+				"es": "Extractor de anuncios de la competencia",
+				"fr": "Analyseur de publicités concurrentes",
+				"de": "Wettbewerbsanzeigen-Analyse",
+				"ru": "Анализ рекламы конкурентов",
+				"pt": "Extrator de anúncios concorrentes"
 			},
 			"description": {
 				"en": "Collects competitors' ads from ad libraries and analyzes which messages and creative approaches work.",
-				"zh-CN": "从各广告库提取竞品广告，分析其中有效的信息点与创意手法。"
+				"zh-CN": "从各广告库提取竞品广告，分析其中有效的信息点与创意手法。",
+				"ja": "広告ライブラリから競合他社の広告を収集し、効果的な訴求メッセージとクリエイティブ手法を分析します。",
+				"es": "Recopila anuncios de competidores en bibliotecas publicitarias y analiza qué mensajes y enfoques creativos funcionan.",
+				"fr": "Collecte les publicités des concurrents dans les bibliothèques publicitaires et analyse les messages et approches créatives efficaces.",
+				"de": "Sammelt Anzeigen von Mitbewerbern aus Werbebibliotheken und analysiert wirksame Botschaften und Kreativansätze.",
+				"ru": "Собирает объявления конкурентов из рекламных библиотек и анализирует работающие посылы и креативные приёмы.",
+				"pt": "Coleta anúncios de concorrentes em bibliotecas de anúncios e analisa quais mensagens e abordagens criativas funcionam."
 			},
 			"category": "research-analysis",
 			"author": "Composio community",
@@ -1953,11 +2942,23 @@ var official_default = {
 			"name": "lead-research-assistant",
 			"title": {
 				"en": "Lead research assistant",
-				"zh-CN": "潜在客户研究"
+				"zh-CN": "潜在客户研究",
+				"ja": "見込み顧客リサーチ",
+				"es": "Asistente de prospección",
+				"fr": "Assistant de prospection",
+				"de": "Lead-Recherche-Assistent",
+				"ru": "Поиск потенциальных клиентов",
+				"pt": "Assistente de prospecção"
 			},
 			"description": {
 				"en": "Finds companies that fit your business and suggests concrete ways to reach them.",
-				"zh-CN": "分析你的业务，寻找匹配的目标公司并给出可执行的联系策略。"
+				"zh-CN": "分析你的业务，寻找匹配的目标公司并给出可执行的联系策略。",
+				"ja": "事業に適合する企業を調査し、具体的なアプローチ方法を提案します。",
+				"es": "Encuentra empresas afines a tu negocio y sugiere formas concretas de contactarlas.",
+				"fr": "Identifie les entreprises adaptées à votre activité et propose des pistes concrètes pour les contacter.",
+				"de": "Findet passende Zielunternehmen für Ihr Geschäft und schlägt konkrete Kontaktstrategien vor.",
+				"ru": "Находит подходящие для вашего бизнеса компании и предлагает конкретные способы выйти с ними на связь.",
+				"pt": "Encontra empresas compatíveis com o seu negócio e sugere formas concretas de abordagem."
 			},
 			"category": "research-analysis",
 			"author": "Composio community",
@@ -1973,11 +2974,23 @@ var official_default = {
 			"name": "meeting-insights-analyzer",
 			"title": {
 				"en": "Meeting insights analyzer",
-				"zh-CN": "会议洞察"
+				"zh-CN": "会议洞察",
+				"ja": "会議インサイト分析",
+				"es": "Analizador de reuniones",
+				"fr": "Analyseur de réunions",
+				"de": "Meeting-Analyse",
+				"ru": "Анализ встреч",
+				"pt": "Analisador de insights de reuniões"
 			},
 			"description": {
 				"en": "Analyzes meeting transcripts for communication patterns and gives concrete feedback.",
-				"zh-CN": "分析会议记录，找出沟通模式与可改进之处，给出具体反馈。"
+				"zh-CN": "分析会议记录，找出沟通模式与可改进之处，给出具体反馈。",
+				"ja": "会議の文字起こしからコミュニケーション傾向を分析し、具体的なフィードバックを提示します。",
+				"es": "Analiza transcripciones de reuniones para detectar patrones de comunicación y ofrecer retroalimentación concreta.",
+				"fr": "Analyse les transcriptions de réunions pour repérer les schémas de communication et fournir des retours concrets.",
+				"de": "Analysiert Meeting-Transkripte auf Kommunikationsmuster und liefert konkretes Feedback.",
+				"ru": "Анализирует расшифровки встреч на паттерны общения и даёт конкретную обратную связь.",
+				"pt": "Analisa transcrições de reuniões para identificar padrões de comunicação e oferecer feedback concreto."
 			},
 			"category": "research-analysis",
 			"author": "Composio community",
@@ -1993,11 +3006,23 @@ var official_default = {
 			"name": "domain-name-brainstormer",
 			"title": {
 				"en": "Domain name brainstormer",
-				"zh-CN": "域名构思"
+				"zh-CN": "域名构思",
+				"ja": "ドメイン名アイデア出し",
+				"es": "Generador de dominios",
+				"fr": "Idéation de noms de domaine",
+				"de": "Domain-Ideenfindung",
+				"ru": "Подбор доменных имён",
+				"pt": "Gerador de ideias de domínio"
 			},
 			"description": {
 				"en": "Brainstorms domain names for a project and checks availability across TLDs.",
-				"zh-CN": "为项目构思域名，并检查多个后缀的可用性。"
+				"zh-CN": "为项目构思域名，并检查多个后缀的可用性。",
+				"ja": "プロジェクト向けのドメイン名案を考案し、各種 TLD の空き状況を確認します。",
+				"es": "Propone nombres de dominio para un proyecto y comprueba disponibilidad en varios TLD.",
+				"fr": "Propose des noms de domaine pour un projet et vérifie leur disponibilité sur plusieurs extensions.",
+				"de": "Entwickelt Domainnamen für ein Projekt und prüft die Verfügbarkeit über mehrere Top-Level-Domains.",
+				"ru": "Генерирует идеи доменных имён для проекта и проверяет доступность в разных доменных зонах.",
+				"pt": "Gera ideias de nomes de domínio para um projeto e verifica a disponibilidade em diversos TLDs."
 			},
 			"category": "productivity",
 			"author": "Composio community",
@@ -2013,11 +3038,23 @@ var official_default = {
 			"name": "file-organizer",
 			"title": {
 				"en": "File organizer",
-				"zh-CN": "文件整理"
+				"zh-CN": "文件整理",
+				"ja": "ファイル整理",
+				"es": "Organizador de archivos",
+				"fr": "Organisateur de fichiers",
+				"de": "Datei-Organizer",
+				"ru": "Организация файлов",
+				"pt": "Organizador de arquivos"
 			},
 			"description": {
 				"en": "Organizes files and folders by content: finds duplicates, proposes a better structure and cleans up.",
-				"zh-CN": "理解文件内容后整理目录：找出重复文件、提出更好的结构并自动清理。"
+				"zh-CN": "理解文件内容后整理目录：找出重复文件、提出更好的结构并自动清理。",
+				"ja": "中身を理解してファイルとフォルダを整理し、重複検出、構成改善の提案、クリーンアップを行います。",
+				"es": "Organiza archivos y carpetas según su contenido: detecta duplicados, propone una mejor estructura y limpia el desorden.",
+				"fr": "Organise fichiers et dossiers selon leur contenu : repère les doublons, propose une meilleure arborescence et fait le ménage.",
+				"de": "Ordnet Dateien und Ordner nach Inhalt: findet Duplikate, schlägt eine bessere Struktur vor und räumt auf.",
+				"ru": "Упорядочивает файлы и папки по содержанию: находит дубликаты, предлагает лучшую структуру и наводит порядок.",
+				"pt": "Organiza arquivos e pastas pelo conteúdo: localiza duplicatas, propõe uma estrutura melhor e faz limpeza."
 			},
 			"category": "productivity",
 			"author": "Composio community",
@@ -2033,11 +3070,23 @@ var official_default = {
 			"name": "invoice-organizer",
 			"title": {
 				"en": "Invoice organizer",
-				"zh-CN": "发票整理"
+				"zh-CN": "发票整理",
+				"ja": "請求書整理",
+				"es": "Organizador de facturas",
+				"fr": "Organisateur de factures",
+				"de": "Rechnungs-Organizer",
+				"ru": "Организация счетов",
+				"pt": "Organizador de faturas"
 			},
 			"description": {
 				"en": "Reads messy invoices and receipts, extracts key fields, renames and files them for tax time.",
-				"zh-CN": "读取杂乱的发票与收据，提取关键信息、统一命名并分类归档，方便报税。"
+				"zh-CN": "读取杂乱的发票与收据，提取关键信息、统一命名并分类归档，方便报税。",
+				"ja": "煩雑な請求書や領収書を読み取り、主要項目を抽出して確定申告向けに命名・分類します。",
+				"es": "Lee facturas y recibos desordenados, extrae campos clave, renombra y clasifica los archivos para impuestos.",
+				"fr": "Lit factures et reçus en désordre, extrait les champs clés, les renomme et les classe pour la déclaration fiscale.",
+				"de": "Liest unübersichtliche Rechnungen und Belege, extrahiert wichtige Felder, benennt sie um und sortiert sie steuerfertig ein.",
+				"ru": "Читает разрозненные счета и чеки, извлекает ключевые поля, переименовывает и раскладывает их для отчётности.",
+				"pt": "Lê faturas e recibos desorganizados, extrai campos-chave, renomeia e arquiva tudo para declarações fiscais."
 			},
 			"category": "productivity",
 			"author": "Composio community",
@@ -2053,11 +3102,23 @@ var official_default = {
 			"name": "image-enhancer",
 			"title": {
 				"en": "Image enhancer",
-				"zh-CN": "图片增强"
+				"zh-CN": "图片增强",
+				"ja": "画像補正",
+				"es": "Mejorador de imágenes",
+				"fr": "Améliorateur d'images",
+				"de": "Bildoptimierung",
+				"ru": "Улучшение изображений",
+				"pt": "Aprimorador de imagens"
 			},
 			"description": {
 				"en": "Sharpens screenshots and other images for presentations and documentation.",
-				"zh-CN": "提升截图等图片的清晰度与锐度，用于演示和文档。"
+				"zh-CN": "提升截图等图片的清晰度与锐度，用于演示和文档。",
+				"ja": "プレゼンやドキュメント向けに、スクリーンショットなどの画像を鮮明かつシャープに補正します。",
+				"es": "Mejora la nitidez de capturas de pantalla y otras imágenes para presentaciones y documentación.",
+				"fr": "Améliore la netteté des captures d'écran et autres images pour les présentations et la documentation.",
+				"de": "Schärft Screenshots und andere Bilder für Präsentationen und Dokumentationen.",
+				"ru": "Повышает чёткость скриншотов и других изображений для презентаций и документации.",
+				"pt": "Aumenta a nitidez de capturas de tela e outras imagens para apresentações e documentação."
 			},
 			"category": "productivity",
 			"author": "Composio community",
@@ -2073,11 +3134,23 @@ var official_default = {
 			"name": "tailored-resume-generator",
 			"title": {
 				"en": "Tailored resume generator",
-				"zh-CN": "定制简历"
+				"zh-CN": "定制简历",
+				"ja": "職務経歴書カスタマイズ",
+				"es": "Generador de currículum a medida",
+				"fr": "Générateur de CV sur mesure",
+				"de": "Lebenslauf-Anpassung",
+				"ru": "Адаптация резюме",
+				"pt": "Gerador de currículo personalizado"
 			},
 			"description": {
 				"en": "Tailors a resume to a job description, highlighting the experience and skills that match.",
-				"zh-CN": "根据职位描述突出相关经历与技能，生成有针对性的简历。"
+				"zh-CN": "根据职位描述突出相关经历与技能，生成有针对性的简历。",
+				"ja": "求人内容に合わせて該当する経験やスキルを強調した履歴書・職務経歴書を作成します。",
+				"es": "Adapta un currículum a una oferta de empleo destacando la experiencia y las habilidades más afines.",
+				"fr": "Adapte un CV à une offre d'emploi en mettant en valeur les expériences et compétences correspondantes.",
+				"de": "Passt einen Lebenslauf gezielt an eine Stellenbeschreibung an und hebt relevante Erfahrungen und Fähigkeiten hervor.",
+				"ru": "Адаптирует резюме под описание вакансии, выделяя наиболее релевантный опыт и навыки.",
+				"pt": "Adapta um currículo a uma descrição de vaga, destacando experiências e competências mais compatíveis."
 			},
 			"category": "productivity",
 			"author": "Composio community",
@@ -2093,11 +3166,23 @@ var official_default = {
 			"name": "baoyu-slide-deck",
 			"title": {
 				"en": "Slide deck",
-				"zh-CN": "幻灯片生成"
+				"zh-CN": "幻灯片生成",
+				"ja": "スライドデッキ作成",
+				"es": "Presentación de diapositivas",
+				"fr": "Présentation de diapositives",
+				"de": "Präsentationsfolien",
+				"ru": "Презентации",
+				"pt": "Apresentação de slides"
 			},
 			"description": {
 				"en": "Turns content into a styled outline, then generates each slide as an image.",
-				"zh-CN": "从内容生成带风格说明的大纲，再逐页生成幻灯片图片。"
+				"zh-CN": "从内容生成带风格说明的大纲，再逐页生成幻灯片图片。",
+				"ja": "コンテンツからスタイル指定付きの構成案を作成し、各スライドを画像として生成します。",
+				"es": "Transforma contenido en un esquema con estilo y genera cada diapositiva como imagen.",
+				"fr": "Transforme un contenu en plan stylisé, puis génère chaque diapositive sous forme d'image.",
+				"de": "Verwandelt Inhalte in eine gestaltete Gliederung und erzeugt jede Folie als Bild.",
+				"ru": "Превращает материал в оформленный план, а затем генерирует каждый слайд как изображение.",
+				"pt": "Transforma conteúdo em um esboço estilizado e gera cada slide como imagem."
 			},
 			"category": "content-creation",
 			"author": "Jim Liu (宝玉)",
@@ -2115,11 +3200,23 @@ var official_default = {
 			"name": "baoyu-xhs-images",
 			"title": {
 				"en": "Social image cards",
-				"zh-CN": "小红书图文"
+				"zh-CN": "小红书图文",
+				"ja": "SNS 向け画像カード",
+				"es": "Tarjetas visuales para redes",
+				"fr": "Cartes visuelles sociales",
+				"de": "Social-Media-Bildkarten",
+				"ru": "Карточки для соцсетей",
+				"pt": "Cartões visuais para redes sociais"
 			},
 			"description": {
 				"en": "Breaks content into 1–10 illustrated info cards with many styles, layouts and palettes, sized for social platforms.",
-				"zh-CN": "把内容拆成 1–10 张卡通风格的信息卡片，多种风格、版式与配色可选，适合小红书等平台。"
+				"zh-CN": "把内容拆成 1–10 张卡通风格的信息卡片，多种风格、版式与配色可选，适合小红书等平台。",
+				"ja": "内容を 1〜10 枚のイラスト付き情報カードに分割し、SNS 向けの多彩なスタイル・レイアウト・配色で作成します。",
+				"es": "Divide el contenido en 1–10 tarjetas informativas ilustradas con múltiples estilos, diseños y paletas, adaptadas a redes sociales.",
+				"fr": "Découpe un contenu en 1 à 10 cartes d'information illustrées aux styles, mises en page et palettes variés, adaptées aux réseaux sociaux.",
+				"de": "Zerlegt Inhalte in 1–10 illustrierte Infokarten mit verschiedenen Stilen, Layouts und Farbpaletten im Social-Media-Format.",
+				"ru": "Разбивает контент на 1–10 иллюстрированных инфокарточек с разными стилями, макетами и палитрами для соцсетей.",
+				"pt": "Divide o conteúdo em 1 a 10 cartões informativos ilustrados com vários estilos, layouts e paletas, no formato ideal para redes sociais."
 			},
 			"category": "content-creation",
 			"author": "Jim Liu (宝玉)",
@@ -2136,11 +3233,23 @@ var official_default = {
 			"name": "baoyu-article-illustrator",
 			"title": {
 				"en": "Article illustrator",
-				"zh-CN": "文章配图"
+				"zh-CN": "文章配图",
+				"ja": "記事イラスト作成",
+				"es": "Ilustrador de artículos",
+				"fr": "Illustrateur d'articles",
+				"de": "Artikel-Illustration",
+				"ru": "Иллюстрации к статьям",
+				"pt": "Ilustrador de artigos"
 			},
 			"description": {
 				"en": "Finds where an article needs visuals and generates illustrations by type, style and palette.",
-				"zh-CN": "分析文章结构，找出需要配图的位置，按类型、风格、配色三个维度生成插图。"
+				"zh-CN": "分析文章结构，找出需要配图的位置，按类型、风格、配色三个维度生成插图。",
+				"ja": "記事内で図解が必要な箇所を見つけ、種類・スタイル・配色を指定して挿絵を生成します。",
+				"es": "Identifica dónde necesita recursos visuales un artículo y genera ilustraciones según tipo, estilo y paleta.",
+				"fr": "Repère où un article a besoin de visuels et génère des illustrations selon le type, le style et la palette.",
+				"de": "Erkennt Stellen im Artikel, die Visualisierungen benötigen, und erzeugt Illustrationen nach Typ, Stil und Farbpalette.",
+				"ru": "Определяет места в статье, где нужны визуальные акценты, и генерирует иллюстрации по типу, стилю и палитре.",
+				"pt": "Identifica onde um artigo precisa de recursos visuais e gera ilustrações por tipo, estilo e paleta."
 			},
 			"category": "content-creation",
 			"author": "Jim Liu (宝玉)",
@@ -2157,11 +3266,23 @@ var official_default = {
 			"name": "baoyu-cover-image",
 			"title": {
 				"en": "Cover image",
-				"zh-CN": "文章封面"
+				"zh-CN": "文章封面",
+				"ja": "カバー画像生成",
+				"es": "Imagen de portada",
+				"fr": "Image de couverture",
+				"de": "Titelbild",
+				"ru": "Обложки статей",
+				"pt": "Imagem de capa"
 			},
 			"description": {
 				"en": "Generates article covers with a choice of palette, rendering style, text and mood, in several aspect ratios.",
-				"zh-CN": "为文章生成封面图，可选配色、渲染风格、文字与氛围，支持多种画幅。"
+				"zh-CN": "为文章生成封面图，可选配色、渲染风格、文字与氛围，支持多种画幅。",
+				"ja": "配色・描画スタイル・テキスト・雰囲気を選び、複数のアスペクト比で記事のカバー画像を生成します。",
+				"es": "Genera portadas de artículos eligiendo paleta, estilo gráfico, texto y ambiente en varias proporciones.",
+				"fr": "Génère des couvertures d'articles avec choix de palette, style de rendu, texte et ambiance, en plusieurs formats.",
+				"de": "Erzeugt Artikeltitelbilder mit wählbarer Farbpalette, Darstellungsart, Text und Stimmung in mehreren Seitenverhältnissen.",
+				"ru": "Генерирует обложки статей с выбором палитры, стиля рендеринга, текста и настроения в разных соотношениях сторон.",
+				"pt": "Gera capas para artigos com escolha de paleta, estilo de renderização, texto e atmosfera, em diversas proporções."
 			},
 			"category": "content-creation",
 			"author": "Jim Liu (宝玉)",
@@ -2178,11 +3299,23 @@ var official_default = {
 			"name": "baoyu-infographic",
 			"title": {
 				"en": "Infographic",
-				"zh-CN": "信息图"
+				"zh-CN": "信息图",
+				"ja": "インフォグラフィック",
+				"es": "Infografía",
+				"fr": "Infographie",
+				"de": "Infografik",
+				"ru": "Инфографика",
+				"pt": "Infográfico"
 			},
 			"description": {
 				"en": "Recommends a layout and style for your content and generates a publication-ready infographic.",
-				"zh-CN": "分析内容并推荐版式与风格组合，生成可发布的信息图。"
+				"zh-CN": "分析内容并推荐版式与风格组合，生成可发布的信息图。",
+				"ja": "コンテンツに最適なレイアウトとスタイルを提案し、そのまま公開できるインフォグラフィックを生成します。",
+				"es": "Recomienda un diseño y estilo para tu contenido y genera una infografía lista para publicar.",
+				"fr": "Recommande une mise en page et un style pour votre contenu et génère une infographie prête à publier.",
+				"de": "Empfiehlt Layout und Stil für Ihren Inhalt und erstellt eine veröffentlichungsreife Infografik.",
+				"ru": "Подбирает макет и стиль под ваш материал и создаёт готовую к публикации инфографику.",
+				"pt": "Recomenda um layout e estilo para seu conteúdo e gera um infográfico pronto para publicação."
 			},
 			"category": "content-creation",
 			"author": "Jim Liu (宝玉)",
@@ -2199,11 +3332,23 @@ var official_default = {
 			"name": "baoyu-translate",
 			"title": {
 				"en": "Article translation",
-				"zh-CN": "文章翻译"
+				"zh-CN": "文章翻译",
+				"ja": "記事翻訳",
+				"es": "Traducción de artículos",
+				"fr": "Traduction d'articles",
+				"de": "Artikelübersetzung",
+				"ru": "Перевод статей",
+				"pt": "Tradução de artigos"
 			},
 			"description": {
 				"en": "Translates and polishes articles between Chinese and English, keeping formatting and terminology consistent.",
-				"zh-CN": "中英文章翻译与精翻，保留格式与术语一致性。"
+				"zh-CN": "中英文章翻译与精翻，保留格式与术语一致性。",
+				"ja": "中国語と英語の間で記事を翻訳・推敲し、書式と用語の一貫性を保ちます。",
+				"es": "Traduce y pule artículos entre chino e inglés, manteniendo el formato y la coherencia terminológica.",
+				"fr": "Traduit et peaufine des articles entre le chinois et l'anglais en préservant mise en forme et cohérence terminologique.",
+				"de": "Übersetzt und verfeinert Artikel zwischen Chinesisch und Englisch unter Wahrung von Formatierung und konsistenter Terminologie.",
+				"ru": "Переводит и вычитывает статьи между китайским и английским языками, сохраняя форматирование и единство терминологии.",
+				"pt": "Traduz e refina artigos entre chinês e inglês, mantendo a formatação e a consistência terminológica."
 			},
 			"category": "docs-writing",
 			"author": "Jim Liu (宝玉)",
@@ -2220,11 +3365,23 @@ var official_default = {
 			"name": "vercel-deploy",
 			"title": {
 				"en": "Vercel deploy",
-				"zh-CN": "Vercel 部署"
+				"zh-CN": "Vercel 部署",
+				"ja": "Vercel デプロイ",
+				"es": "Despliegue en Vercel",
+				"fr": "Déploiement Vercel",
+				"de": "Vercel-Deployment",
+				"ru": "Деплой на Vercel",
+				"pt": "Implantação na Vercel"
 			},
 			"description": {
 				"en": "Deploys apps and sites to Vercel and returns the link.",
-				"zh-CN": "把应用和网站部署到 Vercel，并返回访问链接。"
+				"zh-CN": "把应用和网站部署到 Vercel，并返回访问链接。",
+				"ja": "アプリやウェブサイトを Vercel にデプロイし、公開リンクを返します。",
+				"es": "Despliega aplicaciones y sitios en Vercel y devuelve el enlace.",
+				"fr": "Déploie des applications et sites sur Vercel et retourne le lien.",
+				"de": "Stellt Apps und Websites auf Vercel bereit und gibt den zugehörigen Link zurück.",
+				"ru": "Разворачивает приложения и сайты на Vercel и возвращает ссылку.",
+				"pt": "Implanta aplicativos e sites na Vercel e retorna o link de acesso."
 			},
 			"category": "devops",
 			"author": "OpenAI",
@@ -2241,11 +3398,23 @@ var official_default = {
 			"name": "netlify-deploy",
 			"title": {
 				"en": "Netlify deploy",
-				"zh-CN": "Netlify 部署"
+				"zh-CN": "Netlify 部署",
+				"ja": "Netlify デプロイ",
+				"es": "Despliegue en Netlify",
+				"fr": "Déploiement Netlify",
+				"de": "Netlify-Deployment",
+				"ru": "Деплой на Netlify",
+				"pt": "Implantação no Netlify"
 			},
 			"description": {
 				"en": "Deploys, hosts or links sites with the Netlify CLI, preview deploys included.",
-				"zh-CN": "用 Netlify CLI 部署、托管或关联站点，包括预览部署。"
+				"zh-CN": "用 Netlify CLI 部署、托管或关联站点，包括预览部署。",
+				"ja": "Netlify CLI を使ってサイトのデプロイ・ホスティング・リンク設定を行います（プレビューデプロイ対応）。",
+				"es": "Despliega, aloja o vincula sitios con Netlify CLI, incluidos despliegues de vista previa.",
+				"fr": "Déploie, héberge ou relie des sites avec le CLI Netlify, déploiements d'aperçu inclus.",
+				"de": "Stellt Websites über die Netlify CLI bereit, hostet oder verknüpft sie – inklusive Vorschau-Deployments.",
+				"ru": "Разворачивает, размещает или связывает сайты с помощью Netlify CLI, включая превью-развёртывания.",
+				"pt": "Implanta, hospeda ou vincula sites com o Netlify CLI, incluindo implantações de pré-visualização."
 			},
 			"category": "devops",
 			"author": "OpenAI",
@@ -2262,11 +3431,23 @@ var official_default = {
 			"name": "cloudflare-deploy",
 			"title": {
 				"en": "Cloudflare deploy",
-				"zh-CN": "Cloudflare 部署"
+				"zh-CN": "Cloudflare 部署",
+				"ja": "Cloudflare デプロイ",
+				"es": "Despliegue en Cloudflare",
+				"fr": "Déploiement Cloudflare",
+				"de": "Cloudflare-Deployment",
+				"ru": "Деплой на Cloudflare",
+				"pt": "Implantação na Cloudflare"
 			},
 			"description": {
 				"en": "Deploys apps and infrastructure on Cloudflare Workers, Pages and related services.",
-				"zh-CN": "用 Workers、Pages 等 Cloudflare 服务部署应用与基础设施。"
+				"zh-CN": "用 Workers、Pages 等 Cloudflare 服务部署应用与基础设施。",
+				"ja": "Cloudflare Workers、Pages および関連サービスへアプリやインフラをデプロイします。",
+				"es": "Despliega aplicaciones e infraestructura en Cloudflare Workers, Pages y servicios relacionados.",
+				"fr": "Déploie applications et infrastructure sur Cloudflare Workers, Pages et services associés.",
+				"de": "Stellt Apps und Infrastruktur auf Cloudflare Workers, Pages und zugehörigen Diensten bereit.",
+				"ru": "Разворачивает приложения и инфраструктуру на Cloudflare Workers, Pages и связанных сервисах.",
+				"pt": "Implanta aplicativos e infraestrutura em Cloudflare Workers, Pages e serviços relacionados."
 			},
 			"category": "devops",
 			"author": "OpenAI",
@@ -2283,11 +3464,23 @@ var official_default = {
 			"name": "render-deploy",
 			"title": {
 				"en": "Render deploy",
-				"zh-CN": "Render 部署"
+				"zh-CN": "Render 部署",
+				"ja": "Render デプロイ",
+				"es": "Despliegue en Render",
+				"fr": "Déploiement Render",
+				"de": "Render-Deployment",
+				"ru": "Деплой на Render",
+				"pt": "Implantação no Render"
 			},
 			"description": {
 				"en": "Analyzes a codebase, writes a render.yaml Blueprint and deploys it to Render.",
-				"zh-CN": "分析代码库生成 render.yaml 蓝图，把应用部署到 Render。"
+				"zh-CN": "分析代码库生成 render.yaml 蓝图，把应用部署到 Render。",
+				"ja": "コードベースを解析して render.yaml の Blueprint を作成し、Render にデプロイします。",
+				"es": "Analiza una base de código, genera un Blueprint render.yaml y lo despliega en Render.",
+				"fr": "Analyse une base de code, rédige un Blueprint render.yaml et le déploie sur Render.",
+				"de": "Analysiert eine Codebasis, erstellt einen render.yaml-Blueprint und stellt ihn auf Render bereit.",
+				"ru": "Анализирует кодовую базу, создаёт схему render.yaml и разворачивает её на Render.",
+				"pt": "Analisa uma base de código, cria um Blueprint render.yaml e implanta no Render."
 			},
 			"category": "devops",
 			"author": "OpenAI",
@@ -2304,11 +3497,23 @@ var official_default = {
 			"name": "gh-fix-ci",
 			"title": {
 				"en": "Fix CI",
-				"zh-CN": "修复 CI"
+				"zh-CN": "修复 CI",
+				"ja": "CI 修正",
+				"es": "Corregir CI",
+				"fr": "Corriger la CI",
+				"de": "CI reparieren",
+				"ru": "Исправление CI",
+				"pt": "Corrigir CI"
 			},
 			"description": {
 				"en": "Inspects failing GitHub Actions checks and logs with gh, explains the failure and drafts a fix.",
-				"zh-CN": "用 gh 查看失败的 GitHub Actions 检查与日志，总结原因并起草修复。"
+				"zh-CN": "用 gh 查看失败的 GitHub Actions 检查与日志，总结原因并起草修复。",
+				"ja": "gh で失敗した GitHub Actions のチェックとログを調査し、原因を説明して修正案を作成します。",
+				"es": "Inspecciona comprobaciones y registros fallidos de GitHub Actions con gh, explica el fallo y redacta una corrección.",
+				"fr": "Inspecte les vérifications et journaux GitHub Actions en échec avec gh, explique la panne et rédige un correctif.",
+				"de": "Prüft fehlgeschlagene GitHub-Actions-Checks und Logs mit gh, erklärt die Ursache und entwirft eine Lösung.",
+				"ru": "Изучает упавшие проверки и логи GitHub Actions через gh, объясняет причину сбоя и готовит исправление.",
+				"pt": "Inspeciona verificações e logs com falha do GitHub Actions usando gh, explica a falha e elabora uma correção."
 			},
 			"category": "development",
 			"author": "OpenAI",
@@ -2325,11 +3530,23 @@ var official_default = {
 			"name": "gh-address-comments",
 			"title": {
 				"en": "Address PR comments",
-				"zh-CN": "处理 PR 评论"
+				"zh-CN": "处理 PR 评论",
+				"ja": "PR コメント対応",
+				"es": "Atender comentarios de PR",
+				"fr": "Traiter les commentaires de PR",
+				"de": "PR-Kommentare bearbeiten",
+				"ru": "Работа с комментариями PR",
+				"pt": "Tratar comentários de PR"
 			},
 			"description": {
 				"en": "Works through the review comments on the current branch's pull request.",
-				"zh-CN": "逐条处理当前分支 PR 上的评审意见。"
+				"zh-CN": "逐条处理当前分支 PR 上的评审意见。",
+				"ja": "現在のブランチの PR に寄せられたレビューコメントを順に対応します。",
+				"es": "Resuelve paso a paso los comentarios de revisión del pull request de la rama actual.",
+				"fr": "Passe en revue et traite les commentaires de révision sur la pull request de la branche courante.",
+				"de": "Arbeitet die Review-Kommentare im Pull Request des aktuellen Branches ab.",
+				"ru": "Последовательно разбирает замечания ревью в pull request текущей ветки.",
+				"pt": "Percorre e resolve os comentários de revisão no pull request da branch atual."
 			},
 			"category": "development",
 			"author": "OpenAI",
@@ -2346,11 +3563,23 @@ var official_default = {
 			"name": "playwright",
 			"title": {
 				"en": "Playwright",
-				"zh-CN": "浏览器自动化"
+				"zh-CN": "浏览器自动化",
+				"ja": "Playwright",
+				"es": "Playwright",
+				"fr": "Playwright",
+				"de": "Playwright",
+				"ru": "Playwright",
+				"pt": "Playwright"
 			},
 			"description": {
 				"en": "Automates a real browser from the terminal: navigation, forms, screenshots, extraction and flow debugging.",
-				"zh-CN": "在终端里自动操作真实浏览器：导航、填表、截图、抓取数据与调试流程。"
+				"zh-CN": "在终端里自动操作真实浏览器：导航、填表、截图、抓取数据与调试流程。",
+				"ja": "端末から実ブラウザを自動操作し、画面遷移、フォーム入力、スクリーンショット、データ抽出、フローのデバッグを行います。",
+				"es": "Automatiza un navegador real desde la terminal: navegación, formularios, capturas, extracción y depuración de flujos.",
+				"fr": "Automatise un véritable navigateur depuis le terminal : navigation, formulaires, captures d'écran, extraction et débogage de parcours.",
+				"de": "Automatisiert einen echten Browser aus dem Terminal: Navigation, Formulare, Screenshots, Datenextraktion und Flow-Debugging.",
+				"ru": "Автоматизирует реальный браузер из терминала: навигация, формы, скриншоты, извлечение данных и отладка сценариев.",
+				"pt": "Automatiza um navegador real pelo terminal: navegação, formulários, capturas de tela, extração e depuração de fluxos."
 			},
 			"category": "development",
 			"author": "OpenAI",
@@ -2367,11 +3596,23 @@ var official_default = {
 			"name": "security-best-practices",
 			"title": {
 				"en": "Security best practices",
-				"zh-CN": "安全最佳实践"
+				"zh-CN": "安全最佳实践",
+				"ja": "セキュリティベストプラクティス",
+				"es": "Buenas prácticas de seguridad",
+				"fr": "Bonnes pratiques de sécurité",
+				"de": "Sicherheits-Best-Practices",
+				"ru": "Практики безопасности",
+				"pt": "Boas práticas de segurança"
 			},
 			"description": {
 				"en": "Reviews code against language- and framework-specific security practices and suggests fixes.",
-				"zh-CN": "按语言和框架审查代码的安全实践并给出改进建议。"
+				"zh-CN": "按语言和框架审查代码的安全实践并给出改进建议。",
+				"ja": "言語・フレームワークごとのセキュリティ指針に照らしてコードをレビューし、修正案を提示します。",
+				"es": "Revisa el código según las prácticas de seguridad de cada lenguaje y framework, y propone correcciones.",
+				"fr": "Audite le code selon les bonnes pratiques de sécurité propres au langage et au framework, et propose des correctifs.",
+				"de": "Prüft Code anhand sprach- und frameworkspezifischer Sicherheitspraktiken und schlägt Verbesserungen vor.",
+				"ru": "Проверяет код на соответствие практикам безопасности для конкретного языка и фреймворка и предлагает исправления.",
+				"pt": "Revisa o código conforme práticas de segurança específicas da linguagem e do framework e sugere correções."
 			},
 			"category": "development",
 			"author": "OpenAI",
@@ -2388,11 +3629,23 @@ var official_default = {
 			"name": "jupyter-notebook",
 			"title": {
 				"en": "Jupyter notebook",
-				"zh-CN": "Jupyter 笔记本"
+				"zh-CN": "Jupyter 笔记本",
+				"ja": "Jupyter ノートブック",
+				"es": "Cuaderno Jupyter",
+				"fr": "Notebook Jupyter",
+				"de": "Jupyter-Notebook",
+				"ru": "Ноутбук Jupyter",
+				"pt": "Notebook Jupyter"
 			},
 			"description": {
 				"en": "Creates and edits Jupyter notebooks for experiments, explorations and tutorials.",
-				"zh-CN": "为实验、探索或教程创建和编辑 Jupyter 笔记本。"
+				"zh-CN": "为实验、探索或教程创建和编辑 Jupyter 笔记本。",
+				"ja": "実験、データ探索、チュートリアル向けの Jupyter ノートブックを作成・編集します。",
+				"es": "Crea y edita cuadernos Jupyter para experimentos, exploraciones y tutoriales.",
+				"fr": "Crée et modifie des notebooks Jupyter pour des expériences, explorations et tutoriels.",
+				"de": "Erstellt und bearbeitet Jupyter-Notebooks für Experimente, Analysen und Tutorials.",
+				"ru": "Создаёт и редактирует ноутбуки Jupyter для экспериментов, исследований и руководств.",
+				"pt": "Cria e edita notebooks Jupyter para experimentos, explorações e tutoriais."
 			},
 			"category": "research-analysis",
 			"author": "OpenAI",
@@ -2409,11 +3662,23 @@ var official_default = {
 			"name": "copywriting",
 			"title": {
 				"en": "Copywriting",
-				"zh-CN": "营销文案"
+				"zh-CN": "营销文案",
+				"ja": "コピーライティング",
+				"es": "Redacción publicitaria",
+				"fr": "Rédaction marketing",
+				"de": "Werbetexte",
+				"ru": "Копирайтинг",
+				"pt": "Copywriting"
 			},
 			"description": {
 				"en": "Writes or rewrites marketing copy for home, landing, pricing and feature pages.",
-				"zh-CN": "撰写或改写首页、落地页、定价页等营销文案。"
+				"zh-CN": "撰写或改写首页、落地页、定价页等营销文案。",
+				"ja": "トップページ、LP、料金ページ、機能紹介ページ向けのマーケティングコピーを執筆・改善します。",
+				"es": "Redacta o reescribe textos de marketing para páginas de inicio, destino, precios y funciones.",
+				"fr": "Rédige ou réécrit les textes marketing des pages d'accueil, d'atterrissage, de tarification et de fonctionnalités.",
+				"de": "Verfasst oder überarbeitet Marketingtexte für Start-, Landing-, Preis- und Funktionsseiten.",
+				"ru": "Пишет и переписывает маркетинговые тексты для главной страницы, лендингов, страниц тарифов и возможностей.",
+				"pt": "Escreve ou reescreve textos de marketing para páginas iniciais, landing pages, páginas de preços e recursos."
 			},
 			"category": "marketing",
 			"author": "Corey Haines",
@@ -2430,11 +3695,23 @@ var official_default = {
 			"name": "seo-audit",
 			"title": {
 				"en": "SEO audit",
-				"zh-CN": "SEO 审查"
+				"zh-CN": "SEO 审查",
+				"ja": "SEO 監査",
+				"es": "Auditoría SEO",
+				"fr": "Audit SEO",
+				"de": "SEO-Audit",
+				"ru": "SEO-аудит",
+				"pt": "Auditoria de SEO"
 			},
 			"description": {
 				"en": "Audits a site for technical SEO and ranking issues and lists fixes.",
-				"zh-CN": "审查网站的技术 SEO 与排名问题，给出改进清单。"
+				"zh-CN": "审查网站的技术 SEO 与排名问题，给出改进清单。",
+				"ja": "サイトの技術的 SEO や検索順位の課題を監査し、改善リストを作成します。",
+				"es": "Audita un sitio en busca de problemas técnicos de SEO y posicionamiento, y enumera soluciones.",
+				"fr": "Audite un site pour déceler les problèmes techniques de SEO et de référencement, et dresse la liste des correctifs.",
+				"de": "Prüft eine Website auf technische SEO- und Ranking-Probleme und listet konkrete Maßnahmen auf.",
+				"ru": "Проводит аудит сайта на технические проблемы SEO и ранжирования и составляет список исправлений.",
+				"pt": "Audita um site em busca de problemas técnicos de SEO e ranqueamento e lista correções."
 			},
 			"category": "marketing",
 			"author": "Corey Haines",
@@ -2451,11 +3728,23 @@ var official_default = {
 			"name": "launch",
 			"title": {
 				"en": "Launch",
-				"zh-CN": "产品发布"
+				"zh-CN": "产品发布",
+				"ja": "プロダクトローンチ",
+				"es": "Lanzamiento",
+				"fr": "Lancement",
+				"de": "Produktlaunch",
+				"ru": "Запуск продукта",
+				"pt": "Lançamento"
 			},
 			"description": {
 				"en": "Plans product launches, feature announcements and release timing.",
-				"zh-CN": "规划产品发布、功能公告与上线节奏。"
+				"zh-CN": "规划产品发布、功能公告与上线节奏。",
+				"ja": "製品リリース、新機能アナウンス、公開スケジュールの計画を立案します。",
+				"es": "Planifica lanzamientos de producto, anuncios de funciones y calendarios de publicación.",
+				"fr": "Planifie les lancements de produits, annonces de fonctionnalités et calendriers de sortie.",
+				"de": "Plant Produkteinführungen, Funktionsankündigungen und den Veröffentlichungszeitplan.",
+				"ru": "Планирует запуски продуктов, анонсы функций и график релизов.",
+				"pt": "Planeja lançamentos de produto, anúncios de recursos e cronogramas de publicação."
 			},
 			"category": "marketing",
 			"author": "Corey Haines",
@@ -2473,37 +3762,39 @@ var official_default = {
 //#endregion
 //#region src/market.ts
 const OFFICIAL_REGISTRY_ID = "official";
-/** The official registry's newest copy; the package carries a snapshot for offline use. */
 const OFFICIAL_REGISTRY_URL = "https://raw.githubusercontent.com/omdsh-dev/dsh-mnemon/main/plugins/dsh-mnemon-source-skills/market/official.json";
-/** The open skills index searched as the user types. */
 const SKILLS_SH_ID = "skills-sh";
 const SKILLS_SH_URL = "https://skills.sh";
 const MAX_REGISTRY_BYTES = 2097152;
 const MAX_ENTRIES = 1e3;
 const MAX_FILES = 300;
+const MAX_PREVIEW_SCAN_FILES = 5e4;
 const MAX_FILE_BYTES = 4194304;
 const MAX_SKILL_BYTES_TOTAL = 12582912;
-/** A repository lists at most this many skills, each read once for its name and description. */
 const MAX_REPOSITORY_SKILLS = 300;
 const SEARCH_LIMIT = 30;
 const TIMEOUT_MS = 2e4;
-/** A repository's file tree is reused this long, between a preview and its install. */
 const TREE_TTL_MS = 6e5;
 const defaultFetcher = (url, init) => fetch(url, init);
 function object(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
 }
+const LOCALE_KEY = /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/u;
 function localizedText(value, maximum) {
 	if (typeof value === "string") return value.trim() === "" ? void 0 : value.trim().slice(0, maximum);
 	const fields = object(value);
 	if (fields === void 0) return void 0;
-	const en = typeof fields.en === "string" ? fields.en.trim().slice(0, maximum) : void 0;
-	const zh = typeof fields["zh-CN"] === "string" ? fields["zh-CN"].trim().slice(0, maximum) : typeof fields.zh === "string" ? fields.zh.trim().slice(0, maximum) : void 0;
-	if (!en && !zh) return void 0;
-	return {
-		...en ? { en } : {},
-		...zh ? { "zh-CN": zh } : {}
-	};
+	const out = {};
+	for (const [rawKey, rawValue] of Object.entries(fields)) {
+		if (typeof rawValue !== "string") continue;
+		const trimmed = rawValue.trim().slice(0, maximum);
+		if (trimmed === "") continue;
+		const key = rawKey.toLowerCase() === "zh" ? "zh-CN" : rawKey;
+		if (!LOCALE_KEY.test(key)) continue;
+		if (key === "zh-CN" && out["zh-CN"] !== void 0 && rawKey.toLowerCase() === "zh") continue;
+		out[key] = trimmed;
+	}
+	return Object.keys(out).length === 0 ? void 0 : out;
 }
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
 const REF = /^[A-Za-z0-9_./-]{1,200}$/u;
@@ -2534,7 +3825,6 @@ function source(value) {
 		path: fields.path.trim()
 	};
 }
-/** Validate a registry file; entries that cannot be installed are left out, not fatal. */
 function parseRegistry(value) {
 	const fields = object(value);
 	if (fields === void 0 || fields.version !== 1 || !Array.isArray(fields.skills)) throw new Error("a skill registry is a JSON object with \"version\": 1 and a \"skills\" array");
@@ -2589,7 +3879,6 @@ function parseRegistry(value) {
 		skipped
 	};
 }
-/** The registry the package ships, so the market works offline and before any refresh. */
 function bundledOfficialRegistry() {
 	return parseRegistry(official_default).registry;
 }
@@ -2616,16 +3905,45 @@ async function request(fetcher, url, signal, headers) {
 		throw new Error(`${new URL(url).host} could not be reached: ${error instanceof Error ? error.message : String(error)}`);
 	}
 }
-async function fetchText(fetcher, url, signal, headers) {
+function checkDeclaredLength(response, url, limit) {
+	const declared = response.headers?.get("content-length")?.trim();
+	if (declared !== void 0 && /^\d+$/u.test(declared) && Number(declared) > limit) throw new Error(`${url} is larger than ${limit} bytes`);
+}
+async function readStreamBytes(body, url, limit) {
+	const reader = body.getReader();
+	const chunks = [];
+	let total = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (value === void 0 || value.byteLength === 0) continue;
+			total += value.byteLength;
+			if (total > limit) {
+				await reader.cancel().catch(() => void 0);
+				throw new Error(`${url} is larger than ${limit} bytes`);
+			}
+			chunks.push(value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	return Buffer.concat(chunks, total);
+}
+async function fetchText(fetcher, url, signal, headers, limit = MAX_REGISTRY_BYTES) {
 	const response = await request(fetcher, url, signal, headers);
 	if (!response.ok) throw new Error(`${url} answered HTTP ${response.status}`);
+	checkDeclaredLength(response, url, limit);
+	if (typeof response.body?.getReader === "function") return (await readStreamBytes(response.body, url, limit)).toString("utf8");
 	const text = await response.text();
-	if (Buffer.byteLength(text, "utf8") > MAX_REGISTRY_BYTES) throw new Error(`${url} is larger than ${MAX_REGISTRY_BYTES} bytes`);
+	if (Buffer.byteLength(text, "utf8") > limit) throw new Error(`${url} is larger than ${limit} bytes`);
 	return text;
 }
-async function fetchBytes(fetcher, url, limit, signal) {
+async function fetchBytes(fetcher, url, limit, signal, label = url) {
 	const response = await request(fetcher, url, signal);
-	if (!response.ok) throw new Error(`${url} answered HTTP ${response.status}`);
+	if (!response.ok) throw new Error(`${label} answered HTTP ${response.status}`);
+	checkDeclaredLength(response, url, limit);
+	if (typeof response.body?.getReader === "function") return readStreamBytes(response.body, url, limit);
 	const data = Buffer.from(await response.arrayBuffer());
 	if (data.byteLength > limit) throw new Error(`${url} is larger than ${limit} bytes`);
 	return data;
@@ -2637,7 +3955,6 @@ function parseJson(text, what) {
 		throw new Error(`${what} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
 	}
 }
-/** Read a JSON file from an http(s) URL or an absolute file path. */
 async function loadJson(location, fetcher, signal) {
 	let text;
 	if (/^https?:\/\//u.test(location)) text = await fetchText(fetcher, location, signal);
@@ -2649,11 +3966,9 @@ async function loadJson(location, fetcher, signal) {
 	}
 	return parseJson(text, "the registry");
 }
-/** Read a registry from an http(s) URL or an absolute file path. */
 async function loadRegistry(location, fetcher, signal) {
 	return parseRegistry(await loadJson(location, fetcher, signal)).registry;
 }
-/** A stable id for a registry the user adds: its own id when it declares one, else a digest of where it lives. */
 function registryId(location, declared, taken) {
 	if (declared !== void 0 && declared !== "official" && declared !== "skills-sh" && !taken.has(declared)) return declared;
 	return "registry-" + createHash("sha256").update(location).digest("hex").slice(0, 10);
@@ -2661,9 +3976,7 @@ function registryId(location, declared, taken) {
 function rawUrl(repo, ref, path) {
 	return `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(ref).replace(/%2F/gu, "/")}/${path.split("/").map(encodeURIComponent).join("/")}`;
 }
-/** Trees per fetcher, so a preview and the install after it list a repository once. */
 const trees = /* @__PURE__ */ new WeakMap();
-/** A repository's whole file tree at a ref, from one GitHub API call. */
 async function repositoryTree(fetcher, repo, ref, signal) {
 	let cache = trees.get(fetcher);
 	if (cache === void 0) trees.set(fetcher, cache = /* @__PURE__ */ new Map());
@@ -2690,9 +4003,11 @@ async function githubTree(fetcher, repo, ref, prefix, signal) {
 	const base = prefix === "" ? "" : prefix + "/";
 	const files = tree.tree.filter((entry) => entry.type === "blob" && entry.path.startsWith(base));
 	if (files.length === 0 && tree.truncated) throw new Error(`${repo} is too large to list; use a registry entry with a direct url`);
-	return files;
+	return {
+		files,
+		truncated: tree.truncated
+	};
 }
-/** Folders whose `SKILL.md` files are not skills to offer: dependencies, build output, test fixtures. */
 const SKIPPED_FOLDERS = /* @__PURE__ */ new Set([
 	"node_modules",
 	".git",
@@ -2705,7 +4020,6 @@ const SKIPPED_FOLDERS = /* @__PURE__ */ new Set([
 	"__tests__",
 	"vendor"
 ]);
-/** The `SKILL.md` files of a tree under a folder, nearest first. */
 function skillDocuments(tree, prefix) {
 	const base = prefix === "" ? "" : prefix + "/";
 	return tree.filter((entry) => entry.type === "blob" && entry.path.startsWith(base) && (entry.path === base + "SKILL.md" || entry.path.endsWith("/SKILL.md"))).map((entry) => entry.path).filter((path) => {
@@ -2716,7 +4030,6 @@ function skillDocuments(tree, prefix) {
 function folderOf(path) {
 	return path === "SKILL.md" ? "" : path.slice(0, -9);
 }
-/** The fields of a `SKILL.md` a market shows, or undefined when DSH could not load it under its name. */
 function skillMeta(raw) {
 	try {
 		const split = splitFrontmatter(raw);
@@ -2746,11 +4059,6 @@ async function mapLimit(items, limit, run) {
 	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 	return results;
 }
-/**
-* Every skill a GitHub repository (or one folder of it) holds: one API call
-* for its tree, then each `SKILL.md` read raw for its name and description.
-* A repository that is a plugin marketplace lends its name to the list.
-*/
 async function loadRepository(location, fetcher, signal) {
 	const github = parseGithub(location);
 	if (github === void 0) throw new Error("not a GitHub repository: " + location);
@@ -2812,11 +4120,6 @@ async function loadRepository(location, fetcher, signal) {
 		...description === void 0 ? {} : { description }
 	};
 }
-/**
-* Where a site's Agent Skills index may live, nearest first: under the
-* path given, then at the site's root, the current well-known name before
-* the one it replaced. A URL that names an index is read as it is.
-*/
 function discoveryCandidates(location) {
 	const url = new URL(location);
 	if (url.pathname.endsWith("/index.json")) return [url.toString()];
@@ -2828,11 +4131,6 @@ function discoveryCandidates(location) {
 	}
 	return [...new Set(found)];
 }
-/**
-* An Agent Skills discovery index: schema 0.2.0 (one artifact per skill,
-* a `SKILL.md` or an archive, with its SHA-256 digest), or the earlier form
-* that lists each skill's files. Entries that break the rules are dropped.
-*/
 function parseDiscovery(value, indexUrl) {
 	const fields = object(value);
 	if (fields === void 0 || !Array.isArray(fields.skills)) throw new Error("an Agent Skills index is a JSON object with a \"skills\" array");
@@ -2888,7 +4186,6 @@ function parseDiscovery(value, indexUrl) {
 		skills
 	};
 }
-/** A site's Agent Skills index, from the first place it is published. */
 async function loadDiscovery(location, fetcher, signal) {
 	let found;
 	let reached = false;
@@ -2917,7 +4214,6 @@ async function loadDiscovery(location, fetcher, signal) {
 	if (found === void 0) throw new Error(reached ? `${new URL(location).host} publishes no Agent Skills index at /.well-known/agent-skills/index.json` : `${new URL(location).host} could not be reached`);
 	return parseDiscovery(found.value, found.index);
 }
-/** Whether a JSON file is a discovery index rather than a catalog, read by its shape. */
 function isDiscoveryIndex(value) {
 	const fields = object(value);
 	if (fields === void 0 || !Array.isArray(fields.skills)) return false;
@@ -2925,12 +4221,10 @@ function isDiscoveryIndex(value) {
 	const first = object(fields.skills[0]);
 	return fields.version === void 0 && first !== void 0 && Array.isArray(first.files);
 }
-/** Whether a JSON file is a Claude Code plugin marketplace. */
 function isPluginMarketplace(value) {
 	const fields = object(value);
 	return fields !== void 0 && Array.isArray(fields.plugins) && typeof fields.name === "string";
 }
-/** The GitHub repository a raw or blob URL of a marketplace file lives in. */
 function marketplaceRepository(url) {
 	const parsed = new URL(url);
 	const parts = parsed.pathname.split("/").filter(Boolean);
@@ -2946,39 +4240,76 @@ function marketplaceRepository(url) {
 		path: ""
 	});
 }
+function marketBudgetViolations(files) {
+	const violations = [];
+	if (files.length > MAX_FILES) violations.push({
+		kind: "files",
+		actual: files.length,
+		limit: MAX_FILES
+	});
+	const total = files.reduce((sum, file) => sum + file.bytes, 0);
+	if (total > MAX_SKILL_BYTES_TOTAL) violations.push({
+		kind: "total-bytes",
+		actual: total,
+		limit: MAX_SKILL_BYTES_TOTAL
+	});
+	let largest;
+	for (const file of files) if (file.bytes > MAX_FILE_BYTES && (largest === void 0 || file.bytes > largest.bytes)) largest = file;
+	if (largest !== void 0) violations.push({
+		kind: "file-bytes",
+		actual: largest.bytes,
+		limit: MAX_FILE_BYTES,
+		...largest.path === void 0 ? {} : { path: largest.path }
+	});
+	return violations;
+}
 function checkBudget(files) {
-	if (files.length > MAX_FILES) throw new Error(`the skill has more than ${MAX_FILES} files`);
-	if (files.reduce((sum, file) => sum + file.bytes, 0) > MAX_SKILL_BYTES_TOTAL) throw new Error(`the skill is larger than ${MAX_SKILL_BYTES_TOTAL} bytes`);
-	if (files.some((file) => file.bytes > MAX_FILE_BYTES)) throw new Error(`a file of the skill is larger than ${MAX_FILE_BYTES} bytes`);
+	const violation = marketBudgetViolations(files)[0];
+	if (violation === void 0) return;
+	if (violation.kind === "files") throw new Error(`the skill has more than ${violation.limit} files`);
+	if (violation.kind === "total-bytes") throw new Error(`the skill is larger than ${violation.limit} bytes`);
+	throw new Error(`a file of the skill is larger than ${violation.limit} bytes`);
 }
 function localRoot(entry, registryLocation) {
 	if (isAbsolute(entry.source.path)) return entry.source.path;
 	if (/^https?:\/\//u.test(registryLocation)) throw new Error("a relative path source needs a registry that is a local file");
 	return resolve(dirname(registryLocation.startsWith("file://") ? fileURLToPath(registryLocation) : registryLocation), entry.source.path);
 }
-function listLocal(root) {
+function listLocal(root, maxFiles = MAX_PREVIEW_SCAN_FILES) {
 	const info = statSync(root);
-	if (info.isFile()) return [{
-		path: "SKILL.md",
-		bytes: info.size
-	}];
+	if (info.isFile()) return {
+		files: [{
+			path: "SKILL.md",
+			bytes: info.size
+		}],
+		truncated: false
+	};
 	const found = [];
+	let truncated = false;
 	const visit = (directory) => {
 		for (const entry of readdirSync(directory, { withFileTypes: true })) {
+			if (truncated) return;
 			if (entry.name.startsWith(".") && entry.name !== ".well-known") continue;
 			const full = join(directory, entry.name);
 			if (entry.isDirectory()) visit(full);
-			else if (entry.isFile()) found.push({
-				path: relative(root, full).split(sep).join("/"),
-				bytes: statSync(full).size
-			});
-			if (found.length > MAX_FILES) throw new Error(`the skill has more than ${MAX_FILES} files`);
+			else if (entry.isFile()) {
+				if (found.length >= maxFiles) {
+					truncated = true;
+					return;
+				}
+				found.push({
+					path: relative(root, full).split(sep).join("/"),
+					bytes: statSync(full).size
+				});
+			}
 		}
 	};
 	visit(root);
-	return found;
+	return {
+		files: found,
+		truncated
+	};
 }
-/** A discovery artifact's files, after its bytes match the digest its index published. */
 async function artifactFiles(entry, fetcher, signal) {
 	const data = await fetchBytes(fetcher, entry.source.url, MAX_SKILL_BYTES_TOTAL, signal);
 	if ("sha256:" + createHash("sha256").update(data).digest("hex") !== entry.source.digest) throw new Error(`${entry.source.url} does not match the digest its index published`);
@@ -2994,48 +4325,60 @@ async function artifactFiles(entry, fetcher, signal) {
 function unresolved() {
 	throw new Error("an indexed skill is resolved to its repository or site before it is read");
 }
-/** The file list of a market entry, without downloading it when its source can say. */
-async function listSkillFiles(entry, registryLocation, fetcher, signal) {
+async function inspectSkillFiles(entry, registryLocation, fetcher, signal, maxLocalFiles = MAX_PREVIEW_SCAN_FILES) {
 	switch (entry.source.type) {
-		case "url": return [{
-			path: "SKILL.md",
-			bytes: 0
-		}];
-		case "path": return listLocal(localRoot(entry, registryLocation));
-		case "files": return entry.source.files.map((path) => ({
-			path,
-			bytes: 0
-		}));
-		case "artifact": return (await artifactFiles(entry, fetcher, signal)).map((file) => ({
-			path: file.path,
-			bytes: file.data.byteLength
-		}));
+		case "url": return {
+			files: [{
+				path: "SKILL.md",
+				bytes: 0
+			}],
+			truncated: false
+		};
+		case "path": return listLocal(localRoot(entry, registryLocation), maxLocalFiles);
+		case "files": return {
+			files: entry.source.files.map((path) => ({
+				path,
+				bytes: 0
+			})),
+			truncated: false
+		};
+		case "artifact": return {
+			files: (await artifactFiles(entry, fetcher, signal)).map((file) => ({
+				path: file.path,
+				bytes: file.data.byteLength
+			})),
+			truncated: false
+		};
 		case "indexed": return unresolved();
 		case "github": {
 			const { repo, path } = entry.source;
 			const prefix = path === "" ? "" : path + "/";
-			return (await githubTree(fetcher, repo, entry.source.ref ?? "main", path, signal)).map((file) => ({
-				path: file.path.slice(prefix.length),
-				bytes: file.size ?? 0
-			}));
+			const tree = await githubTree(fetcher, repo, entry.source.ref ?? "HEAD", path, signal);
+			return {
+				files: tree.files.map((file) => ({
+					path: file.path.slice(prefix.length),
+					bytes: file.size ?? 0
+				})),
+				truncated: tree.truncated
+			};
 		}
 	}
 }
-/** The SKILL.md of a market entry, for a preview before installing. */
 async function fetchSkillDocument(entry, registryLocation, fetcher, signal) {
 	switch (entry.source.type) {
-		case "url": return fetchText(fetcher, entry.source.url, signal);
+		case "url": return fetchText(fetcher, entry.source.url, signal, void 0, MAX_FILE_BYTES);
 		case "path": {
 			const root = localRoot(entry, registryLocation);
-			return readFileSync(statSync(root).isFile() ? root : join(root, "SKILL.md"), "utf8");
+			const file = statSync(root).isFile() ? root : join(root, "SKILL.md");
+			if (statSync(file).size > MAX_FILE_BYTES) throw new Error(`${file} is larger than ${MAX_FILE_BYTES} bytes`);
+			return readFileSync(file, "utf8");
 		}
-		case "files": return fetchText(fetcher, new URL("SKILL.md", entry.source.base).toString(), signal);
+		case "files": return fetchText(fetcher, new URL("SKILL.md", entry.source.base).toString(), signal, void 0, MAX_FILE_BYTES);
 		case "artifact": return (await artifactFiles(entry, fetcher, signal)).find((file) => file.path === "SKILL.md").data.toString("utf8");
 		case "indexed": return unresolved();
-		case "github": return fetchText(fetcher, rawUrl(entry.source.repo, entry.source.ref ?? "main", entry.source.path === "" ? "SKILL.md" : `${entry.source.path}/SKILL.md`), signal);
+		case "github": return fetchText(fetcher, rawUrl(entry.source.repo, entry.source.ref ?? "HEAD", entry.source.path === "" ? "SKILL.md" : `${entry.source.path}/SKILL.md`), signal, void 0, MAX_FILE_BYTES);
 	}
 }
-/** Download every file of a market entry, bounded, with paths kept inside the skill folder. */
 async function fetchSkillFiles(entry, registryLocation, fetcher, signal) {
 	if (entry.source.type === "url") return [{
 		path: "SKILL.md",
@@ -3047,7 +4390,9 @@ async function fetchSkillFiles(entry, registryLocation, fetcher, signal) {
 		checkBudget(files.map((file) => ({ bytes: file.data.byteLength })));
 		return files;
 	}
-	const listed = await listSkillFiles(entry, registryLocation, fetcher, signal);
+	const inspected = await inspectSkillFiles(entry, registryLocation, fetcher, signal, MAX_FILES);
+	if (entry.source.type === "path" && inspected.truncated) throw new Error(`the skill has more than ${MAX_FILES} files`);
+	const listed = inspected.files;
 	checkBudget(listed);
 	const files = [];
 	for (const file of listed) {
@@ -3059,10 +4404,8 @@ async function fetchSkillFiles(entry, registryLocation, fetcher, signal) {
 			data = readFileSync(statSync(root).isFile() ? root : join(root, ...path.split("/")));
 		} else if (entry.source.type === "files") data = await fetchBytes(fetcher, new URL(path, entry.source.base).toString(), MAX_FILE_BYTES, signal);
 		else {
-			const { repo, ref = "main" } = entry.source;
-			const response = await request(fetcher, rawUrl(repo, ref, entry.source.path === "" ? path : `${entry.source.path}/${path}`), signal);
-			if (!response.ok) throw new Error(`${repo}/${path} answered HTTP ${response.status}`);
-			data = Buffer.from(await response.arrayBuffer());
+			const { repo, ref = "HEAD" } = entry.source;
+			data = await fetchBytes(fetcher, rawUrl(repo, ref, entry.source.path === "" ? path : `${entry.source.path}/${path}`), MAX_FILE_BYTES, signal, `${repo}/${path}`);
 		}
 		if (data.byteLength > MAX_FILE_BYTES) throw new Error(`${path} is larger than ${MAX_FILE_BYTES} bytes`);
 		files.push({
@@ -3075,7 +4418,6 @@ async function fetchSkillFiles(entry, registryLocation, fetcher, signal) {
 	return files;
 }
 const INDEX_ID = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?\/[A-Za-z0-9_.-]+$/u;
-/** The parts of an index id: `owner/repo/skill`, or `site/skill` for a site's own index. */
 function indexedParts(id) {
 	if (!INDEX_ID.test(id)) return void 0;
 	const at = id.lastIndexOf("/");
@@ -3084,7 +4426,6 @@ function indexedParts(id) {
 		skill: id.slice(at + 1)
 	};
 }
-/** Search skills.sh, the index the open `skills` CLI searches, newest installs first. */
 async function searchSkillsSh(query, fetcher, signal) {
 	const response = await request(fetcher, `${SKILLS_SH_URL}/api/search?${new URLSearchParams({
 		q: query,
@@ -3112,7 +4453,6 @@ async function searchSkillsSh(query, fetcher, signal) {
 	}
 	return found.sort((a, b) => b.installs - a.installs);
 }
-/** What security reviewers said about a skill on skills.sh; none when it was not reviewed yet. */
 async function skillsShAudits(id, fetcher, signal) {
 	try {
 		const response = await request(fetcher, `${SKILLS_SH_URL}/api/v1/skills/audit/${id.split("/").map(encodeURIComponent).join("/")}`, signal);
@@ -3134,7 +4474,6 @@ async function skillsShAudits(id, fetcher, signal) {
 		return [];
 	}
 }
-/** The text files skills.sh keeps of a skill: enough to read it, not always every file to install. */
 async function skillsShSnapshot(id, fetcher, signal) {
 	if (indexedParts(id) === void 0) throw new Error("not a skills.sh id: " + id);
 	const response = await request(fetcher, `${SKILLS_SH_URL}/api/download/${id.split("/").map(encodeURIComponent).join("/")}`, signal);
@@ -3148,15 +4487,9 @@ async function skillsShSnapshot(id, fetcher, signal) {
 			data: Buffer.from(file.contents, "utf8")
 		}];
 	});
-	checkBudget(files.map((file) => ({ bytes: file.data.byteLength })));
 	if (!files.some((file) => file.path === "SKILL.md")) throw new Error(`skills.sh's copy of ${id} has no SKILL.md`);
 	return files;
 }
-/**
-* Where an indexed skill's files live: the folder of its `SKILL.md` in its
-* GitHub repository, found in the repository's tree by folder name and then
-* by the name in its frontmatter; or its entry in its site's own index.
-*/
 async function resolveIndexed(skill, fetcher, signal) {
 	const github = parseGithub(skill.origin);
 	if (github === void 0) {
@@ -3195,31 +4528,38 @@ async function resolveIndexed(skill, fetcher, signal) {
 }
 //#endregion
 //#region src/service.ts
-/** A run still `running` after this long outlived the Host that started it. */
 const RUN_STALE_MS = 27e5;
 function clip(value, maximum) {
 	const text = value.trim();
 	return text.length <= maximum ? text : text.slice(0, maximum - 1) + "…";
 }
-function writeFileAtomic(path, content) {
-	mkdirSync(dirname(path), { recursive: true });
-	const temporary = `${path}.${process.pid}-${randomUUID()}.tmp`;
-	try {
-		writeFileSync(temporary, content);
-		renameSync(temporary, path);
-	} finally {
-		rmSync(temporary, { force: true });
-	}
+function mergeCaseKey(entry) {
+	return JSON.stringify([
+		entry.title,
+		entry.prompt,
+		entry.context ?? "",
+		entry.enabled,
+		entry.requiresVision === true,
+		entry.checks.map((check) => [check.text, check.must])
+	]);
 }
-/** Where a new skill goes when nothing says otherwise: the user's own DSH skills. */
-const DEFAULT_ROOT = "user-dsh";
+function bundleTextMap(files) {
+	const out = {};
+	for (const file of files) if (file.content !== void 0) out[file.path] = file.content;
+	return out;
+}
+function toResourceList(map) {
+	return Object.keys(map).sort((a, b) => a.localeCompare(b)).map((path) => ({
+		path,
+		content: map[path]
+	}));
+}
 function staleRun(run, now) {
 	return run.status === "running" && now - Date.parse(run.startedAt) > RUN_STALE_MS ? {
 		...run,
 		status: "interrupted"
 	} : run;
 }
-/** A case that could not run says nothing about the skill, so only graded cases count. */
 function runScore(results) {
 	const graded = results.filter((result) => result.verdict !== "error");
 	const errors = results.length - graded.length;
@@ -3230,38 +4570,63 @@ function runScore(results) {
 		errors
 	};
 }
-/**
-* Everything the Skills Source does, over its store and the DSH skill roots.
-* Reads take no lock; every write runs under the storage lock and leaves the
-* files consistent if it fails half way.
-*/
 var SkillsService = class {
-	dataDir;
 	roots;
 	clock;
 	fetcher;
 	store;
+	scopedCatalogCache;
+	creation;
 	constructor(dataDir, roots = {}, clock = () => /* @__PURE__ */ new Date(), fetcher = defaultFetcher) {
-		this.dataDir = dataDir;
 		this.roots = roots;
 		this.clock = clock;
 		this.fetcher = fetcher;
+		this.creation = validateCreationConfig(roots.skillRoots);
 		this.store = new SkillsStore(join(dataDir, "skills"));
 	}
+	defaultRoot(workspace) {
+		return this.creation === void 0 ? "user-dsh" : creationChoices(this.creation, this.catalog(workspace)).default;
+	}
 	options(workspace) {
+		const customRoot = this.creation?.customRoot ?? this.roots.customRoot;
 		return {
 			...this.roots,
+			...customRoot === void 0 ? {} : { customRoot },
 			...workspace === void 0 ? {} : { workspace }
 		};
 	}
+	withCatalog(operation) {
+		if (this.scopedCatalogCache !== void 0) return operation();
+		this.scopedCatalogCache = /* @__PURE__ */ new Map();
+		try {
+			return operation();
+		} finally {
+			this.scopedCatalogCache = void 0;
+		}
+	}
+	invalidateCatalog() {
+		this.scopedCatalogCache?.clear();
+	}
+	writeSkillFile(path, content) {
+		writeFileAtomic(path, content);
+		this.invalidateCatalog();
+	}
 	write(operation) {
-		return withMemoryStorageLock(this.store.directory, operation);
+		return withMemoryStorageLock(this.store.directory, () => this.withCatalog(operation));
 	}
 	revision(workspace) {
 		return "skills:" + sha256(`${this.store.fingerprint()}#${catalogFingerprint(this.options(workspace))}`).slice(0, 32);
 	}
 	catalog(workspace) {
-		return readCatalog(this.options(workspace));
+		const options = this.options(workspace);
+		const cache = this.scopedCatalogCache;
+		if (cache === void 0) return readCatalog(options);
+		const key = `${workspace === void 0 || workspace.trim() === "" ? "" : workspace}\0${options.dshHome ?? process.env.DSH_HOME ?? ""}\0${options.agentsHome ?? process.env.DSH_AGENTS_HOME ?? ""}\0${options.customRoot ?? ""}\0${options.allowLinkedUpdates === true}`;
+		const cached = cache.get(key);
+		if (cached !== void 0) return cached;
+		const loaded = readCatalog(options);
+		cache.set(key, loaded);
+		return loaded;
 	}
 	original(key, origin, legacyWorkspace) {
 		if (key === void 0 || origin !== void 0 && !validOrigin(key, origin) || key.startsWith("project-") && origin === void 0 && legacyWorkspace === void 0) return { resolution: "origin-unavailable" };
@@ -3290,14 +4655,25 @@ var SkillsService = class {
 		const ledger = this.store.ledger();
 		const evals = this.store.evals();
 		expireSuggestions(ledger, this.clock());
+		const activeByName = /* @__PURE__ */ new Map();
+		for (const skill of catalog.skills) if (skill.shadowedBy === void 0) activeByName.set(skill.name, skill);
+		const openCountBySkill = /* @__PURE__ */ new Map();
+		for (const suggestion of ledger.suggestions) if (OPEN_STATUSES.has(suggestion.status)) openCountBySkill.set(suggestion.skillName, (openCountBySkill.get(suggestion.skillName) ?? 0) + 1);
+		const enabledCasesBySkill = /* @__PURE__ */ new Map();
+		for (const entry of evals.cases) if (entry.enabled) enabledCasesBySkill.set(entry.skillName, (enabledCasesBySkill.get(entry.skillName) ?? 0) + 1);
+		const lastRunBySkill = /* @__PURE__ */ new Map();
+		for (const run of evals.runs) {
+			if (run.status !== "completed" || run.target.kind !== "current" || lastRunBySkill.has(run.skillName)) continue;
+			const loaded = activeByName.get(run.skillName);
+			if (run.target.hash === loaded?.hash) lastRunBySkill.set(run.skillName, run);
+		}
 		const stats = {};
 		for (const skill of catalog.skills) {
 			if (stats[skill.name] !== void 0) continue;
-			const loaded = activeSkill(catalog, skill.name);
-			const last = evals.runs.find((run) => run.skillName === skill.name && run.status === "completed" && run.target.kind === "current" && run.target.hash === loaded?.hash);
+			const last = lastRunBySkill.get(skill.name);
 			stats[skill.name] = {
-				open: ledger.suggestions.filter((suggestion) => suggestion.skillName === skill.name && OPEN_STATUSES.has(suggestion.status)).length,
-				cases: evals.cases.filter((entry) => entry.skillName === skill.name && entry.enabled).length,
+				open: openCountBySkill.get(skill.name) ?? 0,
+				cases: enabledCasesBySkill.get(skill.name) ?? 0,
 				...last?.passRate === void 0 ? {} : { lastPassRate: last.passRate },
 				...last?.score === void 0 ? {} : { lastScore: last.score },
 				...last?.finishedAt === void 0 ? {} : { lastRunAt: last.finishedAt }
@@ -3305,31 +4681,53 @@ var SkillsService = class {
 		}
 		return {
 			...catalog,
-			stats
+			stats,
+			...this.creation === void 0 ? {} : { creation: creationChoices(this.creation, catalog) }
 		};
 	}
 	overview(workspace) {
 		const now = this.clock();
+		const nowMs = now.getTime();
 		const ledger = this.store.ledger();
 		const evals = this.store.evals();
 		expireSuggestions(ledger, now);
 		const catalog = this.catalog(workspace);
-		const attention = [...ledger.suggestions.filter((suggestion) => suggestion.status === "pending").map((suggestion) => ({
-			kind: "suggestion",
-			id: suggestion.id,
-			skillName: suggestion.skillName,
-			title: suggestion.summary,
-			at: suggestion.updatedAt
-		})), ...ledger.drafts.filter((draft) => draft.status === "ready").map((draft) => ({
-			kind: "draft",
-			id: draft.id,
-			skillName: draft.skillName,
-			title: draft.notes || draft.skillName,
-			at: draft.updatedAt
-		}))];
-		const finished = evals.runs.filter((run) => run.status === "completed" && run.target.kind === "current" && run.score !== void 0);
-		for (const name of new Set(finished.map((run) => run.skillName))) {
-			const [latest, previous] = finished.filter((run) => run.skillName === name);
+		const attention = [];
+		let pendingCount = 0;
+		let draftingCount = 0;
+		for (const suggestion of ledger.suggestions) if (suggestion.status === "pending") {
+			pendingCount += 1;
+			attention.push({
+				kind: "suggestion",
+				id: suggestion.id,
+				skillName: suggestion.skillName,
+				title: suggestion.summary,
+				at: suggestion.updatedAt
+			});
+		} else if (suggestion.status === "drafting") draftingCount += 1;
+		let readyDraftCount = 0;
+		for (const draft of ledger.drafts) if (draft.status === "ready") {
+			readyDraftCount += 1;
+			attention.push({
+				kind: "draft",
+				id: draft.id,
+				skillName: draft.skillName,
+				title: draft.notes || draft.skillName,
+				at: draft.updatedAt
+			});
+		}
+		let runsRunning = 0;
+		const topRunsBySkill = /* @__PURE__ */ new Map();
+		for (const run of evals.runs) {
+			if (staleRun(run, nowMs).status === "running") runsRunning += 1;
+			if (run.status === "completed" && run.target.kind === "current" && run.score !== void 0) {
+				const pair = topRunsBySkill.get(run.skillName);
+				if (pair === void 0) topRunsBySkill.set(run.skillName, [run]);
+				else if (pair.length < 2) pair.push(run);
+			}
+		}
+		for (const [name, pair] of topRunsBySkill) {
+			const [latest, previous] = pair;
 			if (latest !== void 0 && previous !== void 0 && latest.score < previous.score - .05) attention.push({
 				kind: "regression",
 				id: latest.id,
@@ -3338,20 +4736,27 @@ var SkillsService = class {
 				at: latest.finishedAt ?? latest.startedAt
 			});
 		}
-		attention.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+		const sortedAttention = attention.map((item) => ({
+			item,
+			atMs: Date.parse(item.at)
+		})).sort((a, b) => b.atMs - a.atMs).slice(0, 20).map((entry) => entry.item);
+		let enabledCases = 0;
+		for (const entry of evals.cases) if (entry.enabled) enabledCases += 1;
+		const skillNames = /* @__PURE__ */ new Set();
+		for (const skill of catalog.skills) skillNames.add(skill.name);
 		return {
 			counts: {
-				skills: new Set(catalog.skills.map((skill) => skill.name)).size,
-				pending: ledger.suggestions.filter((suggestion) => suggestion.status === "pending").length,
-				drafting: ledger.suggestions.filter((suggestion) => suggestion.status === "drafting").length,
-				drafts: ledger.drafts.filter((draft) => draft.status === "ready").length,
+				skills: skillNames.size,
+				pending: pendingCount,
+				drafting: draftingCount,
+				drafts: readyDraftCount,
 				trajectories: ledger.trajectories.length,
-				cases: evals.cases.filter((entry) => entry.enabled).length,
-				runsRunning: evals.runs.filter((run) => staleRun(run, now.getTime()).status === "running").length,
+				cases: enabledCases,
+				runsRunning,
 				trash: this.store.trashEntries().length
 			},
 			...ledger.reviews[0] === void 0 ? {} : { lastReviewAt: ledger.reviews[0].at },
-			attention: attention.slice(0, 20),
+			attention: sortedAttention,
 			reviews: ledger.reviews.slice(0, 20)
 		};
 	}
@@ -3375,53 +4780,89 @@ var SkillsService = class {
 	suggestions(statuses) {
 		const ledger = this.store.ledger();
 		expireSuggestions(ledger, this.clock());
-		return ledger.suggestions.filter((suggestion) => statuses === void 0 || statuses.length === 0 || statuses.includes(suggestion.status)).map((suggestion) => ({
+		const statusSet = statuses === void 0 || statuses.length === 0 ? void 0 : new Set(statuses);
+		const filtered = statusSet === void 0 ? ledger.suggestions : ledger.suggestions.filter((suggestion) => statusSet.has(suggestion.status));
+		if (filtered.length === 0) return [];
+		const trajectoriesById = new Map(ledger.trajectories.map((trajectory) => [trajectory.id, trajectory]));
+		return filtered.map((suggestion) => ({
 			...suggestion,
-			triage: triageSuggestion(suggestion, ledger.trajectories)
+			triage: triageSuggestion(suggestion, trajectoriesById)
 		}));
 	}
 	suggestion(workspace, id) {
-		const ledger = this.store.ledger();
-		expireSuggestions(ledger, this.clock());
-		const suggestion = ledger.suggestions.find((candidate) => candidate.id === id);
-		if (suggestion === void 0) throw new Error("suggestion not found: " + id);
-		const original = suggestion.action === "update" ? this.suggestionOriginal(ledger, suggestion) : void 0;
-		const catalog = this.catalog(workspace);
-		const skill = original === void 0 ? activeSkill(catalog, suggestion.skillName) : original.skill;
-		const draft = suggestion.draftId === void 0 ? void 0 : ledger.drafts.find((candidate) => candidate.id === suggestion.draftId);
-		const cited = new Set(suggestion.evidence.map((reference) => reference.trajectoryId));
-		return {
-			suggestion: {
-				...suggestion,
-				triage: triageSuggestion(suggestion, ledger.trajectories)
-			},
-			hashCurrent: suggestion.action === "create" ? skill === void 0 : skill !== void 0 && skill.hash === suggestion.skillFileHash,
-			...original === void 0 ? {} : { resolution: original.resolution },
-			...skill === void 0 ? {} : {
-				skill: readSkillDocument(skill),
-				skillInCatalog: catalog.skills.some((candidate) => candidate.key === skill.key && candidate.path === skill.path)
-			},
-			...draft === void 0 ? {} : { draft },
-			trajectories: ledger.trajectories.filter((entry) => cited.has(entry.id))
-		};
+		return this.withCatalog(() => {
+			const ledger = this.store.ledger();
+			expireSuggestions(ledger, this.clock());
+			const suggestion = ledger.suggestions.find((candidate) => candidate.id === id);
+			if (suggestion === void 0) throw new Error("suggestion not found: " + id);
+			const original = suggestion.action === "update" ? this.suggestionOriginal(ledger, suggestion) : void 0;
+			const catalog = this.catalog(workspace);
+			const skill = original === void 0 ? activeSkill(catalog, suggestion.skillName) : original.skill;
+			const draft = suggestion.draftId === void 0 ? void 0 : ledger.drafts.find((candidate) => candidate.id === suggestion.draftId);
+			const cited = new Set(suggestion.evidence.map((reference) => reference.trajectoryId));
+			return {
+				suggestion: {
+					...suggestion,
+					triage: triageSuggestion(suggestion, ledger.trajectories)
+				},
+				hashCurrent: suggestion.action === "create" ? skill === void 0 : skill !== void 0 && skill.hash === suggestion.skillFileHash,
+				...original === void 0 ? {} : { resolution: original.resolution },
+				...skill === void 0 ? {} : {
+					skill: readSkillDocument(skill),
+					skillInCatalog: catalog.skills.some((candidate) => candidate.key === skill.key && candidate.path === skill.path)
+				},
+				...draft === void 0 ? {} : { draft },
+				trajectories: ledger.trajectories.filter((entry) => cited.has(entry.id))
+			};
+		});
+	}
+	aliases() {
+		return { ...this.store.ledger().aliases ?? {} };
+	}
+	resolveSkillName(name, ledger) {
+		const aliases = (ledger ?? this.store.ledger()).aliases;
+		if (aliases === void 0) return name;
+		let current = name;
+		for (let step = 0; step < 16; step += 1) {
+			const next = Object.hasOwn(aliases, current) ? aliases[current] : void 0;
+			if (next === void 0 || next === current) break;
+			current = next;
+		}
+		return current;
+	}
+	recordAlias(ledger, fromName, toName) {
+		const aliases = { ...ledger.aliases ?? {} };
+		for (const [alias, target] of Object.entries(aliases)) if (target === fromName) {
+			if (alias === toName) delete aliases[alias];
+			else aliases[alias] = toName;
+		}
+		delete aliases[toName];
+		if (fromName !== toName) aliases[fromName] = toName;
+		ledger.aliases = aliases;
+	}
+	clearAlias(ledger, name) {
+		if (ledger.aliases !== void 0 && Object.hasOwn(ledger.aliases, name)) delete ledger.aliases[name];
 	}
 	trajectories(filter = {}) {
-		return this.store.ledger().trajectories.filter((entry) => (filter.skill === void 0 || entry.stats.skills.includes(filter.skill) || this.citesSkill(entry, filter.skill)) && (filter.signal === void 0 || entry.signals.includes(filter.signal)) && (filter.sessionId === void 0 || entry.sessionId === filter.sessionId));
-	}
-	citesSkill(entry, skill) {
 		const ledger = this.store.ledger();
-		return entry.suggestionIds.some((id) => ledger.suggestions.find((suggestion) => suggestion.id === id)?.skillName === skill);
+		const resolvedSkill = filter.skill === void 0 ? void 0 : this.resolveSkillName(filter.skill, ledger);
+		const names = filter.skill === void 0 ? void 0 : /* @__PURE__ */ new Set([filter.skill, resolvedSkill]);
+		const skillSuggestionIds = names === void 0 ? void 0 : new Set(ledger.suggestions.filter((suggestion) => names.has(suggestion.skillName)).map((suggestion) => suggestion.id));
+		return ledger.trajectories.filter((entry) => (names === void 0 || entry.stats.skills.some((name) => names.has(name)) || entry.suggestionIds.some((id) => skillSuggestionIds.has(id))) && (filter.signal === void 0 || entry.signals.includes(filter.signal)) && (filter.sessionId === void 0 || entry.sessionId === filter.sessionId));
 	}
 	trajectory(id) {
 		return this.store.trajectory(id);
 	}
 	cases(skillName) {
 		const cases = this.store.evals().cases;
-		return skillName === void 0 ? cases : cases.filter((entry) => entry.skillName === skillName);
+		if (skillName === void 0) return cases;
+		const resolved = this.resolveSkillName(skillName);
+		return cases.filter((entry) => entry.skillName === resolved);
 	}
 	runs(skillName) {
 		const now = this.clock().getTime();
-		return this.store.evals().runs.filter((run) => skillName === void 0 || run.skillName === skillName).map((run) => staleRun(run, now));
+		const resolved = skillName === void 0 ? void 0 : this.resolveSkillName(skillName);
+		return this.store.evals().runs.filter((run) => resolved === void 0 || run.skillName === resolved).map((run) => staleRun(run, now));
 	}
 	run(id) {
 		const run = this.store.evals().runs.find((candidate) => candidate.id === id);
@@ -3429,96 +4870,132 @@ var SkillsService = class {
 		return staleRun(run, this.clock().getTime());
 	}
 	drafts(filter = {}) {
-		const ledger = this.store.ledger();
-		return ledger.drafts.filter((draft) => (filter.suggestionId === void 0 || draft.suggestionId === filter.suggestionId) && (filter.skill === void 0 || draft.skillName === filter.skill) && (filter.path === void 0 || this.draftOriginal(ledger, draft).skill?.path === filter.path));
+		return this.withCatalog(() => {
+			const ledger = this.store.ledger();
+			const resolvedSkill = filter.skill === void 0 ? void 0 : this.resolveSkillName(filter.skill, ledger);
+			return ledger.drafts.filter((draft) => (filter.suggestionId === void 0 || draft.suggestionId === filter.suggestionId) && (resolvedSkill === void 0 || draft.skillName === resolvedSkill) && (filter.path === void 0 || this.draftOriginal(ledger, draft).skill?.path === filter.path));
+		});
 	}
 	draft(workspace, id) {
-		const ledger = this.store.ledger();
-		const draft = ledger.drafts.find((candidate) => candidate.id === id);
-		if (draft === void 0) throw new Error("draft not found: " + id);
-		const original = draft.action === "update" ? this.draftOriginal(ledger, draft) : void 0;
-		const base = original?.skill;
-		const conflict = draft.action === "update" ? base !== void 0 && base.hash !== draft.baseHash ? "base-changed" : void 0 : activeSkill(this.catalog(workspace), draft.skillName) !== void 0 ? "target-exists" : void 0;
-		const now = this.clock().getTime();
-		return {
-			draft,
-			...conflict === void 0 ? {} : { conflict },
-			...original === void 0 ? {} : { resolution: original.resolution },
-			...base === void 0 ? {} : { base: readSkillDocument(base) },
-			runs: draft.runIds.flatMap((id) => {
-				const run = this.store.evals().runs.find((candidate) => candidate.id === id);
+		return this.withCatalog(() => {
+			const ledger = this.store.ledger();
+			const draft = ledger.drafts.find((candidate) => candidate.id === id);
+			if (draft === void 0) throw new Error("draft not found: " + id);
+			const original = draft.action === "update" ? this.draftOriginal(ledger, draft) : void 0;
+			const base = original?.skill;
+			const baseDoc = base === void 0 ? void 0 : readSkillDocument(base);
+			let fileConflict = false;
+			const baseFileContents = {};
+			if (draft.action === "update" && base !== void 0) {
+				for (const [relPath, expectedHash] of Object.entries(draft.baseFileHashes ?? {})) {
+					if (base.layout !== "bundle") {
+						fileConflict = true;
+						break;
+					}
+					try {
+						const state = readBundleResourceState(dirname(base.path), relPath);
+						if (state.hash !== expectedHash) fileConflict = true;
+						if (state.content !== void 0) baseFileContents[relPath] = state.content;
+					} catch {
+						fileConflict = true;
+					}
+				}
+				for (const file of draft.files ?? []) if (base.layout === "bundle" && baseFileContents[file.path] === void 0) try {
+					const state = readBundleResourceState(dirname(base.path), file.path);
+					if (state.content !== void 0) baseFileContents[file.path] = state.content;
+				} catch {}
+			}
+			const conflict = draft.action === "update" ? base !== void 0 && (base.hash !== draft.baseHash || fileConflict) ? "base-changed" : void 0 : activeSkill(this.catalog(workspace), draft.skillName) !== void 0 ? "target-exists" : void 0;
+			const now = this.clock().getTime();
+			const evals = draft.runIds.length === 0 ? void 0 : this.store.evals();
+			const runs = evals === void 0 ? [] : draft.runIds.flatMap((runId) => {
+				const run = evals.runs.find((candidate) => candidate.id === runId);
 				return run === void 0 ? [] : [staleRun(run, now)];
-			})
-		};
+			});
+			return {
+				draft,
+				...conflict === void 0 ? {} : { conflict },
+				...original === void 0 ? {} : { resolution: original.resolution },
+				...baseDoc === void 0 ? {} : { base: baseDoc },
+				...Object.keys(baseFileContents).length === 0 ? {} : { baseFileContents },
+				runs
+			};
+		});
 	}
 	reviews(filter = {}) {
 		const reviews = this.store.ledger().reviews;
 		return (filter.sessionId === void 0 ? reviews : reviews.filter((review) => review.sessionId === filter.sessionId)).slice(0, Math.max(1, Math.min(200, filter.limit ?? 50)));
 	}
-	/** What a draft or a case derivation needs, gathered once. */
 	evidencePack(workspace, input) {
-		const ledger = this.store.ledger();
-		const evals = this.store.evals();
-		const catalog = this.catalog(workspace);
-		const prior = input.draftId === void 0 ? void 0 : ledger.drafts.find((candidate) => candidate.id === input.draftId);
-		if (input.draftId !== void 0 && prior === void 0) throw new Error("draft not found: " + input.draftId);
-		if (prior !== void 0 && input.suggestionId !== void 0 && prior.suggestionId !== input.suggestionId) throw new Error("draft is for another suggestion");
-		const suggestion = input.suggestionId === void 0 ? void 0 : ledger.suggestions.find((candidate) => candidate.id === input.suggestionId);
-		if (input.suggestionId !== void 0 && suggestion === void 0) throw new Error("suggestion not found: " + input.suggestionId);
-		const skillName = prior?.skillName ?? suggestion?.skillName ?? input.skill;
-		if (skillName === void 0 || !isSkillName(skillName)) throw new Error("a skill name or a suggestion is required");
-		const loaded = prior?.action === "update" ? this.requireOriginal(this.draftOriginal(ledger, prior)) : suggestion?.action === "update" ? this.requireOriginal(this.suggestionOriginal(ledger, suggestion)) : activeSkill(catalog, skillName);
-		const action = loaded === void 0 ? "create" : "update";
-		const references = suggestion?.evidence ?? ledger.trajectories.filter((entry) => entry.stats.skills.includes(skillName) || entry.suggestionIds.some((id) => ledger.suggestions.find((candidate) => candidate.id === id)?.skillName === skillName)).slice(0, 3).map((entry) => ({
-			trajectoryId: entry.id,
-			steps: []
-		}));
-		const excerpts = [];
-		for (const reference of references.slice(-4)) {
-			let trajectory;
-			try {
-				trajectory = this.store.trajectory(reference.trajectoryId);
-			} catch {
-				continue;
+		return this.withCatalog(() => {
+			const ledger = this.store.ledger();
+			const evals = this.store.evals();
+			const catalog = this.catalog(workspace);
+			const prior = input.draftId === void 0 ? void 0 : ledger.drafts.find((candidate) => candidate.id === input.draftId);
+			if (input.draftId !== void 0 && prior === void 0) throw new Error("draft not found: " + input.draftId);
+			if (prior !== void 0 && input.suggestionId !== void 0 && prior.suggestionId !== input.suggestionId) throw new Error("draft is for another suggestion");
+			const suggestion = input.suggestionId === void 0 ? void 0 : ledger.suggestions.find((candidate) => candidate.id === input.suggestionId);
+			if (input.suggestionId !== void 0 && suggestion === void 0) throw new Error("suggestion not found: " + input.suggestionId);
+			const rawSkillName = prior?.skillName ?? suggestion?.skillName ?? input.skill;
+			const skillName = rawSkillName === void 0 ? void 0 : activeSkill(catalog, rawSkillName) !== void 0 ? rawSkillName : this.resolveSkillName(rawSkillName, ledger);
+			if (skillName === void 0 || !isSkillName(skillName)) throw new Error("a skill name or a suggestion is required");
+			const loaded = prior?.action === "update" ? this.requireOriginal(this.draftOriginal(ledger, prior)) : suggestion?.action === "update" ? this.requireOriginal(this.suggestionOriginal(ledger, suggestion)) : activeSkill(catalog, skillName);
+			const action = loaded === void 0 ? "create" : "update";
+			let references = suggestion?.evidence;
+			if (references === void 0) {
+				const skillSuggestionIds = new Set(ledger.suggestions.filter((candidate) => candidate.skillName === skillName).map((candidate) => candidate.id));
+				references = ledger.trajectories.filter((entry) => entry.stats.skills.includes(skillName) || entry.suggestionIds.some((id) => skillSuggestionIds.has(id))).slice(0, 3).map((entry) => ({
+					trajectoryId: entry.id,
+					steps: []
+				}));
 			}
-			const wanted = new Set(reference.steps);
-			const keep = wanted.size === 0 ? trajectory.steps : trajectory.steps.filter((step) => [...wanted].some((index) => Math.abs(index - step.index) <= 1));
-			excerpts.push({
-				trajectoryId: trajectory.id,
-				...trajectory.sessionTitle === void 0 ? {} : { sessionTitle: trajectory.sessionTitle },
-				steps: keep.slice(0, 60),
-				annotations: trajectory.annotations.filter((annotation) => keep.some((step) => step.index === annotation.step))
-			});
-		}
-		const cases = evals.cases.filter((entry) => entry.skillName === skillName && entry.enabled);
-		const lastRun = loaded === void 0 ? void 0 : evals.runs.find((run) => run.skillName === skillName && run.status === "completed" && run.target.kind === "current" && run.target.hash === loaded.hash);
-		return {
-			skillName,
-			action,
-			...suggestion === void 0 ? {} : { suggestion },
-			...loaded === void 0 ? {} : { skill: readSkillDocument(loaded) },
-			excerpts,
-			cases,
-			...lastRun === void 0 ? {} : { lastRun },
-			catalog: catalog.skills.filter((skill) => skill.shadowedBy === void 0).slice(0, 80).map((skill) => ({
-				name: skill.name,
-				description: clip(skill.description, 200),
-				root: skill.root
-			})),
-			drafts: ledger.drafts.filter((draft) => draft.skillName === skillName && (loaded === void 0 ? draft.action === "create" : this.draftOriginal(ledger, draft).skill?.path === loaded.path)).slice(0, 3)
-		};
+			const excerpts = [];
+			for (const reference of references.slice(-4)) {
+				let trajectory;
+				try {
+					trajectory = this.store.trajectory(reference.trajectoryId, ledger);
+				} catch {
+					continue;
+				}
+				const wanted = new Set(reference.steps);
+				const keep = wanted.size === 0 ? trajectory.steps : trajectory.steps.filter((step) => [...wanted].some((index) => Math.abs(index - step.index) <= 1));
+				excerpts.push({
+					trajectoryId: trajectory.id,
+					...trajectory.sessionTitle === void 0 ? {} : { sessionTitle: trajectory.sessionTitle },
+					steps: keep.slice(0, 60),
+					annotations: trajectory.annotations.filter((annotation) => keep.some((step) => step.index === annotation.step))
+				});
+			}
+			const cases = evals.cases.filter((entry) => entry.skillName === skillName && entry.enabled);
+			const lastRun = loaded === void 0 ? void 0 : evals.runs.find((run) => run.skillName === skillName && run.status === "completed" && run.target.kind === "current" && run.target.hash === loaded.hash);
+			return {
+				skillName,
+				action,
+				...suggestion === void 0 ? {} : { suggestion },
+				...loaded === void 0 ? {} : { skill: readSkillDocument(loaded) },
+				excerpts,
+				cases,
+				...lastRun === void 0 ? {} : { lastRun },
+				catalog: catalog.skills.filter((skill) => skill.shadowedBy === void 0).slice(0, 80).map((skill) => ({
+					name: skill.name,
+					description: clip(skill.description, 200),
+					root: skill.root
+				})),
+				drafts: ledger.drafts.filter((draft) => draft.skillName === skillName && (loaded === void 0 ? draft.action === "create" : this.draftOriginal(ledger, draft).skill?.path === loaded.path)).slice(0, 3)
+			};
+		});
 	}
-	/** Bump the ledger generation, so the revision moves with every write. */
-	touch() {
-		this.store.saveLedger(this.store.ledger());
-	}
-	recordVersion(ledger, skillKey, content, reason, previous, links = {}) {
+	recordVersion(ledger, skillKey, content, reason, previous, links = {}, bundles) {
 		const now = this.clock();
 		const existing = ledger.versions.filter((version) => version.skillKey === skillKey);
-		const make = (body, why, extra, offset) => {
+		const make = (body, why, extra, offset, bundleFiles) => {
 			const hash = sha256(body);
+			const baseId = `${(now.getTime() + offset).toString(36)}-${hash.slice(0, 8)}`;
+			let id = baseId;
+			let suffix = 1;
+			while (existing.some((entry) => entry.id === id)) id = `${baseId}-${suffix++}`;
 			const version = {
-				id: `${(now.getTime() + offset).toString(36)}-${hash.slice(0, 8)}`,
+				id,
 				skillKey,
 				hash,
 				bytes: Buffer.byteLength(body, "utf8"),
@@ -3527,13 +5004,14 @@ var SkillsService = class {
 				...extra
 			};
 			this.store.saveVersionContent(version, body);
+			if (bundleFiles !== void 0) this.store.saveVersionResources(version, bundleFiles);
 			ledger.versions.unshift(version);
 			return version;
 		};
-		if (existing.length === 0 && previous !== void 0 && sha256(previous) !== sha256(content)) make(previous, "original", {}, 0);
-		const version = make(content, reason, links, 1);
+		if (previous !== void 0 && (bundles?.previous !== void 0 || existing.length === 0 && sha256(previous) !== sha256(content))) make(previous, existing.length === 0 ? "original" : "edit", {}, 0, bundles?.previous);
+		const version = make(content, reason, links, 1, bundles?.current);
 		const forSkill = ledger.versions.filter((candidate) => candidate.skillKey === skillKey);
-		if (forSkill.length > 30) {
+		if (reason !== "rename" && reason !== "merge" && forSkill.length > 30) {
 			const removable = forSkill.filter((candidate) => candidate.reason !== "original").slice(29);
 			for (const old of removable) this.store.deleteVersionContent(old);
 			ledger.versions = ledger.versions.filter((candidate) => !removable.includes(candidate));
@@ -3545,22 +5023,503 @@ var SkillsService = class {
 		if (expectedHash === void 0 || sha256(current) !== expectedHash) throw new Error(`${skill.name} changed since it was read; reload it and try again`);
 		return current;
 	}
+	linkCustomSkill(catalog, root, directory, name) {
+		if (root !== "custom" || this.creation?.customLinks === void 0 || this.creation.customLinks.length === 0) return;
+		const linkType = process.platform === "win32" ? "junction" : "dir";
+		for (const targetKind of this.creation.customLinks) {
+			const targetRoot = catalog.roots.find((entry) => entry.kind === targetKind);
+			if (targetRoot === void 0) continue;
+			try {
+				if (existsSync(targetRoot.path) && lstatSync(targetRoot.path).isSymbolicLink()) continue;
+				const linkPath = join(targetRoot.path, name);
+				if (entryExists(linkPath) || entryExists(linkPath + ".md")) continue;
+				mkdirSync(targetRoot.path, { recursive: true });
+				symlinkSync(directory, linkPath, linkType);
+			} catch {
+				continue;
+			}
+		}
+		this.invalidateCatalog();
+	}
 	createSkill(workspace, input) {
 		return this.write(() => {
 			if (!isSkillName(input.name)) throw new Error("a skill name uses lowercase letters, digits and single hyphens (max 64)");
 			const catalog = this.catalog(workspace);
-			const root = input.root ?? DEFAULT_ROOT;
+			const root = input.root ?? this.defaultRoot(workspace);
 			if (!SKILL_ROOT_KINDS.includes(root)) throw new Error("unknown skill root: " + root);
 			requireWritableRoot(rootPath(catalog, root));
 			const directory = join(rootPath(catalog, root), input.name);
 			if (catalog.skills.some((skill) => skill.root === root && skill.name === input.name) || existsSync(directory) || existsSync(directory + ".md")) throw new Error(`${input.name} already exists in this root`);
 			const content = input.content?.trim() ? input.content : skillTemplate(input.name, input.description);
 			validateSkillContent(content, input.name);
-			writeFileAtomic(join(directory, "SKILL.md"), content);
+			this.writeSkillFile(join(directory, "SKILL.md"), content);
+			this.linkCustomSkill(catalog, root, directory, input.name);
 			const ledger = this.store.ledger();
+			this.clearAlias(ledger, input.name);
 			this.recordVersion(ledger, `${root}:${input.name}`, content, "create", void 0);
 			this.store.saveLedger(ledger);
 			return findSkill(this.catalog(workspace), `${root}:${input.name}`);
+		});
+	}
+	planRename(workspace, input) {
+		const newName = input.newName.trim();
+		if (!isSkillName(newName)) throw new Error("a skill name uses lowercase letters, digits and single hyphens (max 64)");
+		const catalog = this.catalog(workspace);
+		const skill = findSkill(catalog, input.key);
+		if (linkedSkill(skill.rootPath, skill.path)) throw new Error("Linked skills cannot be renamed; rename the original skill in its source repository or use a local copy.");
+		if (skill.readOnly === true) throw new Error("Read-only skills cannot be renamed.");
+		requireWritableRoot(skill.rootPath);
+		requireNoDiscoveryLinks(catalog, skill);
+		if (newName === skill.name) throw new Error("Choose a different name; this skill already has the same name.");
+		const toEntry = skill.layout === "bundle" ? join(skill.rootPath, newName) : join(skill.rootPath, `${newName}.md`);
+		const toPath = skill.layout === "bundle" ? join(toEntry, "SKILL.md") : toEntry;
+		const fromEntry = skill.layout === "bundle" ? dirname(skill.path) : skill.path;
+		if (catalog.skills.some((candidate) => candidate.root === skill.root && candidate.name === newName) || entryExists(join(skill.rootPath, newName)) || entryExists(join(skill.rootPath, `${newName}.md`))) throw new Error(`${newName} already exists in this root`);
+		const ledger = this.store.ledger();
+		const evals = this.store.evals();
+		const preferences = this.store.preferences();
+		const nowMs = this.clock().getTime();
+		if (ledger.suggestions.some((suggestion) => suggestion.status === "drafting" && (suggestion.skillKey === skill.key || suggestion.skillName === skill.name || suggestion.skillName === newName))) throw new Error("a draft is currently being written for this skill; wait for it to finish before renaming");
+		if (evals.runs.some((run) => staleRun(run, nowMs).status === "running" && (run.skillName === skill.name || run.skillName === newName || run.target.skillKey === skill.key))) throw new Error("a backtest is currently running for this skill; wait for it to finish before renaming");
+		const toKey = `${skill.root}:${newName}`;
+		const otherSameNameExists = catalog.skills.some((candidate) => candidate.key !== skill.key && candidate.name === skill.name);
+		const versions = ledger.versions.filter((version) => version.skillKey === skill.key);
+		const suggestions = ledger.suggestions.filter((suggestion) => sameSuggestionSkill(ledger, suggestion, catalog, skill) || !otherSameNameExists && suggestion.skillKey === void 0 && suggestion.skillName === skill.name);
+		const drafts = ledger.drafts.filter((draft) => draft.baseKey === skill.key && (draft.origin === void 0 || resolve(draft.origin.path) === resolve(skill.path)) || !otherSameNameExists && draft.action === "create" && draft.skillName === skill.name);
+		const cases = otherSameNameExists ? [] : evals.cases.filter((entry) => entry.skillName === skill.name);
+		if (cases.length + evals.cases.filter((entry) => entry.skillName === newName).length > 40) throw new Error(`a skill keeps at most 40 cases`);
+		const runs = evals.runs.filter((run) => run.target.skillKey === skill.key || !otherSameNameExists && run.skillName === skill.name);
+		const installs = ledger.installs.filter((install) => install.skillKey === skill.key);
+		const hasPreference = !otherSameNameExists && Object.hasOwn(preferences.skillRunModels, skill.name);
+		const competing = catalog.skills.find((candidate) => candidate.name === newName && candidate.root !== skill.root);
+		const shadowWarning = competing === void 0 ? void 0 : SKILL_ROOT_RANK[competing.root] < SKILL_ROOT_RANK[skill.root] ? `${toKey} will be shadowed by ${competing.key}` : `${toKey} will shadow ${competing.key}`;
+		return {
+			catalog,
+			skill,
+			newName,
+			toKey,
+			fromEntry,
+			toEntry,
+			toPath,
+			otherSameNameExists,
+			ledger,
+			evals,
+			preferences,
+			versions,
+			suggestions,
+			drafts,
+			cases,
+			runs,
+			installs,
+			hasPreference,
+			preview: {
+				fromKey: skill.key,
+				toKey,
+				fromName: skill.name,
+				toName: newName,
+				fromPath: skill.path,
+				toPath,
+				versionDirectory: {
+					from: keyDirectory(skill.key),
+					to: keyDirectory(toKey)
+				},
+				affected: {
+					versions: versions.length,
+					suggestions: suggestions.length,
+					drafts: drafts.length,
+					cases: cases.length,
+					runs: runs.length,
+					installs: installs.length,
+					preferences: hasPreference ? 1 : 0
+				},
+				...shadowWarning === void 0 ? {} : { shadowWarning }
+			}
+		};
+	}
+	previewRenameSkill(workspace, input) {
+		return this.withCatalog(() => this.planRename(workspace, input).preview);
+	}
+	renameSkill(workspace, input) {
+		return this.write(() => {
+			const plan = this.planRename(workspace, input);
+			const { catalog, skill, newName, toKey, fromEntry, toEntry, toPath, otherSameNameExists, preview } = plan;
+			const previous = this.requireHash(skill, input.expectedHash);
+			const oldHash = sha256(previous);
+			const updatedContent = setFrontmatterKey(previous, "name", newName);
+			validateSkillContent(updatedContent, newName);
+			const newHash = sha256(updatedContent);
+			const priorVersions = new Set(plan.ledger.versions);
+			const beforeEvals = structuredClone(plan.evals);
+			const beforePreferences = structuredClone(plan.preferences);
+			const ledger = plan.ledger;
+			const evals = plan.evals;
+			const preferences = plan.preferences;
+			const newOrigin = {
+				path: toPath,
+				...skill.root.startsWith("project-") && catalog.projectRoot !== void 0 ? { workspace: catalog.projectRoot } : {}
+			};
+			const rewrittenDraftContents = /* @__PURE__ */ new Map();
+			for (const draft of plan.drafts) {
+				if (draft.status !== "ready") continue;
+				const rewritten = setFrontmatterKey(draft.content, "name", newName);
+				validateSkillContent(rewritten, newName);
+				rewrittenDraftContents.set(draft.id, rewritten);
+			}
+			const nowIso = this.clock().toISOString();
+			let movedOnDisk = false;
+			let wroteSkill = false;
+			let versionMigration;
+			let savedEvals = false;
+			let savedPreferences = false;
+			try {
+				moveInto(fromEntry, toEntry);
+				movedOnDisk = true;
+				writeFileAtomic(toPath, updatedContent);
+				wroteSkill = true;
+				this.invalidateCatalog();
+				versionMigration = this.store.migrateVersionFiles(plan.versions, skill.key, toKey, plan.runs);
+				for (const version of plan.versions) {
+					version.archivedName ??= skill.name;
+					version.skillKey = toKey;
+				}
+				for (const suggestion of plan.suggestions) {
+					suggestion.skillName = newName;
+					if (suggestion.skillKey === skill.key) {
+						suggestion.skillKey = toKey;
+						suggestion.origin = newOrigin;
+						if (suggestion.skillFileHash === oldHash) suggestion.skillFileHash = newHash;
+					}
+					suggestion.updatedAt = nowIso;
+				}
+				for (const draft of plan.drafts) {
+					draft.skillName = newName;
+					if (draft.baseKey === skill.key) {
+						draft.baseKey = toKey;
+						draft.origin = newOrigin;
+						if (draft.baseHash === oldHash) draft.baseHash = newHash;
+					}
+					const rewritten = rewrittenDraftContents.get(draft.id);
+					if (rewritten !== void 0) draft.content = rewritten;
+					draft.updatedAt = nowIso;
+				}
+				for (const install of plan.installs) {
+					install.skillKey = toKey;
+					install.name = newName;
+					if (install.hash === oldHash) install.hash = newHash;
+				}
+				for (const entry of plan.cases) {
+					entry.skillName = newName;
+					entry.updatedAt = nowIso;
+				}
+				for (const run of plan.runs) {
+					run.skillName = newName;
+					if (run.target.skillKey === skill.key) run.target.skillKey = toKey;
+				}
+				if (plan.hasPreference) {
+					if (!Object.hasOwn(preferences.skillRunModels, newName)) preferences.skillRunModels[newName] = preferences.skillRunModels[skill.name];
+					delete preferences.skillRunModels[skill.name];
+				}
+				if (!otherSameNameExists) this.recordAlias(ledger, skill.name, newName);
+				else this.clearAlias(ledger, newName);
+				this.recordVersion(ledger, toKey, updatedContent, "rename", plan.versions.length === 0 ? previous : void 0, { note: skill.name });
+				if (plan.versions.length === 0) {
+					const original = ledger.versions.find((version) => !priorVersions.has(version) && version.reason === "original");
+					if (original !== void 0) original.archivedName ??= skill.name;
+				}
+				if (plan.cases.length > 0 || plan.runs.length > 0) {
+					this.store.writeEvals(evals);
+					savedEvals = true;
+				}
+				if (plan.hasPreference) {
+					this.store.savePreferences(preferences);
+					savedPreferences = true;
+				}
+				this.store.saveLedger(ledger);
+			} catch (error) {
+				if (savedPreferences) try {
+					this.store.savePreferences(beforePreferences);
+				} catch {}
+				if (savedEvals) try {
+					this.store.writeEvals(beforeEvals);
+				} catch {}
+				for (const version of ledger.versions) if (!priorVersions.has(version)) try {
+					this.store.deleteVersionContent(version);
+				} catch {}
+				versionMigration?.rollback();
+				if (wroteSkill) try {
+					writeFileAtomic(toPath, previous);
+				} catch {}
+				if (movedOnDisk) try {
+					moveInto(toEntry, fromEntry);
+				} catch {}
+				this.invalidateCatalog();
+				throw error;
+			}
+			return {
+				skill: findSkill(this.catalog(workspace), toKey),
+				preview
+			};
+		});
+	}
+	planMerge(workspace, input) {
+		const sourceKeys = [...new Set(input.sourceKeys.map((key) => key.trim()).filter(Boolean))];
+		if (sourceKeys.length === 0) throw new Error("select at least one skill to merge");
+		if (sourceKeys.length > 20) throw new Error("at most 20 skills can be merged at once");
+		if (sourceKeys.includes(input.targetKey)) throw new Error("the survivor skill cannot also be in the absorbed list");
+		const catalog = this.catalog(workspace);
+		const target = findSkill(catalog, input.targetKey);
+		const sources = sourceKeys.map((key) => findSkill(catalog, key));
+		const ledger = this.store.ledger();
+		const evals = this.store.evals();
+		const preferences = this.store.preferences();
+		const nowMs = this.clock().getTime();
+		const involved = [target, ...sources];
+		const installedKeys = new Set(ledger.installs.map((install) => install.skillKey));
+		for (const item of involved) {
+			if (linkedSkill(item.rootPath, item.path)) throw new Error(`Linked skill "${item.name}" cannot be merged; merge local skills only.`);
+			if (item.readOnly === true) throw new Error(`Read-only skill "${item.name}" cannot be merged.`);
+			requireWritableRoot(item.rootPath);
+			if (item !== target) requireNoDiscoveryLinks(catalog, item);
+			if (installedKeys.has(item.key)) throw new Error(`Market-installed skill "${item.name}" cannot be merged; merge local skills only.`);
+		}
+		const involvedKeys = new Set(involved.map((item) => item.key));
+		const involvedNames = new Set(involved.map((item) => item.name));
+		if (ledger.suggestions.some((suggestion) => suggestion.status === "drafting" && (suggestion.skillKey !== void 0 && involvedKeys.has(suggestion.skillKey) || involvedNames.has(suggestion.skillName)))) throw new Error("a draft is currently being written for one of the selected skills; wait for it to finish before merging");
+		if (evals.runs.some((run) => staleRun(run, nowMs).status === "running" && (involvedNames.has(run.skillName) || run.target.skillKey !== void 0 && involvedKeys.has(run.target.skillKey)))) throw new Error("a backtest is currently running for one of the selected skills; wait for it to finish before merging");
+		const sourceKeySet = new Set(sourceKeys);
+		const nonSourceNames = /* @__PURE__ */ new Set();
+		for (const candidate of catalog.skills) if (!sourceKeySet.has(candidate.key)) nonSourceNames.add(candidate.name);
+		const sourceNamesWithoutSurvivorCopy = new Set(sources.filter((source) => !nonSourceNames.has(source.name)).map((source) => source.name));
+		const versionsBySource = /* @__PURE__ */ new Map();
+		for (const source of sources) versionsBySource.set(source.key, []);
+		let totalVersions = 0;
+		for (const version of ledger.versions) {
+			const list = versionsBySource.get(version.skillKey);
+			if (list !== void 0) {
+				list.push(version);
+				totalVersions += 1;
+			}
+		}
+		const targetOpen = ledger.suggestions.find((suggestion) => OPEN_STATUSES.has(suggestion.status) && sameSuggestionSkill(ledger, suggestion, catalog, target));
+		const sourceSuggestions = ledger.suggestions.filter((suggestion) => sources.some((source) => sameSuggestionSkill(ledger, suggestion, catalog, source)) || suggestion.skillKey === void 0 && sourceNamesWithoutSurvivorCopy.has(suggestion.skillName));
+		const openSourceSuggestions = sourceSuggestions.filter((suggestion) => OPEN_STATUSES.has(suggestion.status));
+		const mergedSuggestions = targetOpen !== void 0 ? openSourceSuggestions.length : Math.max(0, openSourceSuggestions.length - 1);
+		const sourceDrafts = ledger.drafts.filter((draft) => sources.some((source) => draft.baseKey === source.key && (draft.origin === void 0 || resolve(draft.origin.path) === resolve(source.path))) || draft.action === "create" && sourceNamesWithoutSurvivorCopy.has(draft.skillName));
+		const discardedDrafts = sourceDrafts.filter((draft) => draft.status === "ready").length;
+		const targetCases = evals.cases.filter((entry) => entry.skillName === target.name);
+		const caseKeys = new Set(targetCases.map(mergeCaseKey));
+		const usedCases = new Set(evals.runs.flatMap((run) => run.caseIds));
+		const migratedCases = [];
+		const deduplicatedCases = [];
+		for (const entry of evals.cases) {
+			if (!sourceNamesWithoutSurvivorCopy.has(entry.skillName)) continue;
+			const key = mergeCaseKey(entry);
+			if (caseKeys.has(key) && entry.origin.kind === "manual" && !usedCases.has(entry.id)) deduplicatedCases.push(entry);
+			else {
+				migratedCases.push(entry);
+				caseKeys.add(key);
+			}
+		}
+		if (targetCases.length + migratedCases.length > 40) throw new Error(`a skill keeps at most 40 cases`);
+		const migratedRuns = evals.runs.filter((run) => run.target.skillKey !== void 0 && sourceKeySet.has(run.target.skillKey) || sourceNamesWithoutSurvivorCopy.has(run.skillName));
+		return {
+			catalog,
+			target,
+			sources,
+			ledger,
+			evals,
+			preferences,
+			sourceKeySet,
+			sourceNamesWithoutSurvivorCopy,
+			versionsBySource,
+			targetOpen,
+			sourceSuggestions,
+			openSourceSuggestions,
+			sourceDrafts,
+			migratedCases,
+			deduplicatedCases,
+			migratedRuns,
+			preview: {
+				targetKey: target.key,
+				targetName: target.name,
+				targetPath: target.path,
+				sources: sources.map((source) => ({
+					key: source.key,
+					name: source.name,
+					path: source.path,
+					layout: source.layout,
+					hash: source.hash
+				})),
+				affected: {
+					versions: totalVersions,
+					suggestions: openSourceSuggestions.length,
+					mergedSuggestions,
+					discardedDrafts,
+					cases: migratedCases.length,
+					deduplicatedCases: deduplicatedCases.length,
+					runs: migratedRuns.length
+				}
+			}
+		};
+	}
+	previewMergeSkills(workspace, input) {
+		return this.withCatalog(() => this.planMerge(workspace, input).preview);
+	}
+	mergeSkills(workspace, input) {
+		return this.write(() => {
+			const plan = this.planMerge(workspace, input);
+			const { catalog, target, sources, preview } = plan;
+			const previousSurvivor = this.requireHash(target, input.expectedHashes[target.key]);
+			for (const source of sources) this.requireHash(source, input.expectedHashes[source.key]);
+			const nextSurvivorContent = input.content !== void 0 ? input.content : previousSurvivor;
+			if (input.content !== void 0) validateSkillContent(nextSurvivorContent, target.name);
+			const newSurvivorHash = sha256(nextSurvivorContent);
+			const priorVersions = new Set(plan.ledger.versions);
+			const beforeEvals = structuredClone(plan.evals);
+			const beforePreferences = structuredClone(plan.preferences);
+			const ledger = plan.ledger;
+			const evals = plan.evals;
+			const preferences = plan.preferences;
+			const nowIso = this.clock().toISOString();
+			const targetOrigin = skillOrigin(catalog, target);
+			const trashedRecords = [];
+			const versionMigrations = [];
+			let wroteSurvivor = false;
+			let savedEvals = false;
+			let savedPreferences = false;
+			let preferencesChanged = false;
+			try {
+				if (input.content !== void 0 && nextSurvivorContent !== previousSurvivor) {
+					writeFileAtomic(target.path, nextSurvivorContent);
+					wroteSurvivor = true;
+				}
+				for (const source of sources) {
+					const entryPath = source.layout === "bundle" ? dirname(source.path) : source.path;
+					const trashedTo = this.store.trash(entryPath, source.name, {
+						...this.trashOrigin(source, catalog),
+						mergedInto: target.name,
+						mergedIntoKey: target.key
+					});
+					trashedRecords.push({
+						key: source.key,
+						name: source.name,
+						from: entryPath,
+						trashedTo
+					});
+				}
+				this.invalidateCatalog();
+				const note = sources.map((source) => source.name).join(", ");
+				this.recordVersion(ledger, target.key, nextSurvivorContent, "merge", wroteSurvivor ? previousSurvivor : void 0, { note });
+				let survivorHasOriginal = ledger.versions.some((version) => version.skillKey === target.key && version.reason === "original");
+				for (const source of sources) {
+					const list = plan.versionsBySource.get(source.key) ?? [];
+					if (list.length === 0) continue;
+					versionMigrations.push(this.store.migrateVersionFiles(list, source.key, target.key, plan.migratedRuns));
+					for (const version of list) {
+						version.archivedName ??= source.name;
+						version.skillKey = target.key;
+						if (version.reason === "original") {
+							if (survivorHasOriginal) {
+								version.reason = "edit";
+								version.note = version.note === void 0 ? `${source.name} (original)` : `${source.name}: ${version.note}`;
+							} else survivorHasOriginal = true;
+						} else version.note = version.note === void 0 ? source.name : `${source.name}: ${version.note}`;
+					}
+				}
+				for (const draft of plan.sourceDrafts) {
+					if (draft.status === "ready") draft.status = "discarded";
+					draft.skillName = target.name;
+					if (draft.baseKey !== void 0 && plan.sourceKeySet.has(draft.baseKey)) {
+						draft.baseKey = target.key;
+						draft.origin = targetOrigin;
+					}
+					draft.updatedAt = nowIso;
+				}
+				let survivorOpen = plan.targetOpen;
+				for (const suggestion of plan.openSourceSuggestions) if (survivorOpen === void 0) {
+					suggestion.skillName = target.name;
+					suggestion.skillKey = target.key;
+					suggestion.action = "update";
+					suggestion.origin = targetOrigin;
+					suggestion.skillFileHash = newSurvivorHash;
+					if (suggestion.status === "review") {
+						suggestion.status = "pending";
+						delete suggestion.draftId;
+					}
+					suggestion.updatedAt = nowIso;
+					survivorOpen = suggestion;
+				} else {
+					survivorOpen.evidence = mergeEvidenceReferences(survivorOpen.evidence, suggestion.evidence);
+					survivorOpen.signals = [.../* @__PURE__ */ new Set([...survivorOpen.signals, ...suggestion.signals])];
+					survivorOpen.confidence = Math.max(survivorOpen.confidence, suggestion.confidence);
+					if (survivorOpen.skillFileHash === sha256(previousSurvivor)) survivorOpen.skillFileHash = newSurvivorHash;
+					survivorOpen.updatedAt = nowIso;
+					suggestion.status = "dismissed";
+					suggestion.skillName = target.name;
+					if (suggestion.skillKey !== void 0 && plan.sourceKeySet.has(suggestion.skillKey)) suggestion.skillKey = target.key;
+					suggestion.updatedAt = nowIso;
+				}
+				for (const suggestion of plan.sourceSuggestions) {
+					if (OPEN_STATUSES.has(suggestion.status)) continue;
+					suggestion.skillName = target.name;
+					if (suggestion.skillKey !== void 0 && plan.sourceKeySet.has(suggestion.skillKey)) suggestion.skillKey = target.key;
+				}
+				const droppedCaseIds = new Set(plan.deduplicatedCases.map((entry) => entry.id));
+				if (droppedCaseIds.size > 0) evals.cases = evals.cases.filter((entry) => !droppedCaseIds.has(entry.id));
+				for (const entry of plan.migratedCases) {
+					entry.skillName = target.name;
+					entry.updatedAt = nowIso;
+				}
+				for (const run of plan.migratedRuns) {
+					run.skillName = target.name;
+					if (run.target.skillKey !== void 0 && plan.sourceKeySet.has(run.target.skillKey)) run.target.skillKey = target.key;
+				}
+				for (const sourceName of plan.sourceNamesWithoutSurvivorCopy) {
+					if (!Object.hasOwn(preferences.skillRunModels, sourceName)) continue;
+					if (!Object.hasOwn(preferences.skillRunModels, target.name)) preferences.skillRunModels[target.name] = preferences.skillRunModels[sourceName];
+					delete preferences.skillRunModels[sourceName];
+					preferencesChanged = true;
+				}
+				for (const sourceName of plan.sourceNamesWithoutSurvivorCopy) this.recordAlias(ledger, sourceName, target.name);
+				this.clearAlias(ledger, target.name);
+				if (plan.migratedCases.length > 0 || plan.deduplicatedCases.length > 0 || plan.migratedRuns.length > 0) {
+					this.store.writeEvals(evals);
+					savedEvals = true;
+				}
+				if (preferencesChanged) {
+					this.store.savePreferences(preferences);
+					savedPreferences = true;
+				}
+				this.store.saveLedger(ledger);
+			} catch (error) {
+				if (savedPreferences) try {
+					this.store.savePreferences(beforePreferences);
+				} catch {}
+				if (savedEvals) try {
+					this.store.writeEvals(beforeEvals);
+				} catch {}
+				for (const version of ledger.versions) if (!priorVersions.has(version)) try {
+					this.store.deleteVersionContent(version);
+				} catch {}
+				for (const migration of [...versionMigrations].reverse()) migration.rollback();
+				if (wroteSurvivor) try {
+					writeFileAtomic(target.path, previousSurvivor);
+				} catch {}
+				for (const trashed of [...trashedRecords].reverse()) try {
+					this.store.untrash(trashed.trashedTo, trashed.from);
+				} catch {}
+				this.invalidateCatalog();
+				throw error;
+			}
+			return {
+				skill: findSkill(this.catalog(workspace), target.key),
+				trashed: trashedRecords.map(({ key, name, trashedTo }) => ({
+					key,
+					name,
+					trashedTo
+				})),
+				preview
+			};
 		});
 	}
 	saveSkill(workspace, input) {
@@ -3572,7 +5531,7 @@ var SkillsService = class {
 				path
 			}, input.expectedHash);
 			validateSkillContent(input.content, skill.name);
-			writeFileAtomic(path, input.content);
+			this.writeSkillFile(path, input.content);
 			const ledger = this.store.ledger();
 			this.recordVersion(ledger, skill.key, input.content, "edit", previous);
 			this.store.saveLedger(ledger);
@@ -3592,7 +5551,7 @@ var SkillsService = class {
 				userInvocable: input.userInvocable
 			});
 			validateSkillContent(content, skill.name);
-			writeFileAtomic(path, content);
+			this.writeSkillFile(path, content);
 			const ledger = this.store.ledger();
 			this.recordVersion(ledger, skill.key, content, "invocation", previous);
 			this.store.saveLedger(ledger);
@@ -3601,12 +5560,14 @@ var SkillsService = class {
 	}
 	deleteSkill(workspace, input) {
 		return this.write(() => {
-			const skill = findSkill(this.catalog(workspace), input.key);
+			const catalog = this.catalog(workspace);
+			const skill = findSkill(catalog, input.key);
 			const previous = this.requireHash(skill, input.expectedHash);
 			const ledger = this.store.ledger();
 			if (ledger.versions.every((version) => version.skillKey !== skill.key)) this.recordVersion(ledger, skill.key, previous, "original", void 0);
 			const path = skill.layout === "bundle" ? dirname(skill.path) : skill.path;
-			const trashedTo = this.store.trash(path, skill.name, this.trashOrigin(skill, this.catalog(workspace)));
+			const trashedTo = this.store.trash(path, skill.name, this.trashOrigin(skill, catalog));
+			this.invalidateCatalog();
 			const now = this.clock().toISOString();
 			for (const suggestion of ledger.suggestions) if (suggestion.skillKey === skill.key && suggestion.action === "update" && OPEN_STATUSES.has(suggestion.status)) {
 				suggestion.status = "invalidated";
@@ -3616,7 +5577,6 @@ var SkillsService = class {
 			return { trashedTo };
 		});
 	}
-	/** Skills removed and waiting in the Trash, newest first. */
 	trashItems() {
 		return this.store.trashEntries();
 	}
@@ -3670,16 +5630,17 @@ var SkillsService = class {
 		};
 	}
 	previewTrashRestore(workspace, input) {
-		const target = this.trashTarget(workspace, input);
-		return {
-			name: target.name,
-			roots: target.roots,
-			needsRoot: target.destination === void 0,
-			...target.destination === void 0 ? {} : { path: target.destination.path },
-			...target.destination?.conflict === void 0 ? {} : { conflict: { hash: target.destination.conflict.hash } }
-		};
+		return this.withCatalog(() => {
+			const target = this.trashTarget(workspace, input);
+			return {
+				name: target.name,
+				roots: target.roots,
+				needsRoot: target.destination === void 0,
+				...target.destination === void 0 ? {} : { path: target.destination.path },
+				...target.destination?.conflict === void 0 ? {} : { conflict: { hash: target.destination.conflict.hash } }
+			};
+		});
 	}
-	/** Restore to the recorded origin, or an explicitly selected root; replacement preserves its predecessor. */
 	restoreTrash(workspace, input) {
 		return this.write(() => {
 			const { entry, name, destination } = this.trashTarget(workspace, input);
@@ -3699,10 +5660,13 @@ var SkillsService = class {
 				if (displaced !== void 0 && !existsSync(conflictPath)) try {
 					renameSync(displaced, conflictPath);
 				} catch {}
+				this.invalidateCatalog();
 				throw error;
 			}
+			this.invalidateCatalog();
 			const key = `${root}:${name}`;
 			const ledger = this.store.ledger();
+			this.clearAlias(ledger, name);
 			try {
 				content ??= readFileSync(entry.kind === "file" ? path : join(path, "SKILL.md"), "utf8");
 			} catch {}
@@ -3714,7 +5678,6 @@ var SkillsService = class {
 			};
 		});
 	}
-	/** Delete a Trash entry for good. */
 	purgeTrash(input) {
 		return this.write(() => {
 			const entry = this.store.trashEntry(input.id);
@@ -3723,7 +5686,6 @@ var SkillsService = class {
 			return { purged: entry.id };
 		});
 	}
-	/** Delete everything waiting in the Trash for good, and say how much went. */
 	emptyTrash() {
 		return this.write(() => {
 			const entries = this.store.trashEntries();
@@ -3732,7 +5694,6 @@ var SkillsService = class {
 			return { purged: entries.length };
 		});
 	}
-	/** The model the user picked for drafts and backtests, if any. */
 	draftPreferences() {
 		const stored = this.store.preferences();
 		return {
@@ -3742,11 +5703,6 @@ var SkillsService = class {
 			skillRunModels: stored.skillRunModels
 		};
 	}
-	/**
-	* Record one picker change. `suggestionId` targets a single suggestion,
-	* `skillName` with `slot: 'run'` a single skill, and a null model clears the
-	* entry so the page falls back to following the task Agent again.
-	*/
 	setDraftPreference(input) {
 		return this.write(() => {
 			const preferences = this.store.preferences();
@@ -3776,10 +5732,24 @@ var SkillsService = class {
 			const ledger = this.store.ledger();
 			const version = ledger.versions.find((candidate) => candidate.skillKey === skill.key && candidate.id === input.versionId);
 			if (version === void 0) throw new Error("version not found: " + input.versionId);
-			const content = this.store.versionContent(version);
+			const archived = this.store.versionContent(version);
+			const content = version.archivedName === void 0 || version.archivedName === skill.name ? archived : setFrontmatterKey(archived, "name", skill.name);
 			validateSkillContent(content, skill.name);
-			writeFileAtomic(path, content);
-			this.recordVersion(ledger, skill.key, content, "restore", previous, { note: version.id });
+			const targetResources = skill.layout === "bundle" ? this.store.versionResources(version) : void 0;
+			const previousResources = skill.layout === "bundle" && targetResources !== void 0 ? snapshotBundleFiles(dirname(path), snapshotScope(targetResources)) : void 0;
+			let bundleApplied;
+			if (targetResources !== void 0 && skill.layout === "bundle") bundleApplied = restoreBundleFiles(dirname(path), targetResources, previousResources);
+			try {
+				this.writeSkillFile(path, content);
+			} catch (error) {
+				bundleApplied?.rollback();
+				this.invalidateCatalog();
+				throw error;
+			}
+			this.recordVersion(ledger, skill.key, content, "restore", previous, { note: version.id }, targetResources === void 0 ? void 0 : {
+				...previousResources === void 0 ? {} : { previous: previousResources },
+				current: bundleApplied.snapshot
+			});
 			this.store.saveLedger(ledger);
 			return findSkill(this.catalog(workspace), skill.key);
 		});
@@ -3808,7 +5778,6 @@ var SkillsService = class {
 			return suggestion;
 		});
 	}
-	/** Remove a suggestion for good, together with any draft it produced and its model pick. */
 	deleteSuggestion(id) {
 		return this.write(() => {
 			const ledger = this.store.ledger();
@@ -3827,7 +5796,6 @@ var SkillsService = class {
 			return { deleted: id };
 		});
 	}
-	/** The Host marks a suggestion `drafting` before a task Agent writes, and back to `pending` if it fails. */
 	suggestionStatus(input) {
 		return this.withSuggestion(input.id, (suggestion, ledger) => {
 			input.signal?.throwIfAborted();
@@ -3847,7 +5815,7 @@ var SkillsService = class {
 	requireExpectedDraft(ledger, suggestion, expected) {
 		if (expected === void 0) return;
 		const current = ledger.drafts.find((draft) => draft.id === suggestion?.draftId);
-		if (!(expected === null ? suggestion !== void 0 && suggestion.draftId === void 0 : current?.id === expected.id && current.status === "ready" && sha256(current.content) === expected.hash)) throw new Error("The suggestion or draft changed while this draft was being generated; leave it for manual review");
+		if (!(expected === null ? suggestion !== void 0 && suggestion.draftId === void 0 : current?.id === expected.id && current.status === "ready" && sha256(skillDraftSignature(current)) === expected.hash)) throw new Error("The suggestion or draft changed while this draft was being generated; leave it for manual review");
 	}
 	recordAutoAdoption(id, input) {
 		return this.withSuggestion(id, (suggestion, ledger) => {
@@ -3867,7 +5835,7 @@ var SkillsService = class {
 		});
 	}
 	automaticIdentity(workspace, suggestion) {
-		const target = suggestion.action === "update" ? this.requireOriginal(this.suggestionOriginal(this.store.ledger(), suggestion)).path : join(rootPath(this.catalog(workspace), suggestion.targetRoot ?? DEFAULT_ROOT), suggestion.skillName, "SKILL.md");
+		const target = suggestion.action === "update" ? this.requireOriginal(this.suggestionOriginal(this.store.ledger(), suggestion)).path : join(rootPath(this.catalog(workspace), suggestion.targetRoot ?? this.defaultRoot(workspace)), suggestion.skillName, "SKILL.md");
 		return sha256(resolve(target));
 	}
 	budgetEntries(ledger) {
@@ -3949,7 +5917,7 @@ var SkillsService = class {
 			const entry = ledger.trajectories.find((candidate) => candidate.id === id);
 			if (entry === void 0) throw new Error("trajectory not found: " + id);
 			entry.pinned = pinned;
-			const trajectory = this.store.trajectory(id);
+			const trajectory = this.store.trajectory(id, ledger);
 			this.store.saveTrajectory({
 				...trajectory,
 				pinned
@@ -4005,7 +5973,6 @@ var SkillsService = class {
 			const entry = this.normalizeCase(input, existing, { kind: "manual" });
 			evals.cases = existing === void 0 ? [entry, ...evals.cases] : evals.cases.map((candidate) => candidate.id === entry.id ? entry : candidate);
 			this.store.saveEvals(evals);
-			this.touch();
 			return entry;
 		});
 	}
@@ -4015,11 +5982,9 @@ var SkillsService = class {
 			if (!evals.cases.some((entry) => entry.id === id)) throw new Error("case not found: " + id);
 			evals.cases = evals.cases.filter((entry) => entry.id !== id);
 			this.store.saveEvals(evals);
-			this.touch();
 			return { deleted: id };
 		});
 	}
-	/** Cases a task Agent derived from a trajectory; similar ones are skipped, not duplicated. */
 	addCases(input) {
 		return this.write(() => {
 			const evals = this.store.evals();
@@ -4048,7 +6013,7 @@ var SkillsService = class {
 				if (summary !== void 0) {
 					summary.caseIds = [...summary.caseIds, ...added.map((entry) => entry.id)];
 					try {
-						const trajectory = this.store.trajectory(input.trajectoryId);
+						const trajectory = this.store.trajectory(input.trajectoryId, ledger);
 						this.store.saveTrajectory({
 							...trajectory,
 							caseIds: summary.caseIds
@@ -4056,7 +6021,7 @@ var SkillsService = class {
 					} catch {}
 				}
 				this.store.saveLedger(ledger);
-			} else this.touch();
+			}
 			return {
 				added,
 				skipped
@@ -4082,6 +6047,15 @@ var SkillsService = class {
 			if (loaded !== void 0) requireWritableSkill(loaded, this.roots.allowLinkedUpdates);
 			if (input.expectedBaseHash !== void 0 && (loaded?.hash ?? null) !== input.expectedBaseHash) throw new Error("The skill changed while this draft was being generated; regenerate it from the current file");
 			const origin = loaded === void 0 ? void 0 : original?.origin ?? skillOrigin(catalog, loaded);
+			const baseDoc = loaded === void 0 ? void 0 : readSkillDocument(loaded);
+			const preparedFiles = prepareDraftFileChanges({
+				action: loaded === void 0 ? "create" : "update",
+				isFlatSkill: loaded?.layout === "flat",
+				skillContent: input.content,
+				...baseDoc === void 0 ? {} : { baseContent: baseDoc.content },
+				existingResources: baseDoc?.resourceFiles ?? [],
+				...input.files === void 0 ? {} : { files: input.files }
+			});
 			for (const draft of ledger.drafts) if (draft.status === "ready" && draft.skillName === input.skillName && draft.suggestionId === input.suggestionId && (loaded === void 0 ? draft.action === "create" : this.draftOriginal(ledger, draft).skill?.path === loaded.path)) {
 				draft.status = "discarded";
 				draft.updatedAt = now;
@@ -4091,12 +6065,14 @@ var SkillsService = class {
 				...input.suggestionId === void 0 ? {} : { suggestionId: input.suggestionId },
 				skillName: input.skillName,
 				action: loaded === void 0 ? "create" : "update",
-				...loaded === void 0 ? { targetRoot: input.targetRoot ?? suggestion?.targetRoot ?? DEFAULT_ROOT } : {
+				...loaded === void 0 ? { targetRoot: input.targetRoot ?? prior?.targetRoot ?? suggestion?.targetRoot ?? this.defaultRoot(workspace) } : {
 					baseKey: loaded.key,
 					baseHash: loaded.hash,
 					origin
 				},
 				content: input.content,
+				...preparedFiles.files === void 0 ? {} : { files: preparedFiles.files },
+				...preparedFiles.baseFileHashes === void 0 ? {} : { baseFileHashes: preparedFiles.baseFileHashes },
 				notes: clip(input.notes, 2e3),
 				changes: input.changes.map((change) => clip(change, 300)).filter(Boolean).slice(0, 12),
 				guidance: input.guidance.map((text) => clip(text, 2e3)).filter(Boolean).slice(-8),
@@ -4122,13 +6098,24 @@ var SkillsService = class {
 			const draft = ledger.drafts.find((candidate) => candidate.id === input.id);
 			if (draft === void 0 || draft.status !== "ready") throw new Error("only a draft waiting for review can be edited");
 			validateSkillContent(input.content, draft.skillName);
+			if (draft.files !== void 0 || extractConcreteBundleReferences(input.content).length > 0) {
+				const original = draft.action === "update" ? this.draftOriginal(ledger, draft).skill : void 0;
+				const baseDoc = original === void 0 ? void 0 : readSkillDocument(original);
+				prepareDraftFileChanges({
+					action: draft.action,
+					isFlatSkill: original?.layout === "flat",
+					skillContent: input.content,
+					...baseDoc === void 0 ? {} : { baseContent: baseDoc.content },
+					existingResources: baseDoc?.resourceFiles ?? [],
+					...draft.files === void 0 ? {} : { files: draft.files }
+				});
+			}
 			draft.content = input.content;
 			draft.updatedAt = this.clock().toISOString();
 			this.store.saveLedger(ledger);
 			return draft;
 		});
 	}
-	/** Adopt a draft; a new skill goes to `root` when given, else where the draft was meant to go. */
 	adoptDraft(workspace, id, input = {}) {
 		return this.write(() => {
 			const ledger = this.store.ledger();
@@ -4144,13 +6131,13 @@ var SkillsService = class {
 				const before = evals.runs.find((run) => run.id === proof.baselineRunId);
 				const after = evals.runs.find((run) => run.id === proof.draftRunId);
 				automaticResult = compareAutomaticSkillRuns(cases, before, after, casesHash);
-				if (suggestion?.status !== "review" || suggestion.draftId !== draft.id || Date.parse(suggestion.expiresAt) <= this.clock().getTime() || proof.draftHash !== sha256(draft.content) || casesHash !== proof.casesHash || before?.skillName !== draft.skillName || after?.skillName !== draft.skillName || !(Date.parse(before.startedAt) >= Date.parse(draft.createdAt)) || !(Date.parse(after.startedAt) >= Date.parse(draft.createdAt)) || after.target.kind !== "draft" || after.target.draftId !== draft.id || after.target.hash !== proof.draftHash || (draft.action === "update" ? before.target.kind !== "current" || before.target.hash !== draft.baseHash : before.target.kind !== "none") || automaticResult.outcome !== "not-worse") throw new Error("The draft, cases, or complete matching backtest results changed; automatic adoption requires manual review");
+				if (suggestion?.status !== "review" || suggestion.draftId !== draft.id || Date.parse(suggestion.expiresAt) <= this.clock().getTime() || proof.draftHash !== sha256(skillDraftSignature(draft)) || casesHash !== proof.casesHash || before?.skillName !== draft.skillName || after?.skillName !== draft.skillName || !(Date.parse(before.startedAt) >= Date.parse(draft.createdAt)) || !(Date.parse(after.startedAt) >= Date.parse(draft.createdAt)) || after.target.kind !== "draft" || after.target.draftId !== draft.id || after.target.hash !== proof.draftHash || (draft.action === "update" ? before.target.kind !== "current" || before.target.hash !== draft.baseHash : before.target.kind !== "none") || automaticResult.outcome !== "not-worse") throw new Error("The draft, cases, or complete matching backtest results changed; automatic adoption requires manual review");
 			}
 			if (input.automatic !== void 0) {
 				const suggestion = ledger.suggestions.find((entry) => entry.id === draft.suggestionId);
 				const identity = this.automaticIdentity(workspace, {
 					...suggestion,
-					targetRoot: input.root ?? draft.targetRoot ?? DEFAULT_ROOT
+					targetRoot: input.root ?? draft.targetRoot ?? this.defaultRoot(workspace)
 				});
 				if (input.automatic.reservationId !== void 0) {
 					const entry = this.budgetEntries(ledger).find((candidate) => candidate.id === input.automatic.reservationId);
@@ -4170,6 +6157,8 @@ var SkillsService = class {
 			let key;
 			let previous;
 			let updated;
+			let versionBundles;
+			const hasFileChanges = (draft.files?.length ?? 0) > 0;
 			if (draft.action === "update") {
 				const original = this.draftOriginal(ledger, draft);
 				const base = this.requireOriginal(original);
@@ -4178,11 +6167,28 @@ var SkillsService = class {
 					...base,
 					path
 				}, draft.baseHash);
-				writeFileAtomic(path, draft.content);
+				if (draft.baseFileHashes !== void 0) {
+					if (base.layout !== "bundle") throw new Error(`${base.name} supporting files changed since this draft was created; generate a new draft`);
+					for (const [relPath, expectedHash] of Object.entries(draft.baseFileHashes)) if (readBundleResourceState(dirname(path), relPath).hash !== expectedHash) throw new Error(`${base.name} (${relPath}) changed since it was read; generate a new draft`);
+				}
+				if (hasFileChanges && base.layout !== "bundle") throw new Error(`${base.name} is a single .md file and cannot adopt supporting files`);
+				let bundleApplied;
+				if (hasFileChanges) {
+					versionBundles = draftBundleSnapshots(dirname(path), draft.files);
+					bundleApplied = applyBundleFileChanges(dirname(path), draft.files);
+				}
+				try {
+					this.writeSkillFile(path, draft.content);
+				} catch (error) {
+					bundleApplied?.rollback();
+					this.invalidateCatalog();
+					throw error;
+				}
+				if (hasFileChanges) this.invalidateCatalog();
 				key = base.key;
 				updated = findSkill(this.catalog(original.origin?.workspace), key);
 			} else {
-				const root = input.root ?? draft.targetRoot ?? DEFAULT_ROOT;
+				const root = input.root ?? draft.targetRoot ?? this.defaultRoot(workspace);
 				if (activeSkill(catalog, draft.skillName) !== void 0) throw new Error(`${draft.skillName} exists now; draft it again as an update`);
 				const target = rootPath(catalog, root);
 				requireWritableRoot(target);
@@ -4193,14 +6199,35 @@ var SkillsService = class {
 				}
 				const directory = join(target, draft.skillName);
 				if (existsSync(directory) || existsSync(directory + ".md")) throw new Error(`${draft.skillName} already exists in this root`);
-				writeFileAtomic(join(directory, "SKILL.md"), draft.content);
+				const skillPath = join(directory, "SKILL.md");
+				this.writeSkillFile(skillPath, draft.content);
+				if (hasFileChanges) {
+					try {
+						applyBundleFileChanges(directory, draft.files);
+					} catch (error) {
+						rmSync(directory, {
+							recursive: true,
+							force: true
+						});
+						this.invalidateCatalog();
+						throw error;
+					}
+					this.invalidateCatalog();
+					versionBundles = { current: changedBundleSnapshot({
+						version: 1,
+						complete: true,
+						files: {}
+					}, draft.files) };
+				}
+				this.linkCustomSkill(catalog, root, directory, draft.skillName);
 				key = `${root}:${draft.skillName}`;
+				this.clearAlias(ledger, draft.skillName);
 			}
 			const now = this.clock().toISOString();
 			const version = this.recordVersion(ledger, key, draft.content, "evolution", previous, {
 				draftId: draft.id,
 				...draft.suggestionId === void 0 ? {} : { suggestionId: draft.suggestionId }
-			});
+			}, versionBundles);
 			draft.status = "adopted";
 			draft.updatedAt = now;
 			const suggestion = draft.suggestionId === void 0 ? void 0 : ledger.suggestions.find((candidate) => candidate.id === draft.suggestionId);
@@ -4249,7 +6276,6 @@ var SkillsService = class {
 			return draft;
 		});
 	}
-	/** Remove a draft for good; its suggestion goes back to `pending` so it can be drafted again. */
 	deleteDraft(id) {
 		return this.write(() => {
 			const ledger = this.store.ledger();
@@ -4269,10 +6295,6 @@ var SkillsService = class {
 			return { deleted: id };
 		});
 	}
-	/**
-	* Put suggestions whose draft write died with the previous Host back to
-	* `pending`, so the page stops showing them as "drafting" forever.
-	*/
 	reclaimOrphanDrafts() {
 		return this.write(() => {
 			const ledger = this.store.ledger();
@@ -4283,7 +6305,6 @@ var SkillsService = class {
 			return { reclaimed: Math.max(0, before - after) };
 		});
 	}
-	/** Persist terminal state so expired tasks cannot later revive themselves. */
 	reclaimStaleRuns() {
 		return this.write(() => {
 			const evals = this.store.evals();
@@ -4296,55 +6317,69 @@ var SkillsService = class {
 				run.error = "Backtest exceeded its 45 minute deadline; run it again.";
 				reclaimed++;
 			}
-			if (reclaimed > 0) {
-				this.store.saveEvals(evals);
-				this.touch();
-			}
+			if (reclaimed > 0) this.store.saveEvals(evals);
 			return { reclaimed };
 		});
 	}
-	/** The content a run tests, resolved from its target. */
 	targetContent(workspace, skillName, target) {
-		if (target.kind === "none") return { target: { kind: "none" } };
-		if (target.kind === "draft") {
-			const draft = this.store.ledger().drafts.find((candidate) => candidate.id === target.draftId);
-			if (draft === void 0 || draft.skillName !== skillName) throw new Error("draft not found for this skill");
-			return {
-				content: draft.content,
-				target: {
-					kind: "draft",
-					draftId: draft.id,
-					hash: sha256(draft.content)
+		return this.withCatalog(() => {
+			if (target.kind === "none") return { target: { kind: "none" } };
+			if (target.kind === "draft") {
+				const ledger = this.store.ledger();
+				const draft = ledger.drafts.find((candidate) => candidate.id === target.draftId);
+				if (draft === void 0 || draft.skillName !== skillName) throw new Error("draft not found for this skill");
+				const resourcesMap = {};
+				if (draft.action === "update") {
+					const base = this.draftOriginal(ledger, draft).skill;
+					if (base !== void 0) Object.assign(resourcesMap, bundleTextMap(readSkillDocument(base).resourceFiles ?? []));
 				}
-			};
-		}
-		if (target.kind === "version") {
-			const version = this.store.ledger().versions.find((candidate) => candidate.id === target.versionId);
-			if (version === void 0) throw new Error("version not found: " + target.versionId);
-			return {
-				content: this.store.versionContent(version),
-				target: {
-					kind: "version",
-					versionId: version.id,
-					skillKey: version.skillKey,
-					hash: version.hash
-				}
-			};
-		}
-		const draft = target.draftId === void 0 ? void 0 : this.store.ledger().drafts.find((candidate) => candidate.id === target.draftId && candidate.skillName === skillName);
-		if (target.draftId !== void 0 && draft === void 0) throw new Error("draft not found for this skill");
-		const loaded = draft === void 0 ? activeSkill(this.catalog(workspace), skillName) : this.requireOriginal(this.draftOriginal(this.store.ledger(), draft));
-		if (loaded === void 0) throw new Error(`${skillName} has no file to test; test a draft or no skill`);
-		const document = readSkillDocument(loaded);
-		return {
-			content: document.content,
-			target: {
-				kind: "current",
-				skillKey: loaded.key,
-				hash: document.hash,
-				...draft === void 0 ? {} : { draftId: draft.id }
+				for (const change of draft.files ?? []) if (change.action === "delete") delete resourcesMap[change.path];
+				else if (change.content !== void 0) resourcesMap[change.path] = change.content;
+				const resources = toResourceList(resourcesMap);
+				return {
+					content: draft.content,
+					...resources.length === 0 ? {} : { resources },
+					target: {
+						kind: "draft",
+						draftId: draft.id,
+						hash: sha256(skillDraftSignature(draft))
+					}
+				};
 			}
-		};
+			if (target.kind === "version") {
+				const version = this.store.ledger().versions.find((candidate) => candidate.id === target.versionId);
+				if (version === void 0) throw new Error("version not found: " + target.versionId);
+				const versionResources = this.store.versionResources(version);
+				const resources = versionResources === void 0 ? [] : snapshotResourcePreview(versionResources);
+				return {
+					content: this.store.versionContent(version),
+					...resources.length === 0 ? {} : { resources },
+					target: {
+						kind: "version",
+						versionId: version.id,
+						skillKey: version.skillKey,
+						hash: version.hash
+					}
+				};
+			}
+			const ledger = target.draftId === void 0 ? void 0 : this.store.ledger();
+			const draft = target.draftId === void 0 ? void 0 : ledger.drafts.find((candidate) => candidate.id === target.draftId && candidate.skillName === skillName);
+			if (target.draftId !== void 0 && draft === void 0) throw new Error("draft not found for this skill");
+			const loaded = draft === void 0 ? activeSkill(this.catalog(workspace), skillName) : this.requireOriginal(this.draftOriginal(ledger, draft));
+			if (loaded === void 0) throw new Error(`${skillName} has no file to test; test a draft or no skill`);
+			const document = readSkillDocument(loaded);
+			const resources = toResourceList(bundleTextMap(document.resourceFiles ?? []));
+			return {
+				content: document.content,
+				...resources.length === 0 ? {} : { resources },
+				target: {
+					kind: "current",
+					skillKey: loaded.key,
+					hash: document.hash,
+					...draft === void 0 ? {} : { draftId: draft.id }
+				}
+			};
+		});
 	}
 	startRun(input) {
 		return this.write(() => {
@@ -4376,11 +6411,10 @@ var SkillsService = class {
 				const draft = ledger.drafts.find((candidate) => candidate.id === input.target.draftId);
 				if (draft !== void 0) draft.runIds = [...draft.runIds, run.id].slice(-12);
 				this.store.saveLedger(ledger);
-			} else this.touch();
+			}
 			return run;
 		});
 	}
-	/** Attach a baseline run to the draft it is compared with. */
 	linkRun(draftId, runId) {
 		return this.write(() => {
 			const ledger = this.store.ledger();
@@ -4413,7 +6447,6 @@ var SkillsService = class {
 				total: run.progress.total
 			};
 			this.store.saveEvals(evals);
-			this.touch();
 			return run;
 		});
 	}
@@ -4434,7 +6467,6 @@ var SkillsService = class {
 				Object.assign(run, passRate === void 0 ? {} : { passRate }, score === void 0 ? {} : { score }, errors > 0 ? { errors } : {});
 			}
 			this.store.saveEvals(evals);
-			this.touch();
 			return run;
 		});
 	}
@@ -4460,7 +6492,6 @@ var SkillsService = class {
 	trajectorySummary(trajectory) {
 		return trajectorySummary(trajectory);
 	}
-	/** The sources this Source knows: the built-in catalog and search index first, then the ones added. */
 	registryRecords() {
 		const stored = this.store.registries();
 		const enabled = (id) => stored.find((record) => record.id === id)?.enabled ?? true;
@@ -4486,7 +6517,6 @@ var SkillsService = class {
 			}))
 		];
 	}
-	/** The newest copy of a registry: its cache, or the packaged snapshot for the official one. */
 	registryFile(record) {
 		const cache = this.store.registryCache(record.id);
 		if (cache?.registry !== void 0) return cache;
@@ -4496,7 +6526,6 @@ var SkillsService = class {
 		};
 		return cache ?? {};
 	}
-	/** A listed source's skills as it publishes them now. */
 	loadSource(kind, location, signal) {
 		switch (kind) {
 			case "catalog": return loadRegistry(location, this.fetcher, signal);
@@ -4505,11 +6534,20 @@ var SkillsService = class {
 			case "search": return Promise.reject(/* @__PURE__ */ new Error("a search source is searched, not listed"));
 		}
 	}
-	/** The state of a market skill against what is loaded now and where it was installed from. */
-	installState(catalog, installs, registry, name, version, sameOrigin) {
-		const skill = activeSkill(catalog, name);
+	installIndices(catalog, installs) {
+		const activeByName = /* @__PURE__ */ new Map();
+		for (const skill of catalog.skills) if (skill.shadowedBy === void 0) activeByName.set(skill.name, skill);
+		const installByKey = /* @__PURE__ */ new Map();
+		for (const install of installs) if (!installByKey.has(install.skillKey)) installByKey.set(install.skillKey, install);
+		return {
+			activeByName,
+			installByKey
+		};
+	}
+	installState(indices, registry, name, version, sameOrigin) {
+		const skill = indices.activeByName.get(name);
 		if (skill === void 0) return { state: "available" };
-		const install = installs.find((candidate) => candidate.skillKey === skill.key);
+		const install = indices.installByKey.get(skill.key);
 		const fromHere = install !== void 0 && install.name === name && (install.registryId === registry || sameOrigin?.(install) === true);
 		return {
 			state: !fromHere ? "conflict" : skill.hash !== install.hash ? "modified" : version !== void 0 && install.version !== void 0 && version !== install.version ? "update" : "installed",
@@ -4521,6 +6559,7 @@ var SkillsService = class {
 		const now = this.clock().getTime();
 		const catalog = this.catalog(workspace);
 		const installs = this.store.ledger().installs;
+		const indices = this.installIndices(catalog, installs);
 		const registries = [];
 		const items = [];
 		const categories = /* @__PURE__ */ new Map();
@@ -4546,7 +6585,7 @@ var SkillsService = class {
 			for (const entry of file.registry?.skills ?? []) items.push({
 				...entry,
 				registryId: record.id,
-				...this.installState(catalog, installs, record.id, entry.name, entry.version)
+				...this.installState(indices, record.id, entry.name, entry.version)
 			});
 		}
 		return {
@@ -4556,10 +6595,6 @@ var SkillsService = class {
 			stale
 		};
 	}
-	/**
-	* Search the search sources. Each result says whether it is installed; one
-	* installed from a catalog out of the same repository counts as installed.
-	*/
 	async searchMarket(workspace, query, signal) {
 		const text = query.trim().slice(0, 200);
 		const index = this.registryRecords().find((record) => record.id === SKILLS_SH_ID);
@@ -4580,6 +6615,7 @@ var SkillsService = class {
 		}
 		const catalog = this.catalog(workspace);
 		const installs = this.store.ledger().installs;
+		const indices = this.installIndices(catalog, installs);
 		return {
 			query: text,
 			items: found.map((skill) => ({
@@ -4593,7 +6629,7 @@ var SkillsService = class {
 				installs: skill.installs,
 				author: skill.origin.split("/")[0],
 				registryId: SKILLS_SH_ID,
-				...this.installState(catalog, installs, SKILLS_SH_ID, skill.name, void 0, (install) => install.source.type === "github" && install.source.repo === skill.origin)
+				...this.installState(indices, SKILLS_SH_ID, skill.name, void 0, (install) => install.source.type === "github" && install.source.repo === skill.origin)
 			}))
 		};
 	}
@@ -4607,7 +6643,6 @@ var SkillsService = class {
 			entry
 		};
 	}
-	/** Where a skill the search index found lives: its repository folder, or its site's index entry. */
 	indexedEntry(id, signal) {
 		const parts = indexedParts(id);
 		if (parts === void 0) throw new Error("not a skill id of skills.sh: " + id);
@@ -4617,53 +6652,55 @@ var SkillsService = class {
 			name: parts.skill
 		}, this.fetcher, signal);
 	}
+	buildMarketPreview(registryId, name, content, files, options) {
+		const violations = marketBudgetViolations(files);
+		return {
+			registryId,
+			name,
+			content,
+			files: files.slice(0, 200),
+			totalFiles: files.length,
+			totalBytes: files.reduce((sum, file) => sum + file.bytes, 0),
+			...options?.truncated === true ? { truncated: true } : {},
+			...violations.length === 0 ? {} : { budgetViolations: violations },
+			...options?.audits === void 0 ? {} : { audits: options.audits },
+			...options?.homepage === void 0 ? {} : { homepage: options.homepage },
+			...options?.partial === true ? { partial: true } : {}
+		};
+	}
 	async marketPreview(registry, name, signal) {
 		if (registry === "skills-sh") {
 			const audits = skillsShAudits(name, this.fetcher, signal);
 			try {
 				const entry = await this.indexedEntry(name, signal);
-				const [content, files] = await Promise.all([fetchSkillDocument(entry, "", this.fetcher, signal), listSkillFiles(entry, "", this.fetcher, signal)]);
-				return {
-					registryId: registry,
-					name,
-					content,
-					files: files.slice(0, 200),
-					totalBytes: files.reduce((sum, file) => sum + file.bytes, 0),
+				const [content, inspected] = await Promise.all([fetchSkillDocument(entry, "", this.fetcher, signal), inspectSkillFiles(entry, "", this.fetcher, signal)]);
+				return this.buildMarketPreview(registry, name, content, inspected.files, {
 					audits: await audits,
-					...entry.homepage === void 0 ? {} : { homepage: entry.homepage }
-				};
+					...entry.homepage === void 0 ? {} : { homepage: entry.homepage },
+					truncated: inspected.truncated
+				});
 			} catch (error) {
 				if (signal?.aborted === true) throw error;
 				const snapshot = await skillsShSnapshot(name, this.fetcher, signal).catch(() => {
 					throw error;
 				});
-				return {
-					registryId: registry,
-					name,
-					content: snapshot.find((file) => file.path === "SKILL.md").data.toString("utf8"),
-					files: snapshot.map((file) => ({
-						path: file.path,
-						bytes: file.data.byteLength
-					})).slice(0, 200),
-					totalBytes: snapshot.reduce((sum, file) => sum + file.data.byteLength, 0),
+				return this.buildMarketPreview(registry, name, snapshot.find((file) => file.path === "SKILL.md").data.toString("utf8"), snapshot.map((file) => ({
+					path: file.path,
+					bytes: file.data.byteLength
+				})), {
 					audits: await audits,
 					partial: true,
 					homepage: `${SKILLS_SH_URL}/${name}`
-				};
+				});
 			}
 		}
 		const { record, entry } = this.entry(registry, name);
-		const [content, files] = await Promise.all([fetchSkillDocument(entry, record.location, this.fetcher, signal), listSkillFiles(entry, record.location, this.fetcher, signal)]);
-		return {
-			registryId: registry,
-			name,
-			content,
-			files: files.slice(0, 200),
-			totalBytes: files.reduce((sum, file) => sum + file.bytes, 0),
-			...entry.homepage === void 0 ? {} : { homepage: entry.homepage }
-		};
+		const [content, inspected] = await Promise.all([fetchSkillDocument(entry, record.location, this.fetcher, signal), inspectSkillFiles(entry, record.location, this.fetcher, signal)]);
+		return this.buildMarketPreview(registry, name, content, inspected.files, {
+			...entry.homepage === void 0 ? {} : { homepage: entry.homepage },
+			truncated: inspected.truncated
+		});
 	}
-	/** Fetch the named sources (all enabled ones by default) and keep what each answered. */
 	async refreshMarket(ids, signal) {
 		const records = this.registryRecords().filter((record) => record.enabled && record.kind !== "search" && (ids === void 0 || ids.includes(record.id)));
 		const results = await Promise.all(records.map(async (record) => {
@@ -4692,15 +6729,9 @@ var SkillsService = class {
 					error: result.error
 				});
 			}
-			this.touch();
 		});
 		return this.marketView(void 0).registries;
 	}
-	/**
-	* Add a source from what the user pasted: a GitHub repository, a site
-	* publishing an Agent Skills index, or a JSON file by URL or path — a
-	* catalog, a discovery index, or a plugin marketplace on GitHub.
-	*/
 	async addRegistry(input, signal) {
 		const detected = detectSource(input);
 		if (detected === void 0) throw new Error("add a GitHub repository (owner/repo), a website, or a JSON file by URL or absolute path");
@@ -4753,7 +6784,6 @@ var SkillsService = class {
 				fetchedAt: this.clock().toISOString(),
 				registry
 			});
-			this.touch();
 			return id;
 		});
 		return this.marketView(void 0).registries.find((record) => record.id === id);
@@ -4765,7 +6795,6 @@ var SkillsService = class {
 			if (!records.some((record) => record.id === id)) throw new Error("unknown skill registry: " + id);
 			this.store.saveRegistries(records.filter((record) => record.id !== id));
 			this.store.deleteRegistryCache(id);
-			this.touch();
 			return { removed: id };
 		});
 	}
@@ -4777,17 +6806,9 @@ var SkillsService = class {
 				...candidate,
 				enabled
 			} : candidate));
-			this.touch();
 			return this.marketView(void 0).registries.find((candidate) => candidate.id === id);
 		});
 	}
-	/**
-	* Install a market skill, or update one installed from the same entry. The
-	* files are fetched before the lock, staged, checked against DSH's rules,
-	* then moved into place; a replaced folder goes to the trash first. A
-	* skill the search index found installs from its repository or site, under
-	* the name its own `SKILL.md` gives.
-	*/
 	async installMarket(workspace, input, signal) {
 		const indexed = input.registryId === SKILLS_SH_ID;
 		const { record, entry } = indexed ? {
@@ -4805,7 +6826,8 @@ var SkillsService = class {
 			const install = existing === void 0 ? void 0 : ledger.installs.find((candidate) => candidate.skillKey === existing.key);
 			if (existing !== void 0 && (install === void 0 || install.registryId !== record.id || install.name !== name)) throw new Error(`a skill named ${name} already exists in ${existing.root}; it did not come from this market entry`);
 			if (existing !== void 0 && existing.hash !== install.hash && input.overwrite !== true) throw new Error(`${name} was edited after it was installed; confirm to replace your changes`);
-			const root = existing?.root ?? input.root ?? DEFAULT_ROOT;
+			const root = existing?.root ?? input.root ?? this.defaultRoot(workspace);
+			if (existing === void 0) requireWritableRoot(rootPath(catalog, root));
 			const target = existing === void 0 ? join(rootPath(catalog, root), name) : existing.layout === "bundle" ? dirname(existing.path) : existing.path;
 			if (existing === void 0 && (existsSync(target) || existsSync(target + ".md"))) throw new Error(`${name} already exists in this root`);
 			const staged = stageFiles(this.store.stagingDirectory(), files);
@@ -4822,8 +6844,11 @@ var SkillsService = class {
 				if (trashed !== void 0 && !existsSync(target)) try {
 					renameSync(trashed, target);
 				} catch {}
+				this.invalidateCatalog();
 				throw error;
 			}
+			if (existing === void 0) this.linkCustomSkill(catalog, root, target, name);
+			this.invalidateCatalog();
 			const key = `${root}:${name}`;
 			const now = this.clock().toISOString();
 			const hash = sha256(document);
@@ -4849,18 +6874,31 @@ var SkillsService = class {
 		return this.store.ledger().installs;
 	}
 };
-/** Write downloaded files into a fresh staging folder, never outside it. */
+function mergeEvidenceReferences(existing, incoming) {
+	const byTrajectory = /* @__PURE__ */ new Map();
+	for (const reference of [...existing, ...incoming]) {
+		let steps = byTrajectory.get(reference.trajectoryId);
+		if (steps === void 0) {
+			steps = /* @__PURE__ */ new Set();
+			byTrajectory.set(reference.trajectoryId, steps);
+		}
+		for (const step of reference.steps) steps.add(step);
+	}
+	return [...byTrajectory.entries()].map(([trajectoryId, steps]) => ({
+		trajectoryId,
+		steps: [...steps].sort((a, b) => a - b)
+	}));
+}
 function stageFiles(stagingRoot, files) {
 	const directory = join(stagingRoot, randomUUID());
 	for (const file of files) {
 		const path = join(directory, ...file.path.split("/"));
-		if (!path.startsWith(directory)) throw new Error("a file of the skill escapes its folder: " + file.path);
+		if (!path.startsWith(directory + sep)) throw new Error("a file of the skill escapes its folder: " + file.path);
 		mkdirSync(dirname(path), { recursive: true });
 		writeFileSync(path, file.data);
 	}
 	return directory;
 }
-/** Move a staged folder into place, copying when it lives on another volume. */
 function moveInto(staged, target) {
 	mkdirSync(dirname(target), { recursive: true });
 	try {
@@ -4887,8 +6925,8 @@ const CAPABILITIES = [
 	"write"
 ];
 function workspace(scope) {
-	const value = scope.workspaceId?.trim();
-	return value === void 0 || value === "" ? void 0 : value;
+	const value = scope.workspaceId;
+	return value === void 0 || value.trim() === "" ? void 0 : value;
 }
 function optionalText(value, label, maximum) {
 	return value === void 0 || value === null ? void 0 : memoryInputText(value, label, maximum, false);
@@ -4907,7 +6945,6 @@ function rootKind(value) {
 	if (typeof value !== "string" || !SKILL_ROOT_KINDS.includes(value)) throw new Error("root must be one of " + SKILL_ROOT_KINDS.join(", "));
 	return value;
 }
-/** A picked model, or null to clear the pick and follow the task Agent again. */
 function draftModelInput(value) {
 	if (value === void 0 || value === null) return null;
 	if (typeof value !== "object" || Array.isArray(value)) throw new Error("model must be an object or null");
@@ -5058,7 +7095,6 @@ function step(value) {
 		...typeof input.at === "string" ? { at: input.at } : {}
 	};
 }
-/** The admission rules the Host sends; each is checked again by the policy. */
 function policyInput(value) {
 	const input = memoryInputRecord(value, "policy");
 	const number = (key) => typeof input[key] === "number" && Number.isFinite(input[key]) ? { [key]: input[key] } : {};
@@ -5075,12 +7111,14 @@ function policyInput(value) {
 		...number("maxPendingPerSession")
 	};
 }
-/** The Host's record of one review; bounded here as well as there. */
 function reviewRecord(value) {
 	const input = memoryInputRecord(value, "review record");
 	const review = memoryInputRecord(input.review ?? null, "review");
 	const trajectory = memoryInputRecord(input.trajectory ?? null, "trajectory");
 	const stats = memoryInputRecord(trajectory.stats ?? null, "trajectory stats");
+	const workspace = trajectory.workspace ?? "";
+	if (typeof workspace !== "string") throw new Error("workspace must be a string");
+	if (workspace.length > 2e3) throw new Error("workspace is too long (max 2000 characters)");
 	const outcome = review.outcome;
 	if (outcome !== "suggested" && outcome !== "nothing" && outcome !== "error") throw new Error("review outcome is invalid");
 	const steps = trajectory.steps;
@@ -5108,7 +7146,7 @@ function reviewRecord(value) {
 		trajectory: {
 			sessionId: memoryInputText(trajectory.sessionId, "sessionId", 300),
 			...optionalText(trajectory.sessionTitle, "sessionTitle", 300) === void 0 ? {} : { sessionTitle: optionalText(trajectory.sessionTitle, "sessionTitle", 300) },
-			...optionalText(trajectory.workspace, "workspace", 2e3) === void 0 ? {} : { workspace: optionalText(trajectory.workspace, "workspace", 2e3) },
+			...workspace.trim() === "" ? {} : { workspace },
 			startedAt: memoryInputText(trajectory.startedAt, "startedAt", 64),
 			endedAt: memoryInputText(trajectory.endedAt, "endedAt", 64),
 			stats: {
@@ -5193,10 +7231,11 @@ function createSkillsMemorySource(config = {}) {
 			const service = new SkillsService(skillsDataDir(effective, context.sourceInstanceKey), {
 				...effective.dshHome === void 0 ? {} : { dshHome: effective.dshHome },
 				...effective.agentsHome === void 0 ? {} : { agentsHome: effective.agentsHome },
-				allowLinkedUpdates: effective.allowLinkedUpdates === true
+				allowLinkedUpdates: effective.allowLinkedUpdates === true,
+				...effective.skillRoots === void 0 ? {} : { skillRoots: effective.skillRoots }
 			});
 			service.reclaimOrphanDrafts().catch(() => void 0);
-			const recovery = service.reclaimStaleRuns();
+			const recovery = service.reclaimStaleRuns().catch(() => void 0);
 			const reaper = setInterval(() => {
 				service.reclaimStaleRuns().catch(() => void 0);
 			}, 6e4);
@@ -5285,6 +7324,15 @@ function createSkillsMemorySource(config = {}) {
 									...rootKind(fields.root) === void 0 ? {} : { root: rootKind(fields.root) },
 									...optionalText(fields.name, "name", 64) === void 0 ? {} : { name: optionalText(fields.name, "name", 64) }
 								});
+								case "skill-rename-preview": return service.previewRenameSkill(root, {
+									key: memoryInputText(fields.key, "key", 200),
+									newName: memoryInputText(fields.newName, "newName", 64)
+								});
+								case "skill-merge-preview": return service.previewMergeSkills(root, {
+									targetKey: memoryInputText(fields.targetKey, "targetKey", 200),
+									sourceKeys: memoryInputStringArray(fields.sourceKeys, "sourceKeys", 20) ?? []
+								});
+								case "aliases": return service.aliases();
 								default: throw new Error("unsupported Skills read operation: " + request.operation);
 							}
 						};
@@ -5327,6 +7375,25 @@ function createSkillsMemorySource(config = {}) {
 								expectedHash: memoryInputText(fields.expectedHash, "expectedHash", 100)
 							});
 							break;
+						case "skill-rename":
+							value = await service.renameSkill(root, {
+								key: memoryInputText(fields.key, "key", 200),
+								newName: memoryInputText(fields.newName, "newName", 64),
+								expectedHash: memoryInputText(fields.expectedHash, "expectedHash", 100)
+							});
+							break;
+						case "skill-merge": {
+							const rawHashes = memoryInputRecord(fields.expectedHashes ?? null, "expectedHashes");
+							const expectedHashes = {};
+							for (const [k, v] of Object.entries(rawHashes)) expectedHashes[k] = memoryInputText(v, `expectedHashes.${k}`, 100);
+							value = await service.mergeSkills(root, {
+								targetKey: memoryInputText(fields.targetKey, "targetKey", 200),
+								sourceKeys: memoryInputStringArray(fields.sourceKeys, "sourceKeys", 20) ?? [],
+								expectedHashes,
+								...typeof fields.content === "string" && fields.content.trim() !== "" ? { content: fields.content } : {}
+							});
+							break;
+						}
 						case "trash-restore":
 							value = await service.restoreTrash(root, {
 								id: memoryInputText(fields.id, "id", 300),
@@ -5396,7 +7463,8 @@ function createSkillsMemorySource(config = {}) {
 							});
 							break;
 						}
-						case "draft-record":
+						case "draft-record": {
+							const files = parseSkillDraftFiles(fields.files);
 							value = await service.recordDraft(root, {
 								...request.signal === void 0 ? {} : { signal: request.signal },
 								...draftExpectation(fields.expectedDraft),
@@ -5408,9 +7476,11 @@ function createSkillsMemorySource(config = {}) {
 								notes: typeof fields.notes === "string" ? fields.notes : "",
 								changes: memoryInputStringArray(fields.changes, "changes", 20) ?? [],
 								guidance: memoryInputStringArray(fields.guidance, "guidance", 20) ?? [],
+								...files === void 0 ? {} : { files },
 								...rootKind(fields.targetRoot) === void 0 ? {} : { targetRoot: rootKind(fields.targetRoot) }
 							});
 							break;
+						}
 						case "draft-update":
 							value = await service.updateDraft({
 								id: memoryInputText(fields.id, "id", 100),
@@ -5524,14 +7594,26 @@ const memoryPlugin = defineMemoryPlugin({
 	packageName: name,
 	label: {
 		en: "Skills",
-		"zh-CN": "技能管理"
+		"zh-CN": "技能管理",
+		ja: "スキル",
+		es: "Habilidades",
+		fr: "Compétences",
+		de: "Skills",
+		ru: "Навыки",
+		pt: "Habilidades"
 	},
 	description: {
 		en: "Manage DSH skills, and let them improve from your conversations.",
-		"zh-CN": "管理 DSH 技能，并让它们从对话中持续改进。"
+		"zh-CN": "管理 DSH 技能，并让它们从对话中持续改进。",
+		ja: "DSH スキルを管理し、日々の会話から継続的に改善します。",
+		es: "Gestiona las habilidades de DSH y deja que mejoren con tus conversaciones.",
+		fr: "Gérez les compétences DSH et laissez-les s'améliorer à partir de vos conversations.",
+		de: "Verwalten Sie DSH-Skills und lassen Sie sie aus Ihren Unterhaltungen weiterentwickeln.",
+		ru: "Управляйте навыками DSH и позволяйте им улучшаться в ходе ваших диалогов.",
+		pt: "Gerencie habilidades do DSH e deixe que elas evoluam a partir das suas conversas."
 	},
 	roles: ["source"],
-	provides: [{ id: "source.procedural" }]
+	provides: [{ id: "source" }, { id: "source.procedural" }]
 });
 function apply(ctx, config = {}) {
 	installMemory(ctx, {

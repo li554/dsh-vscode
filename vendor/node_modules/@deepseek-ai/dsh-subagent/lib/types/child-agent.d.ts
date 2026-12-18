@@ -10,8 +10,9 @@ import type { Agent, AgentOptions, CreateAgentOptions } from '@deepseek-ai/dsh-a
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox';
 import type { Session } from '@deepseek-ai/dsh-session';
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools';
-/** Thrown when starting a child would exceed the requested depth cap. */
-export declare class SubagentDepthError extends Error {
+import { SubagentError } from './error.ts';
+/** Thrown when starting a child would exceed the requested depth cap; `code` is `DEPTH_EXCEEDED`. */
+export declare class SubagentDepthError extends SubagentError {
     readonly attemptedDepth: number;
     readonly maxDepth: number;
     constructor(attemptedDepth: number, maxDepth: number);
@@ -24,14 +25,13 @@ export declare class SubagentDepthError extends Error {
  * @param maxDepth - optional absolute cap the resolved depth must not exceed.
  * @returns the child's non-negative safe-integer depth.
  * @throws {SubagentDepthError} when the resolved depth exceeds `maxDepth`.
- * @throws {RangeError} when the resolved depth leaves the safe-integer range.
+ * @throws {SubagentError} `INVALID_DEPTH` when the resolved depth leaves the safe-integer range.
  */
 export declare function resolveChildDepth(parent: Agent, maxDepth: number | undefined): number;
 /**
- * Resolve the parent values inherited by a child. The latest request header
- * owns provider, model, and reasoning effort after request-time selection;
- * creation options remain the fallback before the first request and retain
- * the configured output-token limit.
+ * Capture the parent's current model choice and configured output controls.
+ * A recorded choice applies even before the parent uses it in a request;
+ * adapter-defaulted effort remains unselected.
  * @param parent - delegating parent Agent.
  * @returns detached Agent options for child-option merging.
  */
@@ -51,18 +51,17 @@ export declare function resolveChildAgentOptions(parent: Agent, requested: Agent
 /**
  * Build the child session's durable creation metadata: the parent's workspace,
  * its direct lineage, coarse product origin, the recursion budget that must
- * survive persistence, the seed boundary that separates inherited parent
- * history from child work, and the composition the child runs under.
+ * survive persistence, the composition the child runs under, and the seeded
+ * marker the manager adds when it creates the child from inherited history.
  *
  * Omitted selection uses the parent's live composition, including any switch
  * made while the parent was blank.
  * @param parent - the delegating parent agent.
  * @param childDepth - the resolved delegation depth to persist.
- * @param isSeeded - whether this child inherits a parent-log prefix, including an explicitly empty one.
  * @param selectedPreset - independent selection, or omission to inherit the parent.
  * @returns the `meta` for `ctx.agents.create()`.
  */
-export declare function childSessionMeta(parent: Agent, childDepth: number, isSeeded: boolean, selectedPreset?: string): NonNullable<CreateAgentOptions['meta']>;
+export declare function childSessionMeta(parent: Agent, childDepth: number, selectedPreset?: string): NonNullable<CreateAgentOptions['meta']>;
 /** The scoped composition a child agent's creation window applies. */
 export interface ChildComposition {
     /** Preset to mount; omission shares a supplied creator or uses host composition. */
@@ -73,7 +72,7 @@ export interface ChildComposition {
     readonly toolFilter?: ToolRestriction | undefined;
 }
 /**
- * Model-facing delegation-scope statement for every in-process child. A
+ * Model-facing delegation-scope and message-authorship statement for every in-process child. A
  * runtime-context contribution rather than a system-prompt section, so the
  * deployment's system prompt stays uniform across parents and children.
  */
@@ -87,6 +86,9 @@ export declare const SUBAGENT_DELEGATION_CONTEXT: string;
  * @param parent - creator for fresh delegation; absent during target-only restoration.
  * @param composition - independent preset and any overrides read from a historical descriptor.
  * @returns A promise when mounting an independent preset; otherwise completes synchronously.
+ * @throws {SubagentError} `PRESET_UNAVAILABLE` when a preset is selected but the preset
+ *   service is absent. An unknown or unloadable selected preset rejects with the registry's
+ *   `RemoteError` code.
  */
 export declare function applyChildComposition(childCtx: Context, parent: Agent | undefined, composition: ChildComposition): void | Promise<void>;
 /** Policy seeded onto a child session's log at the delegation boundary. */

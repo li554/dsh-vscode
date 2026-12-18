@@ -31,21 +31,22 @@ const PROJ = path.resolve(ROOT, "..");
 const BUNDLED = path.join(PROJ, "plugins", "bundled");
 
 /** Where each bundled entry came from. npm-sourced versions must equal the
- * `version` inside the bundled package.json. Refreshed for the 0.2.2 migration;
- * every replacement was taken to a release that declares 0.2.x compatibility
+ * `version` inside the bundled package.json. Refreshed for the 0.3.0 migration;
+ * every replacement was taken to a release that declares 0.3.x compatibility
  * (or verified against the vendored runtime when the package is not published). */
 const PROVENANCE = {
-  "billion-context": "npm billion-context@0.1.214 (context-compression engine replacing dsh-live-compact in 0.4.3; ships nested node_modules: zod 4.6.7 exact pin + mysql2 closure; bundle patch inserts bili-native + bili-compaction-gate and injects biliBasicCompactionPolicy into the four presets)",
-  "dsh-client-auto-continue": "npm dsh-client-auto-continue@0.19.0 (settings moved to 0.2.2's Config/configForms; local patch drops the dead settingsScope inject)",
-  "dsh-rewind-plugin": "npm dsh-rewind-plugin@0.22.1 (rollback/rewind; one local patch: planRewind tolerates a compaction-shadowed target)",
-  "dsh-mnemon": "npm dsh-mnemon@0.5.45 (Starter + source/strategy/provider children transplanted as sibling packages; @mnemon-dev/mnemon@0.2.8 win32 binary for offline Native)",
-  "@linxin666/dsh-ssh": "npm @linxin666/dsh-ssh@0.4.18 (declares engines.dsh >=0.2.2-rc.2; client settings moved to ctx.configForms)",
-  "@duke-dsh-plugins/dsh-git-manager": "npm @duke-dsh-plugins/dsh-git-manager@1.7.0 (typert invocations carry the create() schema projection 0.2.2's strict validator requires)",
+  "billion-context": "npm billion-context@0.1.219 (context-compression engine replacing dsh-live-compact in 0.4.3; ships nested node_modules: zod 4.6.7 exact pin + mysql2 closure; bundle patch inserts bili-native + bili-compaction-gate and injects biliBasicCompactionPolicy into the four presets)",
+  "dsh-client-auto-continue": "npm dsh-client-auto-continue@0.24.0 (local patch drops the dead settingsScope inject; settings mount through Config/configForms)",
+  "dsh-rewind-plugin": "npm dsh-rewind-plugin@0.28.1 (rollback/rewind; one local patch: planRewind tolerates a compaction-shadowed target)",
+  "dsh-mnemon": "npm dsh-mnemon@0.5.71 (Starter + source/strategy/provider children transplanted as sibling packages; @mnemon-dev/mnemon@0.2.15 win32 binary for offline Native)",
+  "@linxin666/dsh-ssh": "npm @linxin666/dsh-ssh@0.4.27 (declares dsh.engines.dsh >=0.3.0-rc.2; Node engine ^24.22.3 || >=26.13.1)",
+  "@duke-dsh-plugins/dsh-git-manager": "npm @duke-dsh-plugins/dsh-git-manager@1.7.2 (declares engines.dsh through ^0.3.0-rc.1)",
   "@mlgbnb/dsh-archive-manager": "npm @mlgbnb/dsh-archive-manager@1.0.10 (archived-task manager; reads session logs itself)",
   "dsh-archify": "github GongYuanCaiJi/dsh-archify@0.1.0 (skill-only bundle staging skills/ via its prepare script)",
-  "dsh-better-sidebar": "npm dsh-better-sidebar@0.32.1 (native right-sidebar workbench; peers ^0.2.2-rc.2, uses ctx.settings/webStartup instead of the removed webRuntime service)",
-  "dsh-annotate": "npm dsh-annotate@0.1.15 (element annotations in the right sidebar; local patch: fixed loopback preview port pool via DSH_ANNOTATE_PREVIEW_PORTS so VS Code webview portMapping can reach previews)",
-  "dsh-zh-kit": "npm dsh-zh-kit@0.1.2 (Chinese UI kit)"
+  "dsh-better-sidebar": "npm dsh-better-sidebar@0.35.1 (native right-sidebar workbench; declares engines.dsh >=0.3.0-rc.1 <0.4.0; local patch exposes cwd/absolute to tab actions)",
+  "dsh-annotate": "npm dsh-annotate@0.1.15 (element annotations in the right sidebar; local patches: fixed preview port pool, Windows file URLs + nested HTML scanning, better-sidebar tab-action bridge)",
+  "dsh-zh-kit": "npm dsh-zh-kit@0.1.2 (Chinese UI kit)",
+  "dsh-plugin-progress-narration": "github jevonhou/dsh-progress-narration@0.2.12 (commit 53eea84; MIT; local patch: DSH 0.3 root detection by session header origin)"
 };
 
 /** Read BUNDLED_PLUGINS straight out of the extension so this check cannot

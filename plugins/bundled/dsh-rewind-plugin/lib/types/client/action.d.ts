@@ -6,12 +6,13 @@
  * copy and a marker, into an unclaimed steering bubble.
  *
  * The action only records intent: a click opens the popover variant, which
- * confirms and runs the host command / queue mutation (see `popover.ts`,
- * `rewind-flow.ts`, `retract.ts`); the host's admission stays the authority.
+ * confirms and runs the v1 commit or the queue mutation (see `popover.ts`,
+ * `rewind-flow.ts`, `retract.ts`); the host remains the authority.
  *
  * @module dsh-rewind/client/action
  */
 import type { ReactNode } from 'react';
+import type { TakeoverStore } from './claim.ts';
 import type { RewindKey } from './locales.ts';
 import type { RowAction, RowActionRenderer } from './mount.tsx';
 type Translate = (key: RewindKey, params?: Record<string, unknown>) => string;
@@ -28,13 +29,33 @@ export interface RewindActionButtonProps {
 }
 /** The row's action chrome, matching the official Copy/branch buttons. */
 export declare function RewindActionButton({ t, titleKey, ariaKey, pending, onOpen }: RewindActionButtonProps): ReactNode;
-/**
- * Build the A2 mount's action renderer: one button per eligible row, nothing for
- * the rest.
- * @param t - the plugin's own translate function (the action's copy).
- * @param eligible - render-time gate: whether a row's session may offer a rewind at all.
- * @param open - opens the mode popover for one row, anchored at the button.
- * @returns the renderer the mount calls for every user/steering row.
- */
-export declare function rewindActionRenderer(t: Translate, eligible: (sessionId: string) => boolean, open: (row: RowAction, anchor: HTMLElement) => void): RowActionRenderer;
+/** The A2 mount's action renderer (the steering row it takes over). */
+export declare function rewindActionRenderer(t: Translate, eligible: (sessionId: string) => boolean, open: (row: RowAction, anchor: HTMLElement) => void, takeover: TakeoverStore): RowActionRenderer;
+/** One durable user message addressed by the official user-action slot. */
+export interface UserActionTarget {
+    readonly sessionId: string;
+    readonly messageId: string;
+}
+/** Minimal chat-node face for the target-text seed (identity and text blocks). */
+interface ChatNodeText {
+    readonly kind: string;
+    readonly data: {
+        readonly messageId?: string;
+        readonly content?: readonly {
+            readonly type: string;
+            readonly text?: string;
+        }[];
+    };
+}
+/** The session-standard `useChat` selector hook, structurally typed. */
+export interface UserActionSlotProps extends UserActionTarget {
+    readonly useChat: <T>(selector: (snapshot: {
+        readonly nodes: {
+            values(): readonly ChatNodeText[];
+        };
+    }) => T) => T;
+    readonly t: Translate;
+}
+/** The official `conversation.chat.user-actions` entry (durable message id). */
+export declare function rewindSlotEntry(eligible: (sessionId: string) => boolean, open: (target: UserActionTarget, anchor: HTMLElement, text: string) => void, takeover: TakeoverStore): (props: UserActionSlotProps) => ReactNode;
 export {};

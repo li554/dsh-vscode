@@ -29,6 +29,21 @@ let _deepseek_ai_dsh_subagent_subagents_prompt_result$schema$value
 const _deepseek_ai_dsh_subagent_subagents_prompt_result$schema = () => (_deepseek_ai_dsh_subagent_subagents_prompt_result$schema$value ??= z.object({
   'messageId': z.string().readonly(),
 }))
+let _deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0$schema$value
+const _deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0$schema = () => (_deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0$schema$value ??= z.object({
+  'childSessionId': z.string().readonly(),
+  'provider': z.string().readonly(),
+  'model': z.string().readonly(),
+  'reasoningEffort': z.string().readonly().optional().describe('Omission clears an explicit effort and uses the selected model\'s default.'),
+}))
+let _deepseek_ai_dsh_subagent_subagents_selectModelByUser_result$schema$value
+const _deepseek_ai_dsh_subagent_subagents_selectModelByUser_result$schema = () => (_deepseek_ai_dsh_subagent_subagents_selectModelByUser_result$schema$value ??= z.object({
+  'selected': z.object({
+  'provider': z.string().describe('Registered provider route.'),
+  'model': z.string().describe('Provider-owned model id.'),
+  'reasoningEffort': z.string().optional().describe('Adapter-owned reasoning effort, or provider/default behavior when absent.'),
+}).readonly(),
+}))
 let _deepseek_ai_dsh_subagent_subagents_interruptByUser_parameter_0_strict$schema$value
 const _deepseek_ai_dsh_subagent_subagents_interruptByUser_parameter_0_strict$schema = () => (_deepseek_ai_dsh_subagent_subagents_interruptByUser_parameter_0_strict$schema$value ??= z.string())
 let _deepseek_ai_dsh_subagent_subagents_prompt_parameter_0_strict$schema$value
@@ -46,6 +61,13 @@ const _deepseek_ai_dsh_subagent_subagents_prompt_parameter_0_strict$schema = () 
   'name': z.string().readonly().optional(),
 })])).readonly().describe('Browser prompt parts delivered as the child\'s user message. The Host admits and persists image parts before delivery, so the wire never carries a durable attachment reference the caller could fabricate.'),
   'clientTimeZone': z.string().readonly().optional().describe('Optional browser zone sampled for this exact human prompt.'),
+}))
+let _deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0_strict$schema$value
+const _deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0_strict$schema = () => (_deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0_strict$schema$value ??= z.strictObject({
+  'childSessionId': z.string().readonly(),
+  'provider': z.string().readonly(),
+  'model': z.string().readonly(),
+  'reasoningEffort': z.string().readonly().optional().describe('Omission clears an explicit effort and uses the selected model\'s default.'),
 }))
 
 export const TYPERT_REMOTE = createTypertRemoteInfo({
@@ -81,7 +103,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'acknowledgement that the cancel signal was admitted, not that the target is quiescent.',
         jsonSchema: {"type":"object","properties":{"accepted":{"type":"boolean","const":true}},"required":["accepted"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/subagent/subagent/src/index.ts","line":504,"column":3},
+      sourceLocation: {"file":"packages/subagent/subagent/src/index.ts","line":542,"column":3},
     },
     'subagents/prompt': {
       service: 'subagents',
@@ -114,7 +136,40 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'the accepted message\'s inbox identity.',
         jsonSchema: {"type":"object","properties":{"messageId":{"type":"string"}},"required":["messageId"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/subagent/subagent/src/index.ts","line":451,"column":9},
+      sourceLocation: {"file":"packages/subagent/subagent/src/index.ts","line":489,"column":9},
+    },
+    'subagents/selectModelByUser': {
+      service: 'subagents',
+      description: 'Select a local child\'s model under the caller\'s target-Session permission. Like Session model selection, it accepts only a model its provider lists in the current catalog. No message or global default is changed. A successful receipt confirms the child\'s persistence barrier; an unconfirmed failure may follow a live change.',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          description: 'target and complete model choice; omitted effort uses adapter defaults.',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: '@deepseek-ai/dsh-subagent/client#SubagentSelectModelRequest',
+            create: _deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0$schema,
+            jsonSchema: {"type":"object","properties":{"childSessionId":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"reasoningEffort":{"type":"string","description":"Omission clears an explicit effort and uses the selected model's default."}},"required":["childSessionId","provider","model"],"additionalProperties":true},
+          },
+          strictCodec: {
+            mode: 'strict',
+            typeSymbol: '@deepseek-ai/dsh-subagent/client#SubagentSelectModelRequest',
+            create: _deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0_strict$schema,
+            jsonSchema: {"type":"object","properties":{"childSessionId":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"reasoningEffort":{"type":"string","description":"Omission clears an explicit effort and uses the selected model's default."}},"required":["childSessionId","provider","model"],"additionalProperties":false},
+          },
+        },
+      ],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: '@deepseek-ai/dsh-subagent/client#SubagentSelectModelReceipt',
+        create: _deepseek_ai_dsh_subagent_subagents_selectModelByUser_result$schema,
+        description: 'the recorded choice after confirmed persistence.',
+        jsonSchema: {"type":"object","properties":{"selected":{"type":"object","properties":{"provider":{"type":"string","description":"Registered provider route."},"model":{"type":"string","description":"Provider-owned model id."},"reasoningEffort":{"type":"string","description":"Adapter-owned reasoning effort, or provider/default behavior when absent."}},"required":["provider","model"],"additionalProperties":true}},"required":["selected"],"additionalProperties":true},
+      },
+      sourceLocation: {"file":"packages/subagent/subagent/src/index.ts","line":564,"column":9},
     },
   },
 }, z)

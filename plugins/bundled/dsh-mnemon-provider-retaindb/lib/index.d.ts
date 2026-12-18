@@ -1,9 +1,10 @@
 import { descriptor } from "./descriptor.js";
+import * as providerSdk from "dsh-mnemon-source-memory-spaces/provider-sdk";
 import { HttpMemoryProvider, HttpProviderOptions, Insight, JsonValue, MemoryBody, MemoryListRequest, MemoryProviderAdapter, MemorySpaceAuthority, ProviderBodyStatus, ProviderMemorySpace, ProviderSearchResult, RememberRequest, SearchRequest } from "dsh-mnemon-source-memory-spaces/provider-sdk";
 //#region src/driver.d.ts
 declare class RetainDbProvider extends HttpMemoryProvider implements MemoryProviderAdapter {
   readonly id: "retaindb";
-  readonly scoreSemantics: import("dsh-mnemon-source-memory-spaces/provider-sdk").ProviderScoreSemantics;
+  readonly scoreSemantics: providerSdk.ProviderScoreSemantics;
   constructor(memorySpaces: MemorySpaceAuthority, options?: HttpProviderOptions);
   discover(connection: Record<string, string | number | boolean>, signal?: AbortSignal): Promise<ProviderMemorySpace[]>;
   status(body: MemoryBody, signal?: AbortSignal): Promise<ProviderBodyStatus>;

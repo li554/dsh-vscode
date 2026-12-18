@@ -55,7 +55,7 @@ for rel in FILES:
     manifest["patches"].append({
         "package": PACKAGE,
         "file": rel,
-        "expectedPackageVersion": "0.2.2-rc.2",
+        "expectedPackageVersion": "0.3.0-rc.2",
         "storedAs": "dsh-app-boot/" + rel,
         "why": WHY,
     })

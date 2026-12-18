@@ -94,7 +94,10 @@ class Receiver extends Writable {
    * @private
    */
   _write(chunk, encoding, cb) {
-    if (this._opcode === 0x08 && this._state == GET_INFO) return cb();
+    if (this._errored || (this._opcode === 0x08 && this._state === GET_INFO)) {
+      cb();
+      return;
+    }
 
     if (
       this._maxBufferedChunks > 0 &&
@@ -127,7 +130,27 @@ class Receiver extends Writable {
   consume(n) {
     this._bufferedBytes -= n;
 
-    if (n === this._buffers[0].length) return this._buffers.shift();
+    if (n === this._buffers[0].length) {
+      const buf = this._buffers.shift();
+
+      if (
+        !this._fin &&
+        !this._compressed &&
+        this._state === GET_DATA &&
+        buf.length !== buf.buffer.byteLength
+      ) {
+        //
+        // The payload of non-final fragments is copied into unpooled buffers to
+        // not retain the whole underlying backing `ArrayBuffer` until the
+        // message is complete.
+        //
+        const dst = Buffer.allocUnsafeSlow(n);
+        dst.set(buf);
+        return dst;
+      }
+
+      return buf;
+    }
 
     if (n < this._buffers[0].length) {
       const buf = this._buffers[0];
@@ -137,10 +160,22 @@ class Receiver extends Writable {
         buf.length - n
       );
 
+      if (!this._fin && !this._compressed && this._state === GET_DATA) {
+        const dst = Buffer.allocUnsafeSlow(n);
+        dst.set(new Uint8Array(buf.buffer, buf.byteOffset, n));
+        return dst;
+      }
+
       return new FastBuffer(buf.buffer, buf.byteOffset, n);
     }
 
-    const dst = Buffer.allocUnsafe(n);
+    let dst;
+
+    if (!this._fin && !this._compressed && this._state === GET_DATA) {
+      dst = Buffer.allocUnsafeSlow(n);
+    } else {
+      dst = Buffer.allocUnsafe(n);
+    }
 
     do {
       const buf = this._buffers[0];
@@ -211,7 +246,23 @@ class Receiver extends Writable {
       return;
     }
 
-    const buf = this.consume(2);
+    let buf = this._buffers[0];
+
+    if (buf.length > 2) {
+      //
+      // Only advance `this._buffers[0]` by 2 bytes. The first 2 bytes can
+      // be read directly from `buf` without allocating another buffer via
+      // `this.consume(2)`.
+      //
+      this._bufferedBytes -= 2;
+      this._buffers[0] = new FastBuffer(
+        buf.buffer,
+        buf.byteOffset + 2,
+        buf.length - 2
+      );
+    } else {
+      buf = this.consume(2);
+    }
 
     if ((buf[0] & 0x30) !== 0x00) {
       const error = this.createError(

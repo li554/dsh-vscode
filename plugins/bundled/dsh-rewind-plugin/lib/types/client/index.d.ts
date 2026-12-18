@@ -1,24 +1,27 @@
 /**
- * dsh-rewind client half: the `/rewind` command decoration, the locale
- * registration, the mode popover it opens, the visibility layer, and the
- * per-message rewind action.
+ * dsh-rewind client half: the `/rewind` and `/undo` client commands, the
+ * command-face takeover service, the mode popover, the visibility layer and
+ * the per-message rewind action.
  *
- * A durable message's action lives in the Chat row's own actions row: `mount.tsx`
- * takes over the official user/steering renderer identity and injects one more
- * child into that row. Unclaimed (pending) steering input has no such seat, so
- * `pending-mount.tsx` attaches the retract action through the only DOM path the
- * plugin keeps. The
- * command decoration (`ctx.commandUi.decorate`) makes a bare `/rewind` (or its
- * alias `/undo`) open the harness's own popupSelect instead of executing; the
- * parameterized `@<seq>` form stays the execution channel, while the popover's
- * impact and candidate reads go over the host's exact `/api` routes. The
- * executed rewind and its composer refill live in `rewind-flow.ts`.
+ * The action lives in the Chat row's official actions row (`mount.tsx`);
+ * unclaimed steering uses `pending-mount.tsx`. The commands and the action
+ * drive the v1 contract (preview → commit); `rewind-flow.ts` executes the
+ * rewind and the composer refill.
  *
  * @module dsh-rewind/client
  */
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client';
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client';
 export declare const name = "dsh-rewind";
+export type { CommandTakeoverPermission, RewindCommandFace, RewindCommands } from './command-takeover.ts';
+export type { ButtonTakeoverPermission, RewindButtons, RewindOpenInput } from './button-face.ts';
+export type { RewindFace } from './face.ts';
+declare module '@deepseek-ai/dsh-api-session-controller/client' {
+    interface SessionReferenceSourceMap {
+        /** One Host command catalog read for the session. */
+        dshRewindCommands: unknown;
+    }
+}
 export declare const inject: string[];
 /**
  * The client plugin root context read by `apply(ctx)`. Local structural face:
@@ -35,16 +38,20 @@ export interface ClientContext {
     };
     sessions: ISessions;
     get(name: string): unknown;
+    /** Client-root event subscription (the reset that invalidates the catalog). */
+    on(event: string, listener: () => void): () => void;
     slots: unknown;
     commandUi: unknown;
+    /** Register this bundle's public command-face service (`ctx.dshRewind`). */
+    provide(name: string, value?: unknown): unknown;
     /** Per-entry configuration forms (this bundle's own entry included). */
     configForms: {
         get<T>(entryId: string): ConfigForm<T>;
     };
 }
 /**
- * Client plugin body: command decoration + parameterized guard + locale +
- * visibility + the settings card.
+ * Client plugin body: the client commands, the command-face takeover service,
+ * locale, visibility and the settings card.
  * @param ctx - client root context carrying `slots`, `sessions`, `locale` and `commandUi`.
  */
 export declare function apply(ctx: ClientContext): void;

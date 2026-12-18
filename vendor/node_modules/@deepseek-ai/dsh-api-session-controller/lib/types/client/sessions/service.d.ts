@@ -1,7 +1,7 @@
 /** Client catalog and source-labelled ownership of exact Session generations. */
 import type { Context } from '@deepseek-ai/cordis';
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client';
-import { type SessionId } from '@deepseek-ai/dsh-session/types';
+import { type SessionId, type SessionOrigin } from '@deepseek-ai/dsh-session/types';
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types';
 import type { SessionProjectionSummaryValues } from '@deepseek-ai/dsh-session-projection/types';
 import { type ObservableSnapshot, type SnapshotStore } from '@deepseek-ai/dsh-client-store';
@@ -23,7 +23,7 @@ export interface SessionSummary {
     cwd?: string;
     parentId?: SessionId;
     /** Coarse durable origin for navigation filtering; not a continuation capability. */
-    origin?: 'subagent';
+    origin?: SessionOrigin;
     /** Format classification supplied by the Host list, when available. */
     formatStatus?: SessionListEntry['formatStatus'];
     /** Host running state for `ids` members; a display fallback for other rows. */
@@ -198,7 +198,8 @@ export declare class ClientSessions implements ISessions {
      *   turn is balanced Host-side with synthetic closers, and omission selects
      *   the latest completed-turn prefix), and whether to increment an
      *   inherited durable title, skipping numbers Host-listed titles already use,
-     *   before resolving, plus permission to start source migration.
+     *   before resolving, plus permission to start source migration and the child origin.
+     *   `onCreated` also observes a child published before Workspace attachment failed.
      * @returns the child session id.
      * @throws {SessionForkError} with the source id.
      * @throws {Error} when a requested child-title rename fails after creation.
@@ -209,6 +210,7 @@ export declare class ClientSessions implements ISessions {
         increaseTitle?: boolean;
         onCreated?: (childId: SessionId) => void;
         allowMigration?: boolean;
+        origin?: 'side';
     }): Promise<SessionId>;
     /**
      * Borrow an already-retained Agent-scoped Context.

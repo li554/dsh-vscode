@@ -1,8 +1,7 @@
-import { a as memoryConfigurationDigest, c as record, d as truncate, f as canonicalWorkspacePath, i as integer, l as stringArray, m as withMemoryStorageLock, o as migrationLineage, p as workspaceStorageId, s as receipt, t as defineMemoryStrategyConfiguration, u as text } from "./strategy-configuration-CKP2kRss.js";
+import { a as memoryConfigurationDigest, c as record, d as truncate, f as canonicalWorkspacePath, i as integer, l as stringArray, m as withMemoryStorageLock, o as migrationLineage, p as workspaceStorageId, s as receipt, t as defineMemoryStrategyConfiguration, u as text } from "./strategy-configuration-CT-rxi6g.js";
 import { COMPOSABLE_MEMORY_API_VERSION, MEMORY_VIEW_EXTENSION_SLOTS } from "./contracts.js";
-import { a as defineMemoryStrategy, i as defineMemorySource, o as defineMemoryStrategyExtension, r as defineMemoryPlugin } from "./definitions-DU7MLBhu.js";
+import { a as defineMemoryStrategy, i as defineMemorySource, o as defineMemoryStrategyExtension, r as defineMemoryPlugin } from "./definitions-BjVmMuNf.js";
 //#region src/sdk/projection-reservation.ts
-/** Reserve complete Source-declared resident data inside the existing View ceiling. */
 function reserveMemoryProjection(spec, sources, budget) {
 	const minimums = spec.sources.map((selected) => {
 		const source = sources.find((item) => item.sourceInstanceKey === selected.sourceInstanceKey);
@@ -51,21 +50,7 @@ function stableEntryId(ctx, explicit) {
 	if (located !== void 0) return located;
 	throw new Error("installMemory requires a stable Loader Entry id; pass options.instanceId for direct ctx.plugin() mounts");
 }
-/**
-* dshmarket mounts `mkt-client-<package>` for a profile dependency that
-* declares `dsh.client` without `dsh.bundle`, meant to run no host code. A
-* Source installed on its own in a profile matches that rule although the
-* Starter composes it, and dshmarket 1.66 imports the real module there, so
-* the Source would register a second instance (#359). Nothing installs under
-* such a mount, whatever identity the plugin passes. The Loader prefixes an
-* Entry id with its parents' ids, as in `include:dsh-market:mkt-client-<package>`,
-* so the last segment names it.
-*/
 const MARKET_CLIENT_SHIM = /(?:^|:)mkt-client-[^:]*$/u;
-/**
-* Register a plugin's Source and/or Strategy definitions as one Fiber-owned batch.
-* Contribution roles do not dictate package or repository boundaries.
-*/
 function installMemory(ctx, contribution, options = {}) {
 	if (MARKET_CLIENT_SHIM.test(locatedEntryId(ctx) ?? "")) return;
 	const entryId = stableEntryId(ctx, options.instanceId);
@@ -92,7 +77,6 @@ function sourceKeys(value, label) {
 	if (new Set(value).size !== value.length) throw new Error(`${label} contains duplicate Source keys`);
 	return [...value];
 }
-/** Validate one standard View extension value; a Strategy validates again before interpreting it. */
 function validateMemoryViewExtension(slot, value) {
 	if (!MEMORY_VIEW_EXTENSION_SLOTS.includes(slot)) throw new Error(`unsupported View extension slot: ${String(slot)}`);
 	const input = record(value, `View ${slot} contribution`);
@@ -120,7 +104,6 @@ function validateMemoryViewExtension(slot, value) {
 	}
 	return result;
 }
-/** Standard values contributed to one composition; each slot has at most one owner. */
 function memoryViewExtensionValues(contributions) {
 	const output = {};
 	for (const contribution of contributions) {
@@ -130,7 +113,6 @@ function memoryViewExtensionValues(contributions) {
 	}
 	return output;
 }
-/** An extension for whichever selected Strategy declares its standard slot. */
 function defineMemoryViewExtension(definition) {
 	return defineMemoryStrategyExtension({
 		manifest: {

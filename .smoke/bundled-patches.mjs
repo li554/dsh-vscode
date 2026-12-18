@@ -46,10 +46,22 @@ const PATCHES = [
     reverted: null
   },
   {
+    why: "0.2.2+ removed the client settingsScope service; the upstream inject leaves a permanently pending child fiber",
+    file: "plugins/bundled/dsh-client-auto-continue/lib/client.js",
+    applied: "dsh-vscode: 0.2.2 removed the client `settingsScope` service",
+    reverted: null
+  },
+  {
     why: "better-sidebar tab actions expose the resolved file path and session cwd to plugins such as dsh-annotate (0.4.12)",
     file: "plugins/bundled/dsh-better-sidebar/lib/client.js",
     applied: "absolute: path === \"\" ? \"\" : resolveSidebarPath(scope.cwd, path),",
     reverted: null
+  },
+  {
+    why: "DSH 0.3 removed the old agents roots API; progress-narration detects root agents from the session header origin",
+    file: "plugins/bundled/dsh-plugin-progress-narration/index.js",
+    applied: "header?.origin === 'subagent'",
+    reverted: "ctx.agents.roots().includes(agent)"
   }
 ];
 

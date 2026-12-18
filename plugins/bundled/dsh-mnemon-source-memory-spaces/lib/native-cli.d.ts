@@ -1,8 +1,7 @@
 //#region src/native-cli.d.ts
-/** Execute JavaScript with the Host binary even when it is Electron's GUI executable. */
 declare function nodeLauncherEnvironment(environment?: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
 declare function mnemonNpmLauncher(command: string): string | undefined;
-/** Keep CLI subprocesses under our windowsHide, timeout and cancellation policy. */
+declare function mnemonNpmPackageVersion(command: string): string | undefined;
 declare function resolveMnemonInvocation(command: string, args: readonly string[], env?: NodeJS.ProcessEnv): {
   command: string;
   args: string[];
@@ -15,9 +14,9 @@ interface CommandDiscoveryOptions {
   isExecutable?: (path: string) => boolean;
 }
 declare function isMnemonExecutable(path: string, platform?: NodeJS.Platform): boolean;
-/** Locate the local Mnemon binary without invoking a shell. */
+declare function invalidateMnemonCommandCache(): void;
 declare function findMnemonCommand(config: {
   cliPath?: string | undefined;
 }, options?: CommandDiscoveryOptions): string | undefined;
 //#endregion
-export { CommandDiscoveryOptions, findMnemonCommand, isMnemonExecutable, mnemonNpmLauncher, nodeLauncherEnvironment, resolveMnemonInvocation };
+export { CommandDiscoveryOptions, findMnemonCommand, invalidateMnemonCommandCache, isMnemonExecutable, mnemonNpmLauncher, mnemonNpmPackageVersion, nodeLauncherEnvironment, resolveMnemonInvocation };

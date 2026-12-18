@@ -1,6 +1,12 @@
-import { t as descriptor } from "./descriptor-C8c57i4i.js";
+import { t as descriptor } from "./descriptor-Czg3EeQa.js";
+import * as providerSdk from "dsh-mnemon-source-memory-spaces/provider-sdk";
 import { HttpMemoryProvider, MEMORY_SPACE_PROVIDER_API_VERSION, NORMALIZED_RELEVANCE_SCORE, defineMemorySpaceProvider, defineMemorySpaceProviderDefinition, firstArray, jsonNumber, jsonObject, jsonString } from "dsh-mnemon-source-memory-spaces/provider-sdk";
 //#region src/driver.ts
+function isHttpNotFound(error) {
+	const status = typeof error === "object" && error !== null ? error.status : void 0;
+	if (typeof status === "number") return status === 404;
+	return error instanceof Error && /^[^:]+ HTTP 404\b/u.test(error.message);
+}
 function insight(value) {
 	const item = jsonObject(value);
 	const id = jsonString(item?.id);
@@ -49,7 +55,18 @@ var SupermemoryProvider = class extends HttpMemoryProvider {
 	}
 	async status(body, signal) {
 		try {
-			await this.list(body, { limit: 1 }, signal);
+			const connection = this.connection(body);
+			await this.request(body, "/v4/memories/list", {
+				headers: this.headers(connection),
+				json: {
+					containerTags: [String(connection.containerTag)],
+					limit: 1,
+					page: 1,
+					sort: "createdAt",
+					order: "desc"
+				},
+				signal
+			});
 			return { healthy: true };
 		} catch (error) {
 			return {
@@ -146,7 +163,7 @@ var SupermemoryProvider = class extends HttpMemoryProvider {
 				...jsonObject(payload)?.forgotten === void 0 ? {} : { forgotten: jsonObject(payload).forgotten }
 			};
 		} catch (error) {
-			if (!(error instanceof Error) || !/HTTP 404\b/u.test(error.message)) throw error;
+			if (!isHttpNotFound(error)) throw error;
 			await this.request(body, `/v3/documents/${encodeURIComponent(id)}`, {
 				method: "DELETE",
 				headers: this.headers(connection),
@@ -161,8 +178,13 @@ var SupermemoryProvider = class extends HttpMemoryProvider {
 		}
 	}
 	headers(connection) {
+		const rawKey = String(connection.apiKey ?? "").trim();
+		const auth = typeof providerSdk.bearerAuthHeader === "function" ? providerSdk.bearerAuthHeader(rawKey) : (() => {
+			const stripped = rawKey.replace(/^Bearer(?:\s+|$)/iu, "").trim();
+			return stripped === "" ? void 0 : `Bearer ${stripped}`;
+		})();
 		return {
-			Authorization: `Bearer ${String(connection.apiKey ?? "").replace(/^Bearer\s+/iu, "")}`,
+			...auth === void 0 ? {} : { Authorization: auth },
 			"x-sm-source": "dsh-mnemon"
 		};
 	}
@@ -175,7 +197,7 @@ const definition = defineMemorySpaceProviderDefinition({
 		kind: "provider",
 		typeId: descriptor.id,
 		packageName: "dsh-mnemon-provider-supermemory",
-		version: "0.5.5",
+		version: "0.5.9",
 		label: descriptor.label,
 		icon: descriptor.icon,
 		summary: descriptor.summary,

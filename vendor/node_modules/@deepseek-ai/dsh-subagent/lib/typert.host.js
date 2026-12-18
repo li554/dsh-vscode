@@ -29,6 +29,21 @@ let _deepseek_ai_dsh_subagent_subagents_prompt_result$schema$value
 const _deepseek_ai_dsh_subagent_subagents_prompt_result$schema = () => (_deepseek_ai_dsh_subagent_subagents_prompt_result$schema$value ??= z.object({
   'messageId': z.string().readonly(),
 }))
+let _deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0$schema$value
+const _deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0$schema = () => (_deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0$schema$value ??= z.object({
+  'childSessionId': z.string().readonly(),
+  'provider': z.string().readonly(),
+  'model': z.string().readonly(),
+  'reasoningEffort': z.string().readonly().optional().describe('Omission clears an explicit effort and uses the selected model\'s default.'),
+}))
+let _deepseek_ai_dsh_subagent_subagents_selectModelByUser_result$schema$value
+const _deepseek_ai_dsh_subagent_subagents_selectModelByUser_result$schema = () => (_deepseek_ai_dsh_subagent_subagents_selectModelByUser_result$schema$value ??= z.object({
+  'selected': z.object({
+  'provider': z.string().describe('Registered provider route.'),
+  'model': z.string().describe('Provider-owned model id.'),
+  'reasoningEffort': z.string().optional().describe('Adapter-owned reasoning effort, or provider/default behavior when absent.'),
+}).readonly(),
+}))
 let _deepseek_ai_dsh_subagent_subagents_interruptByUser_parameter_0_strict$schema$value
 const _deepseek_ai_dsh_subagent_subagents_interruptByUser_parameter_0_strict$schema = () => (_deepseek_ai_dsh_subagent_subagents_interruptByUser_parameter_0_strict$schema$value ??= z.string())
 let _deepseek_ai_dsh_subagent_subagents_prompt_parameter_0_strict$schema$value
@@ -46,6 +61,13 @@ const _deepseek_ai_dsh_subagent_subagents_prompt_parameter_0_strict$schema = () 
   'name': z.string().readonly().optional(),
 })])).readonly().describe('Browser prompt parts delivered as the child\'s user message. The Host admits and persists image parts before delivery, so the wire never carries a durable attachment reference the caller could fabricate.'),
   'clientTimeZone': z.string().readonly().optional().describe('Optional browser zone sampled for this exact human prompt.'),
+}))
+let _deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0_strict$schema$value
+const _deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0_strict$schema = () => (_deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0_strict$schema$value ??= z.strictObject({
+  'childSessionId': z.string().readonly(),
+  'provider': z.string().readonly(),
+  'model': z.string().readonly(),
+  'reasoningEffort': z.string().readonly().optional().describe('Omission clears an explicit effort and uses the selected model\'s default.'),
 }))
 
 const $remote = createTypertRemoteInfo({
@@ -81,7 +103,7 @@ const $remote = createTypertRemoteInfo({
         description: 'acknowledgement that the cancel signal was admitted, not that the target is quiescent.',
         jsonSchema: {"type":"object","properties":{"accepted":{"type":"boolean","const":true}},"required":["accepted"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/subagent/subagent/src/index.ts","line":504,"column":3},
+      sourceLocation: {"file":"packages/subagent/subagent/src/index.ts","line":542,"column":3},
     },
     'subagents/prompt': {
       service: 'subagents',
@@ -114,7 +136,40 @@ const $remote = createTypertRemoteInfo({
         description: 'the accepted message\'s inbox identity.',
         jsonSchema: {"type":"object","properties":{"messageId":{"type":"string"}},"required":["messageId"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/subagent/subagent/src/index.ts","line":451,"column":9},
+      sourceLocation: {"file":"packages/subagent/subagent/src/index.ts","line":489,"column":9},
+    },
+    'subagents/selectModelByUser': {
+      service: 'subagents',
+      description: 'Select a local child\'s model under the caller\'s target-Session permission. Like Session model selection, it accepts only a model its provider lists in the current catalog. No message or global default is changed. A successful receipt confirms the child\'s persistence barrier; an unconfirmed failure may follow a live change.',
+      invocation: { kind: 'direct' },
+      parameters: [
+        {
+          name: 'request',
+          description: 'target and complete model choice; omitted effort uses adapter defaults.',
+          source: 'json',
+          codec: {
+            mode: 'strict',
+            typeSymbol: '@deepseek-ai/dsh-subagent/client#SubagentSelectModelRequest',
+            create: _deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0$schema,
+            jsonSchema: {"type":"object","properties":{"childSessionId":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"reasoningEffort":{"type":"string","description":"Omission clears an explicit effort and uses the selected model's default."}},"required":["childSessionId","provider","model"],"additionalProperties":true},
+          },
+          strictCodec: {
+            mode: 'strict',
+            typeSymbol: '@deepseek-ai/dsh-subagent/client#SubagentSelectModelRequest',
+            create: _deepseek_ai_dsh_subagent_subagents_selectModelByUser_parameter_0_strict$schema,
+            jsonSchema: {"type":"object","properties":{"childSessionId":{"type":"string"},"provider":{"type":"string"},"model":{"type":"string"},"reasoningEffort":{"type":"string","description":"Omission clears an explicit effort and uses the selected model's default."}},"required":["childSessionId","provider","model"],"additionalProperties":false},
+          },
+        },
+      ],
+      cancellation: { parameter: 'signal' },
+      result: {
+        mode: 'strict',
+        typeSymbol: '@deepseek-ai/dsh-subagent/client#SubagentSelectModelReceipt',
+        create: _deepseek_ai_dsh_subagent_subagents_selectModelByUser_result$schema,
+        description: 'the recorded choice after confirmed persistence.',
+        jsonSchema: {"type":"object","properties":{"selected":{"type":"object","properties":{"provider":{"type":"string","description":"Registered provider route."},"model":{"type":"string","description":"Provider-owned model id."},"reasoningEffort":{"type":"string","description":"Adapter-owned reasoning effort, or provider/default behavior when absent."}},"required":["provider","model"],"additionalProperties":true}},"required":["selected"],"additionalProperties":true},
+      },
+      sourceLocation: {"file":"packages/subagent/subagent/src/index.ts","line":564,"column":9},
     },
   },
 }, z)
@@ -135,6 +190,13 @@ export const TYPERT = {
         "key": "subagents",
         "exportName": "SubagentRuntime",
         "members": [
+          {
+            "kind": "getter",
+            "name": "maxActiveSubagents",
+            "signature": "get maxActiveSubagents(): number",
+            "summary": "Current concurrency limit shared by all descendants in each subagent tree.",
+            "jsDoc": "/** Current concurrency limit shared by all descendants in each subagent tree. */"
+          },
           {
             "kind": "method",
             "name": "resolveMaxDepth",
@@ -162,6 +224,13 @@ export const TYPERT = {
             "signature": "rootOf(caller: Agent): Agent",
             "summary": "Resolve the root shared by an Agent and its other agents in its subagent tree.",
             "jsDoc": "/**\n * Resolve the root shared by an Agent and its other agents in its subagent tree.\n * @param caller - exact live Agent whose subagent ancestry selects the tree.\n * @returns the live root; ordinary Session forks lead independent trees.\n * @throws when the caller or its runtime owner is unavailable.\n */"
+          },
+          {
+            "kind": "method",
+            "name": "capacityOf",
+            "signature": "capacityOf(caller: Agent): SubagentCapacity",
+            "summary": "Observe the shared concurrency capacity of the caller's subagent tree.",
+            "jsDoc": "/**\n * Observe the shared concurrency capacity of the caller's subagent tree.\n * @param caller - exact live root or resident tree member.\n * @returns occupied slots and the current limit; this observation reserves no capacity.\n */"
           },
           {
             "kind": "method",
@@ -200,6 +269,13 @@ export const TYPERT = {
           },
           {
             "kind": "method",
+            "name": "selectModel",
+            "signature": "async selectModel( childId: SessionId, selection: Readonly<ModelSelection>, authority: SubagentInterruptAuthority, signal: AbortSignal, ): Promise<ModelSelection>",
+            "summary": "Record a local child's complete model choice for future steps without adding a message or changing user defaults.",
+            "jsDoc": "/**\n * Record a local child's complete model choice for future steps without\n * adding a message or changing user defaults. Selection and image admission\n * share the child's operation order; an already prepared step retains its model.\n * @param childId - durable continuable child Session id.\n * @param selection - complete choice; omitted effort follows adapter defaults.\n * @param authority - trusted user operation or exact live creation ancestor.\n * @param signal - cancellation before selection is recorded.\n * @returns the recorded choice after its durability barrier completes.\n * @throws {LlmError} when the LLM runtime rejects the selected route or effort.\n * @throws {SubagentError} when access or child availability fails;\n * PERSISTENCE_UNCONFIRMED means the choice may have changed but durability is unknown.\n */"
+          },
+          {
+            "kind": "method",
             "name": "drainDescendants",
             "signature": "async drainDescendants(parents: readonly Agent[]): Promise<void>",
             "summary": "Close admission and stop all instances in the selected subagent trees, then await pending startup and cleanup.",
@@ -210,7 +286,7 @@ export const TYPERT = {
             "name": "listDescendants",
             "signature": "listDescendants(rootSessionId: SessionId, signal?: AbortSignal): Promise<SubagentDescendantListEntry[]>",
             "summary": "Recursively list reachable parent catalogs in stable pre-order, preserving each catalog's event order.",
-            "jsDoc": "/**\n * Recursively list reachable parent catalogs in stable pre-order, preserving\n * each catalog's event order. Each row carries its catalog parent and depth;\n * external children are leaves; one-shot and unknown-mode children remain\n * traversal nodes. Unknown modes\n * produce unsupported diagnostics. Unreadable child catalogs produce corrupt\n * or unavailable diagnostics and stop only that branch. Root read failures,\n * missing services or projections, and cancellation reject the whole listing.\n * Each catalog is observed once and released before the next read. No Agent\n * is loaded or resumed; Sessions absent from reachable catalogs are omitted.\n * @param rootSessionId - session whose catalog starts descendant discovery.\n * @param signal - cancellation forwarded to and checked around each catalog read.\n * @returns children and branch diagnostics in parent-catalog pre-order.\n * @throws {@link SubagentError} when listing dependencies are unavailable or the caller cancels.\n * @throws SessionQueryError when the root catalog cannot be read.\n */"
+            "jsDoc": "/**\n * Recursively list reachable parent catalogs in stable pre-order, preserving\n * each catalog's event order. Each row carries its catalog parent and depth;\n * external children are leaves; one-shot and unknown-mode children remain\n * traversal nodes. Unknown modes\n * produce unsupported diagnostics. Unreadable child catalogs produce corrupt\n * or unavailable diagnostics and stop only that branch. Root read failures,\n * missing services or projections, and cancellation reject the whole listing.\n * The traversal reads each parent's live or cached catalog and observes the Session on a cache miss.\n * It leaves Agents unloaded and omits Sessions absent from reachable catalogs.\n * @param rootSessionId - session whose catalog starts descendant discovery.\n * @param signal - cancellation forwarded to and checked around each catalog read.\n * @returns children and branch diagnostics in parent-catalog pre-order.\n * @throws {@link SubagentError} when listing dependencies are unavailable or the caller cancels.\n * @throws SessionQueryError when the root catalog cannot be read.\n */"
           },
           {
             "kind": "method",
@@ -228,10 +304,17 @@ export const TYPERT = {
           },
           {
             "kind": "method",
+            "name": "selectModelByUser",
+            "signature": "@Remote({ name: 'selectModelByUser', resources: { session: request => request.childSessionId } }) async selectModelByUser(request: SubagentSelectModelRequest, signal: AbortSignal): Promise<SubagentSelectModelReceipt>",
+            "summary": "Select a local child's model under the caller's target-Session permission.",
+            "jsDoc": "/**\n * Select a local child's model under the caller's target-Session permission.\n * Like Session model selection, it accepts only a model its provider lists in the\n * current catalog. No message or global default is changed. A successful receipt\n * confirms the child's persistence barrier; an unconfirmed failure may follow a live change.\n * @param request - target and complete model choice; omitted effort uses adapter defaults.\n * @param signal - caller cancellation before selection is recorded.\n * @returns the recorded choice after confirmed persistence.\n * @throws {RemoteError} validation, authorization, availability, cancellation,\n * or subagent/model-selection-unconfirmed when the durable outcome is unknown.\n */"
+          },
+          {
+            "kind": "method",
             "name": "registerProvider",
             "signature": "registerProvider(provider: SubagentProvider): () => void",
             "summary": "Register a provider under its name.",
-            "jsDoc": "/**\n * Register a provider under its name. Registration is effect-scoped and HMR\n * safe; removing a provider blocks new starts but does not revoke runs that\n * were already returned to their holders. Providers without either execution\n * method are rejected with UNSUPPORTED_CAPABILITY before registration.\n * @param provider - the trusted provider implementation.\n * @returns the exact Cordis effect disposer.\n */"
+            "jsDoc": "/**\n * Register a provider under its name. Registration is effect-scoped and HMR\n * safe; removing a provider blocks new starts but does not revoke runs that\n * were already returned to their holders. A provider that neither declares\n * `continuable` nor implements `start` is rejected with UNSUPPORTED_CAPABILITY\n * before registration.\n * @param provider - the trusted provider implementation.\n * @returns the exact Cordis effect disposer.\n */"
           },
           {
             "kind": "method",
@@ -242,6 +325,18 @@ export const TYPERT = {
           }
         ],
         "types": [
+          {
+            "name": "ActionCardDecision",
+            "declaration": "export interface ActionCardDecision {\n    readonly cardId: ActionCardId;\n    readonly action: string;\n    readonly phase: string;\n    readonly data?: ActionCardFields | undefined;\n}"
+          },
+          {
+            "name": "ActionCardFields",
+            "declaration": "export type ActionCardFields = Readonly<Record<string, JsonValue>>;"
+          },
+          {
+            "name": "ActionCardId",
+            "declaration": "export type ActionCardId = Branded<'ActionCardId'>;"
+          },
           {
             "name": "AfterScheduleRecord",
             "declaration": "export interface AfterScheduleRecord {\n    readonly id: ScheduleId;\n    readonly kind: 'after';\n    readonly title: string;\n    readonly prompt: string;\n    readonly afterSeconds: number;\n    readonly scheduledAt: string;\n}"
@@ -353,14 +448,6 @@ export const TYPERT = {
           {
             "name": "ContextSnapshotSection",
             "declaration": "export interface ContextSnapshotSection {\n    readonly name: string;\n    readonly text: string;\n}"
-          },
-          {
-            "name": "ContinuableCreateRequest",
-            "declaration": "export interface ContinuableCreateRequest {\n    readonly cwd: string;\n    readonly sessionId: SessionId;\n    readonly parent: Agent;\n    readonly signal: AbortSignal;\n}"
-          },
-          {
-            "name": "ContinuableCreateSpec",
-            "declaration": "export interface ContinuableCreateSpec {\n    readonly seed?: readonly SessionEvent[];\n}"
           },
           {
             "name": "ContinuableSubagentDescriptorData",
@@ -476,7 +563,7 @@ export const TYPERT = {
           },
           {
             "name": "JobOutcome",
-            "declaration": "export interface JobOutcome {\n    status: 'completed' | 'killed' | 'failed';\n    detail?: string;\n    result?: string;\n}"
+            "declaration": "export interface JobOutcome {\n    status: 'completed' | 'killed' | 'failed';\n    detail?: string;\n    exitCode?: number;\n    result?: string;\n}"
           },
           {
             "name": "JobRegisteredData",
@@ -600,7 +687,7 @@ export const TYPERT = {
           },
           {
             "name": "MessageSourceMap",
-            "declaration": "export interface MessageSourceMap {\n    user: { kind: 'user'; };\n    model: ModelMessageSource;\n    tool: ToolMessageSource;\n    'system-prompt': SystemPromptMessageSource;\n    'model-selection': { kind: 'model-selection'; } & ContextFormed;\n    'tool-registry': { kind: 'tool-registry'; };\n    'action-cards': { kind: 'action-cards'; through: SessionSeq; } & ContextFormed;\n    'runtime-context': { kind: 'runtime-context'; } & ContextFormed;\n    'team-message': TeamMessageSource;\n    'working-directory': { kind: 'working-directory'; };\n    'user-approval': { kind: 'user-approval'; } & ContextFormed;\n    'agent-message': AgentMessageSource;\n    'subagent-settled': SubagentSettledMessageSource;\n    'user-rpc': { kind: 'user'; rpcId: SessionRequestId; clientTimeZone?: string; principal?: Principal; };\n    'retry-rpc': { kind: 'retry'; rpcId: SessionRequestId; clientTimeZone?: string; principal?: Principal; };\n    'skill-invocation': SkillInvocationSource;\n    'ptc-mode': { kind: 'ptc-mode'; };\n    'compact-checkpoint': CompactionCheckpointSource;\n    'cordis-host-runner': { kind: 'cordis-host-runner'; };\n    'user-question-reply': { kind: 'user-question-reply'; callId: ToolCallId; outcome: 'answered'; };\n    goal: GoalMessageSource;\n    'plan-mode': { kind: 'plan-mode'; } & ContextFormed;\n    schedule: { kind: 'schedule'; } & ContextFormed;\n    'session-reference': SessionReferenceSource;\n    webhook: { readonly kind: 'webhook'; readonly provider: string; readonly source: WebhookSourceId; readonly deliveryId: WebhookDeliveryId; readonly ruleId: WebhookRuleId; readonly form: 'notice'; readonly summary: string; };\n}"
+            "declaration": "export interface MessageSourceMap {\n    user: { kind: 'user'; };\n    model: ModelMessageSource;\n    tool: ToolMessageSource;\n    'system-prompt': SystemPromptMessageSource;\n    'model-selection': { kind: 'model-selection'; } & ContextFormed;\n    'skill-invocation': SkillInvocationSource;\n    'user-approval': { kind: 'user-approval'; } & ContextFormed;\n    'tool-registry': { kind: 'tool-registry'; };\n    'working-directory': { kind: 'working-directory'; };\n    'action-cards': { kind: 'action-cards'; through: SessionSeq; } & ContextFormed;\n    'runtime-context': { kind: 'runtime-context'; } & ContextFormed;\n    'team-message': TeamMessageSource;\n    'todo-reminder': { kind: 'todo-reminder'; } & ContextFormed;\n    'agent-message': AgentMessageSource;\n    'subagent-settled': SubagentSettledMessageSource;\n    'user-rpc': { kind: 'user'; rpcId: SessionRequestId; clientTimeZone?: string; principal?: Principal; };\n    'retry-rpc': { kind: 'retry'; rpcId: SessionRequestId; clientTimeZone?: string; principal?: Principal; };\n    'ptc-mode': { kind: 'ptc-mode'; };\n    'user-question-reply': { kind: 'user-question-reply'; callId: ToolCallId; outcome: 'answered'; };\n    'cua-held-inputs': { kind: 'cua-held-inputs'; } & Extract<ContextFormed, { form: 'notice'; }>;\n    'cua-inputs-released': { kind: 'cua-inputs-released'; } & Extract<ContextFormed, { form: 'notice'; }>;\n    'plugin-reference': PluginReferenceSource;\n    im: { kind: 'im'; } & ContextFormed;\n    goal: GoalMessageSource;\n    'plan-mode': { kind: 'plan-mode'; } & ContextFormed;\n    'compact-checkpoint': CompactionCheckpointSource;\n    'cordis-host-runner': { kind: 'cordis-host-runner'; };\n    schedule: { kind: 'schedule'; } & ContextFormed;\n    'session-auto-resume': { readonly kind: 'session-auto-resume'; };\n    'session-reference': SessionReferenceSource;\n    'timeline-priority': { kind: 'timeline-priority'; form: 'notice'; summary: string; };\n    webhook: { readonly kind: 'webhook'; readonly provider: string; readonly source: WebhookSourceId; readonly deliveryId: WebhookDeliveryId; readonly ruleId: WebhookRuleId; readonly form: 'notice'; readonly summary: string; };\n}"
           },
           {
             "name": "Model",
@@ -631,6 +718,10 @@ export const TYPERT = {
             "declaration": "export type OptionalSessionSeq = SessionSeq | null;"
           },
           {
+            "name": "PluginReferenceSource",
+            "declaration": "export interface PluginReferenceSource {\n    readonly kind: 'plugin-reference';\n    readonly form: 'recall';\n    readonly version: 1;\n    readonly packages: readonly { readonly packageName: string; readonly label: string; }[];\n}"
+          },
+          {
             "name": "Principal",
             "declaration": "export type Principal = PrincipalMap[keyof PrincipalMap];"
           },
@@ -653,6 +744,10 @@ export const TYPERT = {
           {
             "name": "PtcDispatchStartEventData",
             "declaration": "export interface PtcDispatchStartEventData {\n    rootCallId: ToolCallId;\n    parentCallId: ToolCallId;\n    subCallId: ToolCallId;\n    name: string;\n    arguments: unknown;\n}"
+          },
+          {
+            "name": "ReadonlySessionData",
+            "declaration": "export interface ReadonlySessionData {\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly seq: SessionLogOffset;\n    readonly isEmpty: boolean;\n    readonly persistedEventCount?: SessionLogOffset;\n    readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[];\n    getState(key: string): SessionStateEntry<unknown> | undefined;\n    getStates(keys?: SessionStateKeySelection): SessionStateSnapshot;\n    fork(childId: SessionId, options: SessionForkOptions): Promise<SessionData>;\n}"
           },
           {
             "name": "ReasoningBlock",
@@ -708,7 +803,11 @@ export const TYPERT = {
           },
           {
             "name": "Session",
-            "declaration": "export class Session {\n    get surface(): SessionSurface;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    get id(): SessionId;\n    readonly firstLiveSeq: SessionLogOffset;\n    readonly firstLifecycleSeq: SessionLogOffset;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq: SessionLogOffset = SessionLogOffset(0), toSeqExclusive: SessionLogOffset = this.seq): readonly SessionEvent[];\n    ownEvents(): readonly SessionEvent[];\n    isOwnSeq(seq: SessionSeq): boolean;\n    get seq(): SessionLogOffset;\n    get currentBatchPublication(): SessionEvent | undefined;\n    append(inputs: readonly SessionEventInput[]): readonly SessionEvent[];\n    append<T extends SessionEventType>(type: T, data: SessionEventMap[T], ...opts: T extends SurfaceEventType ? [opts: SurfaceIntent<T>] : []): SessionEvent<T>;\n    requestHeader(): EpochHeader | undefined;\n    requestContext(): RequestContext | undefined;\n    toolHistory(): ToolHistory;\n    deriveMessages(): Message[];\n    deriveEventMessage(event: SessionEvent): Message | null;\n}"
+            "declaration": "export interface Session {\n    readonly surface: SessionSurface;\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffset;\n    readonly id: SessionId;\n    readonly firstLiveSeq: SessionLogOffset;\n    readonly firstLifecycleSeq: SessionLogOffset;\n    eventAt(seq: SessionSeq): SessionEvent | undefined;\n    snapshotEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): readonly SessionEvent[];\n    readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]>;\n    ownEvents(): readonly SessionEvent[];\n    isOwnSeq(seq: SessionSeq): boolean;\n    readonly seq: SessionLogOffset;\n    readonly currentBatchPublication: SessionEvent | undefined;\n    append(inputs: readonly SessionEventInput[]): readonly SessionEvent[];\n    append<T extends SessionEventType>(type: T, data: SessionEventMap[T], ...opts: T extends SurfaceEventType ? [opts: SurfaceIntent<T>] : []): SessionEvent<T>;\n    requestHeader(): EpochHeader | undefined;\n    requestContext(): RequestContext | undefined;\n    toolHistory(): ToolHistory;\n    deriveMessages(): Message[];\n    deriveEventMessage(event: SessionEvent): Message | null;\n    readonlyView(): ReadonlySessionData;\n}"
+          },
+          {
+            "name": "SessionData",
+            "declaration": "export interface SessionData extends ReadonlySessionData {\n    append(events: readonly SessionEvent[]): void;\n    flush(): Promise<void>;\n    close(): Promise<void>;\n    readonlyView(): ReadonlySessionData;\n}"
           },
           {
             "name": "SessionEvent",
@@ -720,15 +819,27 @@ export const TYPERT = {
           },
           {
             "name": "SessionEventMap",
-            "declaration": "export interface SessionEventMap {\n    'turn/start': { turn: number; };\n    'turn/end': { turn: number; reason: TurnEndReason; };\n    'step/start': { turn: number; step: number; };\n    'step/end': { turn: number; step: number; };\n    'user/message': UserMessage;\n    'developer/message': { turn: number; step: number; message: DeveloperMessage; headerSeq?: SessionSeq; };\n    'system/message': { turn: number; step: number; message: SystemMessage; };\n    'assistant/message': { turn: number; step: number; message: AssistantMessage; stream: AssistantStreamRecord[]; usage?: TokenUsage; interrupted?: true; };\n    'assistant/attempt': { turn: number; step: number; stream: AssistantStreamRecord[]; };\n    'tool/call': { turn: number; step: number; callId: ToolCallId; name: string; arguments: string; };\n    'tool/result': { turn: number; step: number; message: ToolResultMessage; error?: { name: string; code: string; reason?: string; }; meta?: JsonValue; };\n    'request/header': { header: EpochHeader; reason: RequestHeaderReason; startsSeries?: true; };\n    'request/context': RequestContext;\n    'session/end-seed': { inherited?: true; };\n    'agent/inbox/spliced': { target: InboxTarget; start: number; removedCount?: number; inserted: UserMessage[]; outcome?: 'canceled'; };\n    'model/selection': ModelSelection;\n    'sandbox/mode': { mode: SandboxMode; source?: 'delegation'; };\n    'agent-preset/selected': { agentPreset: string; };\n    'team/mode': { enabled: boolean; };\n    'team/member': { version: 2; teamId: TeamId; member: TeamMemberSnapshot; };\n    'team/task': { version: 2; teamId: TeamId; task: TeamTaskSnapshot; };\n    'team/message/queued': { version: 2; teamId: TeamId; message: TeamMessageSnapshot; };\n    'team/message/delivered': { version: 2; teamId: TeamId; messageId: TeamMessageId; targetId: SessionId; };\n    'working-directory/change': { cwd: string; };\n    'image/offload': { targets: ImageOffloadTarget[]; };\n    'session/title': SessionTitleEventData;\n    'todo/write': { todos: TodoItem[]; };\n    'approval/asked': { id: ApprovalRequestId; toolName: string; callId?: ToolCallId; reason?: string; };\n    'approval/decided': { id: ApprovalRequestId; outcome: ApprovalOutcome; };\n    'approval/policy': { policy: ApprovalPolicy; source?: 'delegation'; };\n    'command/run': { commandId: CommandId; name: string; args?: string; source: CommandSource; };\n    'command/done': { commandId: CommandId; kind: 'success' | 'error'; text?: string; sourceEventSeq?: import('@deepseek-ai/dsh-session/types').SessionSeq; };\n    'permission/preset': { preset: string; };\n    'subagent/descriptor': SubagentDescriptorData;\n    'subagent/catalog': SubagentCatalogEvent;\n    'job/registered': JobRegisteredData;\n    'job/settled': JobSettledData;\n    'compaction/start': { compactionId: CompactionId; sourceCommandId?: CommandId; turn: number | null; };\n    'compaction/summary': { compactionId: CompactionId; sourceCommandId?: CommandId; summary: ContentBlock[]; shadowedRange: { start: SessionSeq; end: SessionSeq; }; shadowedSeqs: SessionSeq[]; shadowedTokenCount: number; provider: string; model: string; maxTokens?: number; usage?: TokenUsage; } & ({ rawOutput: ContentBlock[]; llmStreamCall: true; } | { rawOutput?: ContentBlock[]; llmStreamCall?: never; });\n    'compaction/end': { compactionId: CompactionId; sourceCommandId?: CommandId; turn: number | null; error?: string; };\n    'compaction/prune': { shadowedRange: { start: SessionSeq; end: SessionSeq; }; shadowedSeqs: SessionSeq[]; shadowedTokenCount: number; };\n    'tool/ptc-dispatch-start': PtcDispatchStartEventData;\n    'tool/ptc-dispatch': PtcDispatchEventData;\n    'feedback/record': FeedbackRecord;\n    'llm/retry': LlmRetryEventData;\n    'llm/retry-started': LlmRetryStartedEventData;\n    'goal/change': GoalChangeMeta;\n    'feedback/message-put': MessageFeedbackPut;\n    'feedback/message-delete': MessageFeedbackDelete;\n    'plan/mode': { active: boolean; };\n    'schedule/change': ScheduleChange;\n    'session-log-deepseek/delivery-accepted': { sessionId: import('@deepseek-ai/dsh-session/types').SessionId; sessionFormatVersion?: number; throughSeq: import('@deepseek-ai/dsh-session/types').SessionSeq; };\n    'subagent/model-selection-policy': { allowedModels: AllowedModelRoute[]; };\n    'workspace/changes': { turn: number; };\n}"
+            "declaration": "export interface SessionEventMap {\n    'turn/start': { turn: number; };\n    'turn/end': { turn: number; reason: TurnEndReason; };\n    'step/start': { turn: number; step: number; };\n    'step/end': { turn: number; step: number; };\n    'user/message': UserMessage;\n    'developer/message': { turn: number; step: number; message: DeveloperMessage; headerSeq?: SessionSeq; };\n    'system/message': { turn: number; step: number; message: SystemMessage; };\n    'assistant/message': { turn: number; step: number; message: AssistantMessage; stream: AssistantStreamRecord[]; usage?: TokenUsage; interrupted?: true; };\n    'assistant/attempt': { turn: number; step: number; stream: AssistantStreamRecord[]; };\n    'tool/call': { turn: number; step: number; callId: ToolCallId; name: string; arguments: string; };\n    'tool/result': { turn: number; step: number; message: ToolResultMessage; error?: { name: string; code: string; reason?: string; }; meta?: JsonValue; };\n    'request/header': { header: EpochHeader; reason: RequestHeaderReason; startsSeries?: true; };\n    'request/context': RequestContext;\n    'session/end-seed': { inherited?: true; };\n    'agent/inbox/spliced': { target: InboxTarget; start: number; removedCount?: number; inserted: UserMessage[]; outcome?: 'canceled'; };\n    'model/selection': ModelSelection;\n    'approval/asked': { id: ApprovalRequestId; toolName: string; callId?: ToolCallId; reason?: string; };\n    'approval/decided': { id: ApprovalRequestId; outcome: ApprovalOutcome; };\n    'approval/policy': { policy: ApprovalPolicy; source?: 'delegation'; };\n    'working-directory/change': { cwd: string; };\n    'workspace-root/change': { cwd: string; host?: { id: string; cwd: string; }; };\n    'sandbox/mode': { mode: SandboxMode; source?: 'delegation'; };\n    'action-cards/decision': ActionCardDecision;\n    'agent-preset/selected': { agentPreset: string; };\n    'team/mode': { enabled: boolean; };\n    'team/member': { version: 2; teamId: TeamId; member: TeamMemberSnapshot; };\n    'team/task': { version: 2; teamId: TeamId; task: TeamTaskSnapshot; };\n    'team/message/queued': { version: 2; teamId: TeamId; message: TeamMessageSnapshot; };\n    'team/message/delivered': { version: 2; teamId: TeamId; messageId: TeamMessageId; targetId: SessionId; };\n    'image/offload': { targets: ImageOffloadTarget[]; };\n    'session/title': SessionTitleEventData;\n    'todo/write': { todos: TodoItem[]; };\n    'command/run': { commandId: CommandId; name: string; args?: string; source: CommandSource; };\n    'command/done': { commandId: CommandId; kind: 'success' | 'error'; text?: string; sourceEventSeq?: import('@deepseek-ai/dsh-session/types').SessionSeq; };\n    'permission/preset': { preset: string; };\n    'subagent/descriptor': SubagentDescriptorData;\n    'subagent/catalog': SubagentCatalogEvent;\n    'job/registered': JobRegisteredData;\n    'job/settled': JobSettledData;\n    'tool/ptc-dispatch-start': PtcDispatchStartEventData;\n    'tool/ptc-dispatch': PtcDispatchEventData;\n    'compaction/start': { compactionId: CompactionId; sourceCommandId?: CommandId; turn: number | null; };\n    'compaction/summary': { compactionId: CompactionId; sourceCommandId?: CommandId; summary: ContentBlock[]; shadowedRange: { start: SessionSeq; end: SessionSeq; }; shadowedSeqs: SessionSeq[]; shadowedTokenCount: number; provider: string; model: string; maxTokens?: number; usage?: TokenUsage; } & ({ rawOutput: ContentBlock[]; llmStreamCall: true; } | { rawOutput?: ContentBlock[]; llmStreamCall?: never; });\n    'compaction/end': { compactionId: CompactionId; sourceCommandId?: CommandId; turn: number | null; error?: string; };\n    'compaction/prune': { shadowedRange: { start: SessionSeq; end: SessionSeq; }; shadowedSeqs: SessionSeq[]; shadowedTokenCount: number; };\n    'goal/change': GoalChangeMeta;\n    'plan/mode': { active: boolean; };\n    'feedback/record': FeedbackRecord;\n    'llm/retry': LlmRetryEventData;\n    'llm/retry-started': LlmRetryStartedEventData;\n    'feedback/message-put': MessageFeedbackPut;\n    'feedback/message-delete': MessageFeedbackDelete;\n    'schedule/change': ScheduleChange;\n    'session-log-deepseek/delivery-accepted': { sessionId: import('@deepseek-ai/dsh-session/types').SessionId; sessionFormatVersion?: number; throughSeq: import('@deepseek-ai/dsh-session/types').SessionSeq; };\n    'subagent/model-selection-policy': { allowedModels: AllowedModelRoute[]; };\n    'workspace/changes': { turn: number; };\n}"
           },
           {
             "name": "SessionEventType",
             "declaration": "export type SessionEventType = keyof SessionEventMap;"
           },
           {
+            "name": "SessionForkMeta",
+            "declaration": "export type SessionForkMeta = Pick<SessionHeaderMeta, 'cwd' | 'parentSession' | 'origin' | 'delegationDepth' | 'agentPreset'>;"
+          },
+          {
+            "name": "SessionForkOptions",
+            "declaration": "export interface SessionForkOptions {\n    readonly at: SessionSeq;\n    readonly meta?: SessionForkMeta;\n}"
+          },
+          {
             "name": "SessionHeader",
-            "declaration": "export interface SessionHeader {\n    readonly version: typeof SESSION_FORMAT_VERSION;\n    readonly id: SessionId;\n    readonly createdAt: number;\n    readonly cwd?: string;\n    readonly parentSession?: SessionId;\n    readonly isSeeded: boolean;\n    readonly origin?: 'subagent';\n    readonly delegationDepth?: number;\n    readonly agentPreset?: string;\n}"
+            "declaration": "export interface SessionHeader {\n    readonly version: typeof SESSION_FORMAT_VERSION;\n    readonly id: SessionId;\n    readonly createdAt: number;\n    readonly cwd?: string;\n    readonly parentSession?: SessionId;\n    readonly isSeeded: boolean;\n    readonly origin?: SessionOrigin;\n    readonly delegationDepth?: number;\n    readonly agentPreset?: string;\n}"
+          },
+          {
+            "name": "SessionHeaderMeta",
+            "declaration": "export interface SessionHeaderMeta {\n    readonly cwd?: string;\n    readonly parentSession?: SessionId;\n    readonly createdAt?: number;\n    readonly isSeeded?: boolean;\n    readonly origin?: SessionOrigin;\n    readonly delegationDepth?: number;\n    readonly agentPreset?: string;\n}"
           },
           {
             "name": "SessionId",
@@ -737,6 +848,10 @@ export const TYPERT = {
           {
             "name": "SessionLogOffset",
             "declaration": "export type SessionLogOffset = BrandedNumber<'SessionLogOffset'>;"
+          },
+          {
+            "name": "SessionOrigin",
+            "declaration": "export type SessionOrigin = 'subagent' | 'side' | 'rewind';"
           },
           {
             "name": "SessionReferenceSource",
@@ -751,8 +866,28 @@ export const TYPERT = {
             "declaration": "export type SessionSeq = BrandedNumber<'SessionSeq'>;"
           },
           {
+            "name": "SessionSeqCursor",
+            "declaration": "export type SessionSeqCursor = SessionSeq | -1;"
+          },
+          {
+            "name": "SessionStateEntry",
+            "declaration": "export interface SessionStateEntry<S> {\n    readonly value: S;\n    readonly meta: SessionStateMeta;\n    readonly error?: unknown;\n}"
+          },
+          {
+            "name": "SessionStateKeySelection",
+            "declaration": "export type SessionStateKeySelection = readonly string[] | ReadonlySet<string>;"
+          },
+          {
+            "name": "SessionStateMeta",
+            "declaration": "export interface SessionStateMeta {\n    readonly seq: SessionSeqCursor;\n    readonly stateVersion: number | undefined;\n    readonly registered: boolean;\n    readonly error: boolean;\n}"
+          },
+          {
+            "name": "SessionStateSnapshot",
+            "declaration": "export interface SessionStateSnapshot {\n    readonly asOfSeq: SessionSeqCursor;\n    readonly states: Record<string, unknown>;\n    readonly meta: Record<string, SessionStateMeta>;\n    readonly error?: unknown;\n}"
+          },
+          {
             "name": "SessionSurface",
-            "declaration": "export interface SessionSurface {\n    readonly nodes: readonly SessionSeq[];\n    readonly replaceGeneration: number;\n    readonly contentGeneration: number;\n}"
+            "declaration": "export interface SessionSurface {\n    readonly nodes: readonly SessionSeq[];\n    readonly systemNodes: readonly SystemSurfaceNode[];\n    readonly replaceGeneration: number;\n    readonly contentGeneration: number;\n}"
           },
           {
             "name": "SessionTitleEventData",
@@ -793,6 +928,10 @@ export const TYPERT = {
           {
             "name": "SubagentCapabilities",
             "declaration": "export interface SubagentCapabilities {\n    readonly agentOptions: boolean;\n    readonly agentPreset: boolean;\n    readonly outputSchema: boolean;\n    readonly depthLimit: boolean;\n}"
+          },
+          {
+            "name": "SubagentCapacity",
+            "declaration": "export interface SubagentCapacity {\n    readonly running: number;\n    readonly limit: number;\n}"
           },
           {
             "name": "SubagentCatalogEvent",
@@ -848,7 +987,7 @@ export const TYPERT = {
           },
           {
             "name": "SubagentProvider",
-            "declaration": "export interface SubagentProvider {\n    readonly name: string;\n    readonly capabilities: SubagentCapabilities;\n    readonly inheritsParentContext: boolean;\n    readonly agentRouteDefaults?: Readonly<{ provider: string; model: string; }>;\n    start?(request: ResolvedSubagentStartRequest): Promise<SubagentRun>;\n    prepareContinuable?(request: ContinuableCreateRequest): Promise<ContinuableCreateSpec>;\n}"
+            "declaration": "export interface SubagentProvider {\n    readonly name: string;\n    readonly capabilities: SubagentCapabilities;\n    readonly inheritsParentContext: boolean;\n    readonly agentRouteDefaults?: Readonly<{ provider: string; model: string; }>;\n    readonly continuable?: true;\n    start?(request: ResolvedSubagentStartRequest): Promise<SubagentRun>;\n}"
           },
           {
             "name": "SubagentResult",
@@ -857,6 +996,14 @@ export const TYPERT = {
           {
             "name": "SubagentRun",
             "declaration": "export interface SubagentRun {\n    readonly id: SessionId;\n    readonly result: Promise<SubagentResult>;\n    dispose(): Promise<void>;\n}"
+          },
+          {
+            "name": "SubagentSelectModelReceipt",
+            "declaration": "export interface SubagentSelectModelReceipt {\n    readonly selected: ModelSelection;\n}"
+          },
+          {
+            "name": "SubagentSelectModelRequest",
+            "declaration": "export interface SubagentSelectModelRequest {\n    readonly childSessionId: SessionId;\n    readonly provider: string;\n    readonly model: string;\n    readonly reasoningEffort?: string;\n}"
           },
           {
             "name": "SubagentSendMessageOptions",
@@ -896,11 +1043,19 @@ export const TYPERT = {
           },
           {
             "name": "SystemPromptMessageSource",
-            "declaration": "export interface SystemPromptMessageSource {\n    kind: 'system-prompt';\n}"
+            "declaration": "export interface SystemPromptMessageSource {\n    kind: 'system-prompt';\n    readonly complete?: true;\n    readonly reset?: true;\n    readonly sections?: readonly SystemPromptSectionState[];\n}"
+          },
+          {
+            "name": "SystemPromptSectionState",
+            "declaration": "export type SystemPromptSectionState = { readonly name: string; readonly noticeIndex?: readonly number[]; } & ({ readonly state: 'active'; readonly order: number; readonly contentIndex: number; } | { readonly state: 'retired'; readonly contentIndex?: never; });"
           },
           {
             "name": "SystemPromptUpdate",
             "declaration": "export type SystemPromptUpdate = 'in-history';"
+          },
+          {
+            "name": "SystemSurfaceNode",
+            "declaration": "export interface SystemSurfaceNode {\n    readonly seq: SessionSeq;\n    readonly isEmpty: boolean;\n}"
           },
           {
             "name": "TeamId",

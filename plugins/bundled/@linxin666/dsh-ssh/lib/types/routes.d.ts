@@ -1,31 +1,21 @@
 /**
- * The /api/dsh-ssh route family: host CRUD, exec, cluster, SFTP transfer
- * (NDJSON progress stream for uploads, binary stream for downloads), remote
- * listing, tunnels, and the WebSocket PTY terminal upgrade. Every route
- * carries a loopback-only trust fence (plus browser same-origin markers) —
- * these endpoints execute commands on remote servers, so LAN-exposed dsh web
- * deployments must not serve them.
+ * Every route executes remote operations and must pass Host connection trust
+ * or the strict loopback and same-origin fence.
  */
 import type { WebRoute, WebUpgradeRoute } from '@deepseek-ai/dsh-host-webserver';
 import type { SshEngine } from './engine.ts';
 import { TerminalSessionRegistry } from './engine/terminal-sessions.ts';
+import { type HostConnectionReader } from './connection-trust.ts';
 import type { HostStore } from './store.ts';
-/** Route family dependencies. */
 export interface SshRoutesDeps {
-    /** The host store (CRUD). */
     store: HostStore;
-    /** The engine (ops). */
     engine: SshEngine;
-    /** Temp dir for upload/download staging (tests inject a sandbox). */
+    /** Host connection trust decision, read afresh for every request. */
+    connection?: HostConnectionReader;
     stagingDir?: string;
-    /** Upload byte cap override (tests); defaults to MAX_UPLOAD_BYTES. */
     maxUploadBytes?: number;
+    maxDownloadBytes?: number;
 }
-/**
- * Build every /api/dsh-ssh route (exact paths) plus the terminal upgrade.
- * @param deps - store, engine, staging dir.
- * @returns routes and the upgrade route.
- */
 export declare function makeRoutes(deps: SshRoutesDeps): {
     routes: WebRoute[];
     upgrade: WebUpgradeRoute;

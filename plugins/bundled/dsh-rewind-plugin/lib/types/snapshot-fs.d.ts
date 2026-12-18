@@ -23,8 +23,6 @@ export declare function isEnoent(error: unknown): boolean;
  * steps.
  */
 export declare function writeJsonAtomic(file: string, data: unknown, afterTempWrite?: () => void): Promise<void>;
-/** Recursive byte total of a directory tree (never follows symlinks). */
-export declare function dirBytes(dir: string): Promise<number>;
 /**
  * True when the path is not a single regular file: a symlink, a hard link
  * (`nlink > 1`), a directory, a FIFO or a device. None is ever written,

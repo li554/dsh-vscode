@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/npm/v/@linxin666/dsh-ssh?style=flat-square" alt="Version">
   &nbsp;
-  <img src="https://img.shields.io/badge/DSH-%3E%3D0.2.2--rc.2-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="DSH">
+  <img src="https://img.shields.io/badge/DSH-%3E%3D0.2.3--alpha.4-4c6ef5?style=flat-square&amp;labelColor=454a54" alt="DSH">
   &nbsp;
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License">
 </p>
@@ -21,7 +21,8 @@
 
 | 能力 | 说明 |
 | --- | --- |
-| 主机管理 | 增删改查、搜索、连接测试；支持按环境 / 标签分组折叠与组内批量测试；配置存 `~/.dsh/dsh-ssh.json`；支持密钥 / 密码 / ssh-agent 认证（OpenSSH agent，Windows 上仍可选 Pageant）、passphrase 密钥、ProxyJump 跳板机（多级）与 OpenSSH `ProxyCommand` 传输层（堡垒机客户端场景） |
+| 主机管理 | 增删改查、搜索、连接测试；支持按环境 / 标签分组折叠与组内批量测试；配置存 `~/.dsh/dsh-ssh.json`，凭据加密落盘；支持密钥 / 密码 / ssh-agent 认证（OpenSSH agent，Windows 上仍可选 Pageant）、passphrase 密钥、导入私钥、ProxyJump 跳板机（多级）与 OpenSSH `ProxyCommand` 传输层（堡垒机客户端场景） |
+| 受管密钥 | 「密钥」页签登记名称、本机私钥绝对路径或导入的私钥正文、可选口令与备注，列表显示来源、可用状态及引用主机。主机表单提供受管密钥下拉框与自定义路径，旧的手填路径自动匹配；显式选择后由宿主侧解析密钥材料，不向浏览器回读口令或私钥正文。路径型密钥只读取文件元数据，导入正文加密保存 |
 | 配置导入 | 一键解析标准 `~/.ssh/config`（Host/HostName/User/Port/IdentityFile/IdentityAgent/ForwardAgent/ProxyJump/ProxyCommand、`Include` 文件、无 HostName 的块）；`ForwardAgent yes|true|on` 导入为启用，`no|false|off` 或没有该指令导入为关闭；被跳过的块逐条列出原因（通配符 pattern、别名已存在、Match 条件块、字段不合法） |
 | 持久连接池 | 每台主机复用长连接（对应 ssh-skill 的守护进程），空闲 30 分钟自动断开，断线自动重连（最多 3 次） |
 | Agent 转发 | 按主机选择性启用（`ssh -A`）：主机表单提供「启用 Agent 转发」勾选框，主机列表为已启用的主机显示「Agent 转发」标记；`ssh_list` 输出带 `forwardAgent`，渲染表格中对应一列。转发的本地端点依次取主机配置的 agent 路径、`SSH_AUTH_SOCK`、Windows 上的原生 OpenSSH 命名管道（`\\.\pipe\openssh-ssh-agent`）；三者都拿不到时连接直接报错，不会静默地不转发。服务端拒绝该请求（`AllowAgentForwarding no`）时原样呈现服务端错误，绝不静默降级为未转发的会话。关闭时不写入配置文件 |
@@ -34,10 +35,19 @@
 
 面板在首次打开时加载内容。关闭后重新打开会保留选中的页签、表单草稿与全部终端标签。不在前台的终端标签仍由 Host 保活：视图只做 detach，切回该标签时按 session id 重新 attach，并把 Host 的滚动缓冲回放进同一个 xterm。远端 shell 退出后标签与最后一屏内容保留、不会消失；关闭后台标签只在 Host 确认关闭后才移除标签，关闭帧送不到 Host 时标签保留并给出提示。隧道列表仅在隧道页签、面板和浏览器页面都可见时每五秒刷新；隐藏时暂停自动查询，恢复可见时立即刷新，慢查询期间不叠加请求。端口转发本身继续在 Host 中运行。
 
+## 跨插件服务
+
+宿主半区发布一个 cordis 服务 `dshSsh`（`DSH_SSH_API_VERSION = 1`），同一 DSH 宿主进程内的其他插件因此可以直接复用本插件的主机清单与连接池，而不必自建一套：`hosts.list()`、`hosts.find(alias)`、`exec(alias, command, { timeoutMs, signal })`、`upload(alias, localPath, remotePath)`、`download(alias, remotePath, localPath)`。消费方用 `ctx.inject(['dshSsh'], ...)` 注入，并从 `src/service.ts` 同形重述类型；它不 import 本包。
+
+该服务面是面板、Web 终端与 `ssh_*` 工具所共用引擎的薄转发，因此消费方与它们共享同一份池化连接、同一个连接上限与同一份主机配置。它自身不持有状态，也不提供终端、隧道、集群与流式成员：消费方需要回放的日志是远端的文件，由它按字节偏移经 `exec` 读取。
+
+服务只在总开关打开期间发布，并随插件一同撤走：关闭开关或卸载插件都会卸载每个依赖方的 inject 作用域，用户关掉的插件不会留下仍在操作主机的消费方。
+
 ## 安全模型
 
-- 所有 `/api/dsh-ssh/*` 路由仅限 loopback 访问（含同源校验）——对远程服务器执行命令的接口不会暴露给局域网。
-- 密码 / 密钥口令以明文保存在 `~/.dsh/dsh-ssh.json`，文件权限 0600、目录 0700（与 ssh-skill 把密码写进 ssh-config 注释同一信任模型）。
+- `/api/dsh-ssh/*` 与终端 upgrade 优先采用宿主 `connection` 服务的准入判定（已认证 / trusted-host 反向代理），否则沿用严格的 loopback + 同源校验。远程访问必须配置宿主自己的 `--trusted-host`；转发头本身绝不构成放行依据，宿主拒绝或无法裁决时原回环围栏保持不变。
+- 密码、密钥口令与导入的私钥正文在写入 `~/.dsh/dsh-ssh.json` 前用 AES-256-GCM 加密。32 字节主密钥存放在操作系统钥匙串（Windows 凭据管理器、macOS 钥匙串或 Linux Secret Service），不进入配置文件或日志。文件权限仍为 0600、目录 0700。旧版明文存储在首次涉及凭据的读取时原子迁移；迁移或解密失败会中止该操作，既不继续使用明文，也不覆盖原文件。
+- 不含机密的清单读取（`ssh_list`、主机面板、`dshSsh.hosts.*`、受管密钥列表与集群目标筛选）只解析落盘的公开字段，不打开钥匙串、不解密凭据，也不迁移旧版存储，因此在没有 Secret Service 的 headless 宿主上仍可读取主机元数据。Linux 构建在凭据路径上仍强制使用 Secret Service，而不是重启后失效的内核 keyutils。钥匙串不可用或已锁定时，涉及凭据的读写会明确失败；已有密文时插件绝不生成替代主密钥。
 - ssh-agent 认证仅保存 agent socket 路径（或 `pageant` 特殊值），不读取也不保存任何私钥材料。空的 agent 路径不是机密，任何时候都会提交：它表示自动检测（`SSH_AUTH_SOCK`，Windows 上再退到原生 OpenSSH 命名管道），因此把主机改成 SSH Agent 后即使路径留空也会生效。
 - Agent 转发是按主机选择性启用的能力，默认关闭。启用 `forwardAgent` 后，该主机上的每个 exec 与 PTY 会话都会向服务端请求 `auth-agent-req@openssh.com`，这意味着远端主机可以用你本机的密钥以这台机器的身份完成认证。只为你信任的主机启用，并记住这类主机上的每个会话都能使用被转发的 agent。本地端点（主机配置的 agent 路径、`SSH_AUTH_SOCK`、Windows 上的原生 OpenSSH 命名管道）解析不出来时连接直接失败，而不是什么都不转发；服务端拒绝该请求时，其错误原样呈现。
 - 隧道只监听 `127.0.0.1`。
@@ -47,7 +57,9 @@
 - Agent 使用工具前，主机需先在 GUI 中配置（或从 ~/.ssh/config 导入）。
 - `ssh_upload` / `ssh_download` 以宿主进程权限直接读写本机任意路径（不经 bash 沙箱）——与 ssh-skill 的宿主本地路径语义一致，注意该权限面。
 - Agent 传输工具只在本机与远程 SSH 主机之间移动文件；本机文件的读写一律使用本地文件工具（read / write / edit / bash），不要使用 `ssh_*` 工具。
+- 远程执行宿主声明（DSH 0.3.0-rc.2+）：`ssh_list` 声明 `host: 'independent'`，`ssh_exec` 与 `ssh_cluster` 声明 `host: 'explicit'`（始终按调用方指定的 SSH 别名路由）；`ssh_upload`、`ssh_download` 与 `ssh_tunnel` 刻意不声明 `host`（保持仅本机可用），避免绑定到远程执行宿主的会话把宿主本机的 `localPath` 或 `127.0.0.1` 端口与远端主机混淆。
 - exec / cluster 的远程输出原样返回（不脱敏），命令如 `env` 可能把远端环境中的密钥带回对话记录。
+- `dshSsh` 是宿主进程内的服务，不是网络面：装载进本宿主的任何插件都能经它执行远程命令、传输文件，可达范围与 `ssh_*` 工具相同，且没有按消费方的权限分级。它绝不交出凭据材料——`hosts.list()` 与 `hosts.find()` 只返回主机的公开字段，不含密码、口令、私钥路径、agent 路径与 `proxyCommand` 原文。
 
 ## 安装
 
@@ -73,7 +85,7 @@ dsh plugin --profile web add link:$(pwd)/packages/dsh-ssh
 
 ## 数据
 
-- 主机配置：`~/.dsh/dsh-ssh.json`（版本化 JSON，原子写入）
+- 主机与受管密钥配置：`~/.dsh/dsh-ssh.json`（版本化 JSON，原子写入；新增首个受管密钥时才增加增量 `keys` 集合）
 - 传输暂存：`os.tmpdir()/dsh-ssh-uploads/`（目录 0700，传输中的文件 0600）
 
 ## 开发
@@ -86,6 +98,7 @@ pnpm --filter @linxin666/dsh-ssh build   # tsc 类型 + tsdown 双半区产物
 
 ## 已知限制
 
+- 修改或删除受管密钥只改变受管记录，绝不改写或删除既有主机的密钥材料、导入正文与私钥文件；确认框列出全部引用主机，路径不再匹配的主机保留为自定义路径。
 - 上传的远程目标路径必须是绝对路径（相对路径会被拒绝）。
 - 下载暂不支持整个目录（逐文件下载）；上传支持目录递归（walk 本地目录逐文件传）。
 - exec 断线自动重连（最多 3 次）可能重复执行非幂等命令——长命令注意副作用。
@@ -95,6 +108,7 @@ pnpm --filter @linxin666/dsh-ssh build   # tsc 类型 + tsdown 双半区产物
 - ssh_config 导入会展开 `Include`（glob、`~`、多路径、相对配置目录），但不支持环境变量与 `%` token；`Host a b` 这类多 pattern 行仍只导入第一个 pattern。
 - 断点续传（resume）暂未实现。
 - Agent 工具的传输为宿主机器本地路径（与 ssh-skill 相同的语义）。
+- 在没有可用系统钥匙串的宿主上，清单读取仍然可用。需要保留或加密凭据材料的写入仍要求钥匙串；不含凭据的写入可以成功，但该状态下插件不会改写旧版明文存储。
 
 ## 数据遥测
 

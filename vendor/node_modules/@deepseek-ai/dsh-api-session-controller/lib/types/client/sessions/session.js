@@ -1,6 +1,7 @@
 // Sessions remain resident after creation so their open Remote sources keep running off-screen.
-import { randomUUID } from '@deepseek-ai/dsh-util-crypto';
+import { base64ToBytes, randomUUID } from '@deepseek-ai/dsh-util-crypto';
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session/types';
+import { isDurableEntry, tailPageStart } from "./buffered-pages.js";
 import { SessionEventStream } from "../transport.js";
 import { MutableSessionEventSource } from "../contract/events.js";
 import { Notifier } from "./notifier.js";
@@ -259,9 +260,7 @@ export class Session {
         });
         if (!result.ok)
             return result;
-        const binary = atob(result.value.data);
-        const data = Uint8Array.from(binary, char => char.charCodeAt(0));
-        return { ok: true, value: { attachment: result.value.attachment, data } };
+        return { ok: true, value: { attachment: result.value.attachment, data: base64ToBytes(result.value.data) } };
     }
     /** Apply one operation to a still-pending queue occurrence. */
     async updateQueue(itemId, action) {
@@ -509,11 +508,14 @@ export class Session {
     async resync() {
         if (this.openState === 'cold')
             return; // never opened: no window to rebuild (doOpen flips to 'loading' synchronously, so cold implies no in-flight open)
-        this.openGeneration++;
+        const generation = ++this.openGeneration;
         this.clearOlderHistory();
         const events = this.events;
         this.events = undefined;
         await events?.dispose();
+        // A disconnect during teardown ends this rebuild; the Session stays cold.
+        if (generation !== this.openGeneration)
+            return;
         this.openPromise = null;
         this.openState = 'cold';
         this.openError = null;
@@ -588,9 +590,14 @@ export class Session {
         this.blankBit = blank;
         this.notifier.markDirty();
     }
-    /** `api-session/removed` relay: flag the snapshot while retaining the resident instance. */
-    handleRemoved() {
-        this.removed = true;
+    /**
+     * Set `SessionSnapshot.removed`; the resident instance is retained.
+     * @param removed - whether the Host Session list omits this Session.
+     */
+    handleRemoved(removed) {
+        if (this.removed === removed)
+            return;
+        this.removed = removed;
         this.notifier.markDirty();
     }
     /**
@@ -600,6 +607,50 @@ export class Session {
     handleAgentError(message) {
         this.lastAgentError = message;
         this.notifier.markDirty();
+    }
+    /**
+     * Keep only the last page visible and buffer the older entries in the event stream, so paging back returns them
+     * without a request. Applies only to an open window longer than one page with no paging in progress.
+     */
+    bufferOlder() {
+        // A page that arrived but was not consumed joins the window first, so no remounted view finds it waiting.
+        this.consumeOlder();
+        const events = this.events;
+        if (this.openState !== 'open' || events === undefined || this.olderRequest !== null || this.pendingHistory !== null)
+            return;
+        const { entries } = this.eventSource.getSnapshot();
+        const start = tailPageStart(entries, HISTORY_PAGE_OPTIONS.turnWindow);
+        const first = entries[start];
+        const older = entries.slice(0, start);
+        if (first === undefined || older.length === 0 || !older.every(isDurableEntry))
+            return;
+        events.bufferOlder(older, first.event.seq, this.hasMore);
+        this.baseSeq = SessionLogOffset(first.event.seq);
+        this.hasMore = true;
+        this.historyWasPartial = true;
+        this.eventSource.replace(entries.slice(start), true);
+        this.notifier.markDirty();
+    }
+    /**
+     * Close the event connection and drop the window while keeping the Session object, including pending
+     * submission echoes; the next `open()` connects as the first open did.
+     * @returns when the Remote iterator has completed teardown.
+     */
+    async disconnect() {
+        if (this.openState === 'cold')
+            return;
+        this.openGeneration++;
+        this.clearOlderHistory();
+        const events = this.events;
+        this.events = undefined;
+        this.openPromise = null;
+        this.openState = 'cold';
+        this.openError = null;
+        this.baseSeq = SessionLogOffset(0);
+        this.hasMore = false;
+        this.eventSource.replace([], false);
+        this.notifier.markDirty();
+        await events?.dispose();
     }
     /**
      * Stop the Session's live Remote source.
@@ -750,8 +801,8 @@ export class Session {
                 this.notifier.markDirty();
         }
         else if (result?.type === 'transient') {
+            // A live chunk changes no SessionSnapshot field; the event feed alone publishes it.
             this.eventSource.append(result.entry);
-            this.notifier.markDirty();
         }
     }
     /** Prepend one stream-validated history page. */

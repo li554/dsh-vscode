@@ -1,6 +1,6 @@
 /**
  * Direct-child and recursive descendant discovery from parent-owned catalogs.
- * Each catalog read releases its Session observation before the next branch.
+ * Listing treats the stored catalog, including an empty one, as the parent's complete membership.
  * @module @deepseek-ai/dsh-subagent
  */
 var __addDisposableResource = (this && this.__addDisposableResource) || function (env, value, async) {
@@ -58,23 +58,27 @@ var __disposeResources = (this && this.__disposeResources) || (function (Suppres
 import { SubagentError } from "./error.js";
 import { isAgentName, joinAgentPath } from "./names.js";
 /**
- * Read one parent's durable catalog through a live-preferred Session observation.
- * @param ctx - context carrying the Session query service.
+ * Read the parent's live or cached catalog, observing the Session on a miss.
+ * @param ctx - context carrying the Session store, projections, and optional persistence and query services.
  * @param parentSessionId - parent whose direct children are requested.
- * @param signal - cancellation forwarded to the Session observation.
+ * @param signal - cancellation for stored reads.
  * @returns direct-child rows in parent catalog event order.
  * @throws {@link SubagentError} when query or catalog projection is unavailable.
  */
 export async function listChildren(ctx, parentSessionId, signal) {
     const env_1 = { stack: [], error: void 0, hasError: false };
     try {
+        const options = signal === undefined ? {} : { signal };
+        // An unreadable projection falls back to the observation's normal Session diagnostics.
+        const projected = await catalogProjection(ctx, parentSessionId, options).catch(() => undefined);
+        if (!signal?.aborted && projected?.values.subagentCatalog !== undefined && !('error' in projected)) {
+            return projected.values.subagentCatalog;
+        }
         const query = ctx.get('sessionQuery');
         if (query === undefined) {
             throw new SubagentError('listing subagents requires the sessionQuery service (load @deepseek-ai/dsh-session-query)', 'SUBAGENT_CONTROL_QUERY_UNAVAILABLE');
         }
-        const parent = __addDisposableResource(env_1, await query.observeSession(parentSessionId, {
-            ...signal === undefined ? {} : { signal },
-        }), false);
+        const parent = __addDisposableResource(env_1, await query.observeSession(parentSessionId, options), false);
         const entries = parent.projections?.values.subagentCatalog;
         if (entries === undefined) {
             throw new SubagentError('listing subagents requires the registered subagentCatalog projection', 'SUBAGENT_CONTROL_PROJECTIONS_UNAVAILABLE');
@@ -89,6 +93,18 @@ export async function listChildren(ctx, parentSessionId, signal) {
         __disposeResources(env_1);
     }
 }
+/** Read only the catalog key. A Session attached during the header lookup takes precedence. */
+async function catalogProjection(ctx, id, options) {
+    const sessions = ctx.get('sessions');
+    let live = sessions?.get(id);
+    const stored = live === undefined ? await ctx.get('sessionPersistence')?.stat(id, options) : undefined;
+    live ??= sessions?.get(id);
+    if (live !== undefined)
+        return ctx.sessionProjections.getProjections(live, ['subagentCatalog']);
+    if (stored?.header.id === id)
+        return ctx.sessionProjections.getProjectionsFromCache(stored.header, ['subagentCatalog']);
+    return undefined;
+}
 /**
  * Walk reachable parent catalogs in stable pre-order without loading Agents.
  * @see SubagentRuntime.listDescendants for failure and cancellation semantics.
@@ -100,7 +116,7 @@ export async function listChildren(ctx, parentSessionId, signal) {
 export async function listDescendants(ctx, rootSessionId, signal) {
     const sessions = ctx.get('sessions');
     if (sessions === undefined) {
-        throw new SubagentError('listing subagents requires the session store (load @deepseek-ai/dsh-session)', 'SUBAGENT_CONTROL_SESSION_STORE_UNAVAILABLE');
+        throw new SubagentError('listing subagents requires the session store (load @deepseek-ai/dsh-session-store)', 'SUBAGENT_CONTROL_SESSION_STORE_UNAVAILABLE');
     }
     const readChildren = async (id) => {
         assertListingNotCancelled(signal);

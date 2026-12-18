@@ -1,15 +1,9 @@
-import { t as provideMemoryRuntime } from "./runtime-DmL0It3P.js";
 import { DEFAULT_MEMORY_VIEW_BUDGET } from "./contracts.js";
-import { c as jsonClone } from "./definitions-DU7MLBhu.js";
+import { l as jsonClone } from "./definitions-BjVmMuNf.js";
+import { t as provideMemoryRuntime } from "./runtime-n9n3jqyw.js";
 import { Context } from "@deepseek-ai/cordis";
 import { readFileSync } from "node:fs";
 //#region src/sdk/testing.ts
-/**
-* A test fixture, not a production service or a second Loader. It mounts real
-* Cordis Fibers against the same Runtime/compiler used by the Host. The small
-* Loader identity adapter supplies only stable Entry ids for installMemory.
-* No built-in Source, Provider, database, browser, or private binding is needed.
-*/
 var MemoryCompositionRunner = class {
 	context = new Context();
 	#runtime = provideMemoryRuntime(this.context);
@@ -138,7 +132,6 @@ var MemoryCompositionRunner = class {
 			lease.release();
 		}
 	}
-	/** Exercise the public protocol, including rejected confirmation/revision cases. */
 	async executeManagement(request) {
 		this.#assertOpen();
 		const lease = this.#generations.acquire();
@@ -148,7 +141,6 @@ var MemoryCompositionRunner = class {
 			lease.release();
 		}
 	}
-	/** Same scoped management contract a Source page receives, backed by real generations. */
 	async managementClient(sourceInstanceKey, scopeValue = { storage: "custom" }) {
 		const scope = structuredClone(scopeValue);
 		const instance = (await this.managementCatalog(scope)).sources.find((source) => source.sourceInstanceKey === sourceInstanceKey);
@@ -202,12 +194,6 @@ var MemoryCompositionRunner = class {
 		if (this.#closed) throw new Error("MemoryCompositionRunner is disposed");
 	}
 };
-/**
-* Evaluate a trusted, already-built DSH Client artifact in a test. Dependencies
-* are explicit (normally the test's React and UI primitives), so no production
-* Loader, global registry, source alias, or second copy of React is required.
-* This is a test fixture, not another Client Loader implementation.
-*/
 function loadMemoryClientArtifact(path, dependencies) {
 	let declaration;
 	const loader = { load(value) {

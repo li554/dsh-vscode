@@ -6,5 +6,5 @@ export declare function RuntimePage(props: {
     writeEnabled: boolean;
     focusText?: string;
     onRevealElement?(element: HTMLElement): void;
-    onMutate: () => void;
+    onMutate?: () => void;
 }): JSX.Element;

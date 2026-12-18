@@ -14,7 +14,7 @@ declare module '@deepseek-ai/dsh-llm' {
     }
 }
 /** Supported UI/config locales; missing and unsupported values use English. */
-export type AutoContinueLocale = 'en' | 'zh' | 'ru';
+export type AutoContinueLocale = 'en' | 'zh' | 'ru' | 'ja';
 export declare function resolveLocale(locale: unknown): AutoContinueLocale;
 export type SessionMode = 'default' | 'off' | 'recover' | 'loop';
 export interface SessionPolicy {
@@ -35,6 +35,7 @@ export declare const LOCALIZED_TEXT_DEFAULTS: {
         readonly continueTextSilent: "继续。你上一轮只输出了内部推理, 既没有回复也没有调用工具, 用户什么都没看到。每一轮都要以工具调用或可见回复结束。";
         readonly continueTextLoop: "继续";
         readonly continueTextInterrupted: "继续。宿主在你上一轮运行期间重启了; 重启时未完成的工具调用已按「结果未知」收尾。从中断处继续, 重试可能有副作用的操作前先核实外部状态。";
+        readonly continueTextQuestion: "这是宿主重启后插件自动发送的消息, 不是用户的回复。你上一步向用户提出的问题因重启中断, 用户还没有回答。请重新提出同一个问题并等待回答, 不要替用户做决定。";
         readonly guardPendingText: "(上一步工具「{tool}」可能未完成, 先确认状态再继续, 不要重复执行)";
         readonly guardDoneText: "(上一步工具「{tool}」已完成, 结果: {result}; 不要重复执行, 直接继续)";
         readonly loopText: "(检测到你可能陷入循环, 请停止重复刚才的动作, 换一种方式继续)";
@@ -45,6 +46,7 @@ export declare const LOCALIZED_TEXT_DEFAULTS: {
         readonly continueTextSilent: "Continue. Your previous turn ended with internal reasoning only, with no message and no tool call, so nothing reached the user. Always finish a turn with a tool call or a visible answer.";
         readonly continueTextLoop: "Continue";
         readonly continueTextInterrupted: "Continue. The harness was restarted while your previous turn was still running; tool calls pending at the restart are recorded with unknown outcomes. Resume where you left off, verifying external state before retrying anything that may have side effects.";
+        readonly continueTextQuestion: "This message was sent automatically by the plugin after a harness restart; it is not the user's reply. The question you asked the user was cut off by the restart and has not been answered. Ask the same question again and wait for the answer; do not decide for the user.";
         readonly guardPendingText: "(The previous tool \"{tool}\" may not have completed. Check its state before continuing and do not run it again.)";
         readonly guardDoneText: "(The previous tool \"{tool}\" completed successfully. Result: {result}; do not run it again. Continue from there.)";
         readonly loopText: "(You may be stuck in a loop. Stop repeating the last action and continue with a different approach.)";
@@ -55,9 +57,21 @@ export declare const LOCALIZED_TEXT_DEFAULTS: {
         readonly continueTextSilent: "Продолжай. Предыдущий ход закончился только внутренним рассуждением: ни ответа, ни вызова инструмента, поэтому пользователь ничего не увидел. Каждый ход должен заканчиваться вызовом инструмента или видимым ответом.";
         readonly continueTextLoop: "Продолжай";
         readonly continueTextInterrupted: "Продолжай. Хост перезапустился, пока предыдущий ход ещё выполнялся; вызовы инструментов, незавершённые на момент перезапуска, записаны с неизвестным результатом. Продолжай с места остановки, проверяя внешнее состояние перед повтором действий с возможными побочными эффектами.";
+        readonly continueTextQuestion: "Это сообщение плагин отправил автоматически после перезапуска хоста, это не ответ пользователя. Вопрос, который ты задал пользователю, прервался из-за перезапуска, и ответа на него ещё нет. Задай тот же вопрос снова и дождись ответа, не принимай решение за пользователя.";
         readonly guardPendingText: "(Предыдущий инструмент «{tool}», возможно, не завершился. Проверь его состояние перед продолжением и не запускай его повторно.)";
         readonly guardDoneText: "(Предыдущий инструмент «{tool}» завершился успешно. Результат: {result}; не запускай его повторно, продолжай с этого места.)";
         readonly loopText: "(Похоже, ты застрял в цикле. Перестань повторять последнее действие и продолжай другим способом.)";
+    };
+    readonly ja: {
+        readonly continueText: "続けて";
+        readonly continueTextMaxTokens: "続けて";
+        readonly continueTextSilent: "続けて。前のターンは内部の推論だけで終わり、返信もツール呼び出しもなかったため、ユーザーには何も表示されていません。ターンは必ずツール呼び出しか目に見える返信で終えてください。";
+        readonly continueTextLoop: "続けて";
+        readonly continueTextInterrupted: "続けて。前のターンの実行中にホストが再起動しました。再起動時に未完了だったツール呼び出しは「結果不明」として記録されています。中断したところから再開し、副作用のある操作をやり直す前に外部の状態を確認してください。";
+        readonly continueTextQuestion: "これはホストの再起動後にプラグインが自動で送ったメッセージで、ユーザーの返答ではありません。あなたがユーザーにした質問は再起動で中断され、まだ答えがありません。同じ質問をもう一度して、答えを待ってください。ユーザーの代わりに決めないでください。";
+        readonly guardPendingText: "(前のツール「{tool}」は完了していない可能性があります。続ける前に状態を確認し、再実行しないでください)";
+        readonly guardDoneText: "(前のツール「{tool}」は正常に完了しました。結果: {result}。再実行せず、そこから続けてください)";
+        readonly loopText: "(ループに陥っている可能性があります。直前の動作を繰り返すのをやめ、別の方法で続けてください)";
     };
 };
 /** The `auto-continue` settings section (all fields optional on the wire; the host schema carries defaults). */
@@ -82,6 +96,8 @@ export interface AutoContinueSettings {
     continueTextLoop?: string;
     /** Text sent when a turn is recovered after a harness restart closed it as interrupted. */
     continueTextInterrupted?: string;
+    /** Text sent instead of a continue text (and its guard note) while the user has not answered the last `ask_user_question`. */
+    continueTextQuestion?: string;
     /** Idempotency guard: inspect the last tool call before resuming and steer the model. */
     guardTools?: boolean;
     /** Guard text appended when the last tool call has no confirmed result (it may have partially executed). */
@@ -144,6 +160,8 @@ export interface AutoContinueSettings {
     offlineCheckMs?: number;
     /** Autonomous-loop round cap per session; 0 means unlimited. Resets when the user sends a message or turns the loop back on. */
     loopMaxIterations?: number;
+    /** Autonomous-loop stop marker: a completed turn whose visible text contains this literal stops the loop instead of continuing. Empty disables the check. */
+    loopStopMarker?: string;
 }
 /** Fully resolved configuration (built-in defaults + user overrides). */
 export type AutoContinueConfig = Required<AutoContinueSettings>;
@@ -238,7 +256,7 @@ interface ToolResultData {
             kind?: string;
             callId?: unknown;
         };
-        content?: Array<{
+        content?: ReadonlyArray<{
             type?: string;
             toolCallId?: unknown;
             content?: unknown;
@@ -362,6 +380,12 @@ export interface SessionState {
     lastFailure: FailureFacts | undefined;
     /** 最近一次失败的发生时间(模板 {elapsed} 与恢复统计用)。 */
     lastFailureAt: number;
+    /** 最近一次把子代理失败移交主会话的时间戳(去重)。 */
+    handedOffAt?: number;
+    /** 冷恢复请求正在途中(去重, 防止重复 prompt)。 */
+    reviveInFlight?: boolean;
+    /** 主会话正在自行恢复: 由插件自己的调度/发送显式维护, 不用时间戳猜测。 */
+    recovering?: boolean;
     /** callId 精确配对的工具调用、幂等护栏与 loop 重复态。 */
     tools: ToolInvocationTracker;
     /** 失败回合的编号(模板 {turn})。 */
@@ -382,12 +406,19 @@ export interface SessionState {
     lastAssistantText: string;
     /** 连续相同文本消息数(最强空转信号, 不限长度)。 */
     sameTextRun: number;
+    /**
+     * 本轮相同文本期间已见过的工具调用(name + arguments)。只有没见过的调用才算进展并清零
+     * `sameTextRun`; 复读步用轮换的旧调用装饰(A B C A B C)时计数照常累积(issue #103)。
+     */
+    sameTextCalls: Set<string>;
     /** 流式消息尚未闭合的有界尾段(assistant/chunk 增量分段检测用)。 */
     streamTail: string;
     /** 流式消息最近一个长段的归一化文本。 */
     streamLastSegment: string;
     /** 流式消息内连续近似重复长段计数。 */
     streamRepeatRun: number;
+    /** 流式消息最近若干段(或超长段的行)的归一化文本, 用于唯一率检测。 */
+    streamWindow: string[];
     /** 本回合已触发过 loop guard(防重复打断)。 */
     loopFired: boolean;
     /** loop 重启的延迟定时器(冷却结束后再 schedule)。 */
@@ -406,6 +437,22 @@ export interface SessionState {
     loopCapNotified: boolean;
     /** 上次观察到的循环开关; 由关到开时清零轮数。 */
     loopEnabled: boolean | undefined;
+    /**
+     * 本回合可见的模型文本, 用于自主循环的完成标记检测。只有本回合开始时尚有
+     * 标记可匹配时才累积; 回合结束检查后立刻清空, 空闲会话不会囤积文本。
+     */
+    turnVisibleText: string;
+    /** 本回合开始时生效的完成标记(空串 = 未配置, 不累积文本)。 */
+    turnStopMarker: string;
+    /** 本会话的自主循环已被完成标记停下(用户发消息或重新开启循环后解除)。 */
+    loopStopped: boolean;
+    /**
+     * 用户介入的代数。用户在回合进行中排队新消息会加一, 使该回合结束时的完成
+     * 标记失效——否则排队回合跑完后循环会莫名其妙地停下。
+     */
+    loopEpoch: number;
+    /** 本回合开始时的 loopEpoch, 用来判定标记是否仍属于当前上下文。 */
+    turnLoopEpoch: number;
 }
 export declare const freshState: () => SessionState;
 export declare const RECOVERY_WINDOW_MS: number;

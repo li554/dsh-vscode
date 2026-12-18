@@ -14,6 +14,7 @@
  */
 import { type ReactNode } from 'react';
 import type { SessionFace } from '@deepseek-ai/dsh-api-session-controller/client';
+import type { TakeoverStore } from './claim.ts';
 import type { MessageImageRef } from './hidden.ts';
 import type { RewindKey } from './locales.ts';
 type Translate = (key: RewindKey, params?: Record<string, unknown>) => string;
@@ -24,6 +25,8 @@ export interface PendingBridgeDeps {
     restoreImages?(sessionId: string, images: readonly MessageImageRef[]): Promise<void>;
     t: Translate;
     subscribeLocale(cb: () => void): () => void;
+    /** Live third-party claim; while claimed, this layer portals nothing. */
+    takeover: TakeoverStore;
 }
 /**
  * Build the session-scoped slot entry that runs the pending layer. It renders

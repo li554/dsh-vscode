@@ -31,7 +31,7 @@
     {
       "package": "@deepseek-ai/dsh-session-format-v0-to-v1",
       "file": "lib/index.js",
-      "expectedPackageVersion": "0.2.2-rc.2",
+      "expectedPackageVersion": "0.3.0-rc.2",
       "storedAs": "dsh-session-format-v0-to-v1/lib/index.js",
       "why": [
         "The released-v0 validators are exact and the v0->v1 migration refuses a",
@@ -64,7 +64,7 @@
     {
       "package": "@deepseek-ai/dsh-api-settings-controller",
       "file": "lib/index.js",
-      "expectedPackageVersion": "0.2.2-rc.2",
+      "expectedPackageVersion": "0.3.0-rc.2",
       "storedAs": "dsh-api-settings-controller/lib/index.js",
       "why": [
         "Restores the embedded 'open configuration file' bridge, which 0.1.5 deleted",
@@ -95,7 +95,7 @@
     {
       "package": "@deepseek-ai/dsh-api-session-controller",
       "file": "lib/index.js",
-      "expectedPackageVersion": "0.2.2-rc.2",
+      "expectedPackageVersion": "0.3.0-rc.2",
       "storedAs": "dsh-api-session-controller/lib/index.js",
       "why": [
         "Forked child must not inherit the parent's unclaimed pending inbox.",
@@ -123,7 +123,7 @@
     {
       "package": "@deepseek-ai/dsh-api-session-controller",
       "file": "lib/types/commands.js",
-      "expectedPackageVersion": "0.2.2-rc.2",
+      "expectedPackageVersion": "0.3.0-rc.2",
       "storedAs": "dsh-api-session-controller/lib/types/commands.js",
       "why": [
         "Duplicate fork implementation; same ONE-LINE inbox-clear port as",
@@ -134,7 +134,7 @@
     {
       "package": "@deepseek-ai/dsh-sandbox-local",
       "file": "lib/index.js",
-      "expectedPackageVersion": "0.2.2-rc.2",
+      "expectedPackageVersion": "0.3.0-rc.2",
       "storedAs": "dsh-sandbox-local/lib/index.js",
       "why": [
         "The one-time windows-acl capability probe spawns the confinement runner around",
@@ -153,7 +153,7 @@
     {
       "package": "@deepseek-ai/dsh-web-frontend",
       "file": "dist/index.html",
-      "expectedPackageVersion": "0.2.2-rc.2",
+      "expectedPackageVersion": "0.3.0-rc.2",
       "storedAs": "dsh-web-frontend/dist/index.html",
       "why": [
         "Global clipboard-write fallback for the embedded VS Code webview.",
@@ -188,7 +188,7 @@
     {
       "package": "@deepseek-ai/dsh-app-boot",
       "file": "lib/index.js",
-      "expectedPackageVersion": "0.2.2-rc.2",
+      "expectedPackageVersion": "0.3.0-rc.2",
       "storedAs": "dsh-app-boot/lib/index.js",
       "why": [
         "The host CANNOT START inside VS Code without this patch. dsh-app-boot reaches",
@@ -228,7 +228,7 @@
     {
       "package": "@deepseek-ai/dsh-app-boot",
       "file": "lib/worker/profile-resolution-bootstrap.js",
-      "expectedPackageVersion": "0.2.2-rc.2",
+      "expectedPackageVersion": "0.3.0-rc.2",
       "storedAs": "dsh-app-boot/lib/worker/profile-resolution-bootstrap.js",
       "why": [
         "The host CANNOT START inside VS Code without this patch. dsh-app-boot reaches",
@@ -268,7 +268,7 @@
     {
       "package": "@deepseek-ai/dsh-plugin-manager",
       "file": "lib/index.js",
-      "expectedPackageVersion": "0.2.2-rc.2",
+      "expectedPackageVersion": "0.3.0-rc.2",
       "storedAs": "dsh-plugin-manager/lib/index.js",
       "why": [
         "Make bundled profile plugins controllable from the plugin manager. The extension keeps",
@@ -296,7 +296,7 @@
     {
       "package": "@deepseek-ai/dsh-client-ui-plugin-manager",
       "file": "lib/client.js",
-      "expectedPackageVersion": "0.2.2-rc.2",
+      "expectedPackageVersion": "0.3.0-rc.2",
       "storedAs": "dsh-client-ui-plugin-manager/lib/client.js",
       "why": [
         "Show and control bundled profile plugins in the Installed plugins group. The host patch",
@@ -311,6 +311,22 @@
         "Minified client anchors: the listed filter predicate and the stock PackageCard/PackageDetail",
         "EnableSwitch/uninstall expressions. Guarded by platform-patches.py verify and",
         ".smoke/ui-boot-test.mjs."
+      ]
+    },
+    {
+      "package": "@deepseek-ai/dsh-host-directory-picker-auto",
+      "file": "lib/index.js",
+      "expectedPackageVersion": "0.3.0-rc.2",
+      "storedAs": "dsh-host-directory-picker-auto/lib/index.js",
+      "why": [
+        "Re-derive the embedded directory picker for VS Code (DSH 0.3.0-rc.2).",
+        "DSH 0.3 always registers both picker surfaces and the adaptive host chooses",
+        "browse or native once at boot. On win32/darwin the stock resolver picks the",
+        "koffi native backend, which cannot run under the VS Code embedded runtime.",
+        "Force browse when the extension sets DSH_EMBEDDED=1; the extension overlay no",
+        "longer disables the adaptive row or inserts the old browse pair (that would",
+        "duplicate directoryPicker services in 0.3).",
+        "Verified by .smoke/profile-overlay-test.mjs and boot-test --electron."
       ]
     }
   ]

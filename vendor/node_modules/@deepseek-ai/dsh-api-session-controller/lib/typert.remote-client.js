@@ -3,15 +3,6 @@ import { z } from 'zod'
 
 import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info'
 
-let _deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_0$schema$value
-const _deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_0$schema = () => (_deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_0$schema$value ??= z.string())
-let _deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_1$schema$value
-const _deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_1$schema = () => (_deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_1$schema$value ??= z.string())
-let _deepseek_ai_dsh_api_session_controller_fileReferences_list_result$schema$value
-const _deepseek_ai_dsh_api_session_controller_fileReferences_list_result$schema = () => (_deepseek_ai_dsh_api_session_controller_fileReferences_list_result$schema$value ??= z.array(z.object({
-  'path': z.string().describe('User-facing path accepted by normal prompts and filesystem tools.'),
-  'kind': z.union([z.literal("file"), z.literal("directory")]).describe('Directories keep completion open; files finish the mention.'),
-})))
 let _deepseek_ai_dsh_api_session_controller_session_attachment_parameter_0$schema$value
 const _deepseek_ai_dsh_api_session_controller_session_attachment_parameter_0$schema = () => (_deepseek_ai_dsh_api_session_controller_session_attachment_parameter_0$schema$value ??= z.object({
   'sessionId': z.string().readonly().describe('Gateway permission scope only; neither Session existence nor its image references are checked.'),
@@ -52,8 +43,6 @@ let _deepseek_ai_dsh_api_session_controller_session_cancel_result$schema$value
 const _deepseek_ai_dsh_api_session_controller_session_cancel_result$schema = () => (_deepseek_ai_dsh_api_session_controller_session_cancel_result$schema$value ??= z.object({
   'accepted': z.literal(true).readonly(),
 }))
-let _deepseek_ai_dsh_api_session_controller_session_canOpenWorkspacePath_result$schema$value
-const _deepseek_ai_dsh_api_session_controller_session_canOpenWorkspacePath_result$schema = () => (_deepseek_ai_dsh_api_session_controller_session_canOpenWorkspacePath_result$schema$value ??= z.boolean())
 let _deepseek_ai_dsh_api_session_controller_session_control_result$schema$value
 const _deepseek_ai_dsh_api_session_controller_session_control_result$schema = () => (_deepseek_ai_dsh_api_session_controller_session_control_result$schema$value ??= z.union([z.object({
   'type': z.literal("baseline").readonly(),
@@ -77,23 +66,29 @@ const _deepseek_ai_dsh_api_session_controller_session_control_result$schema = ()
   'reasoningEffort': z.string().optional().describe('Adapter-owned reasoning effort, or provider/default behavior when absent.'),
 })]).readonly().describe('Selection the next model step uses; null while the Agent\'s initial options supply the route.'),
 }).optional().describe('Recorded model selection for the next model step and the latest request.'),
+  'workingDirectory': z.union([z.literal(null), z.string()]).optional().describe('Recorded directory of the Session for observations, or null when none is recorded.'),
+  'workingDirectoryHost': z.union([z.literal(null), z.object({
+  'id': z.string().readonly().describe('Handle of the execution host.'),
+  'cwd': z.string().readonly().describe('Absolute directory on that host.'),
+})]).optional().describe('Execution host the Session\'s last `workspace-root/change` selected, or null while its tool calls run on the local host. Only an open Session carries it; a Session list row does not.'),
   'actionCards': z.object({
   'proposals': z.record(z.string(), z.object({
-  'callId': z.string().readonly().describe('Id of the logged tool call.'),
+  'cardId': z.string().readonly(),
   'turn': z.number().readonly().describe('Turn whose answer the card follows.'),
-  'action': z.string().readonly().describe('Registered action kind named by the call.'),
+  'action': z.string().readonly().describe('Registered action kind the card names.'),
   'title': z.string().readonly(),
   'brief': z.string().readonly().describe('What the action does, in the user\'s language.'),
   'details': z.record(z.string(), z.json()).readonly().readonly().describe('Fields the kind\'s skill asks for.'),
 })).readonly().readonly(),
   'decisions': z.record(z.string(), z.object({
-  'callId': z.string().readonly(),
+  'cardId': z.string().readonly(),
   'action': z.string().readonly(),
   'phase': z.string().readonly(),
   'data': z.union([z.undefined(), z.record(z.string(), z.json()).readonly()]).readonly().optional().describe('Kind-defined fields such as a chosen location or a created package.'),
 })).readonly().readonly(),
 }).optional().describe('Action card proposals and decisions for the currently open Session.'),
-  'agentPreset': z.union([z.literal(null), z.string()]).optional().describe('Preset the Session runs, or null when the deployment composes none.'),
+  'agentPreset': z.union([z.literal(null), z.string()]).optional().describe('Preset the Session\'s log records, or null when it records none.'),
+  'agentPresetSelectable': z.boolean().optional().describe('Whether the Session\'s preset can still change: no turn has started under the recorded one.'),
   'agentTeam': z.object({
   'enabled': z.boolean().readonly(),
   'tasks': z.array(z.object({
@@ -111,7 +106,6 @@ const _deepseek_ai_dsh_api_session_controller_session_control_result$schema = ()
 })).readonly(),
   'failure': z.string().readonly().optional(),
 }).optional().describe('Saved selection and non-deleted task board of the Team rooted at the projected Session.'),
-  'workingDirectory': z.union([z.literal(null), z.string()]).optional().describe('Recorded current directory for Session observations, or null when none is recorded.'),
   'subagentCatalog': z.array(z.union([z.object({
   'id': z.string().readonly(),
   'createdAt': z.number().readonly(),
@@ -142,6 +136,7 @@ const _deepseek_ai_dsh_api_session_controller_session_control_result$schema = ()
   'through': z.number().describe('Latest event time folded into this projection cut.'),
 }).optional().describe('Same-cut bounds of the currently open turn, when one has not reached `turn/end`.'),
   'lastTurnCompleted': z.boolean().optional().describe('Whether the latest closed turn after the child\'s own descriptor completed normally; absent while a turn is open or before one closes.'),
+  'lastTurnEndedAt': z.number().optional().describe('Epoch ms when the latest closed turn after the child\'s own descriptor ended; absent while a turn is open or before one closes.'),
 }).optional().describe('Active-turn duration and latest closed-turn completion for a descriptor-backed subagent session.'),
   'subagent': z.union([z.literal(null), z.object({
   'mode': z.literal("one-shot").describe('A terminal one-shot child.'),
@@ -153,6 +148,10 @@ const _deepseek_ai_dsh_api_session_controller_session_control_result$schema = ()
   'seq': z.number().describe('Seq of the folded descriptor event; see the one-shot arm for the own-suffix proof.'),
 })]).optional().describe('Identity of a descriptor-backed subagent session. `null` ⟺ no valid descriptor (missing, malformed, or unrecognized-version — deliberately undistinguished). The sentinel is deliberately serializable: a value pushed over JSON transports must survive `JSON.stringify` losslessly, where an `undefined` field would be dropped and a stale identity would survive on the receiving side. The entry itself stays non-optional.'),
   'title': z.union([z.literal(null), z.string()]).optional().describe('The session\'s current normalized title — the latest `session/title` event\'s text (last-wins), or `null` before the first title lands. A plain string: the shape the client list rows consume.'),
+  'sessionListMetadata': z.object({
+  'blank': z.boolean().readonly().describe('Whether the folded prefix contains no turn.'),
+  'lastPromptAt': z.union([z.literal(null), z.number()]).readonly().describe('Latest human-authored prompt time in the folded prefix.'),
+}).optional().describe('Persisted facts used to summarize a Session without activating it.'),
   'todos': z.union([z.literal(null), z.array(z.object({
   'content': z.string().describe('What this task is — a short imperative line shown in the UI.'),
   'status': z.union([z.literal("completed"), z.literal("pending"), z.literal("in_progress")]).describe('Lifecycle state. `in_progress` marks a task being worked now; parallel work may mark several.'),
@@ -161,10 +160,6 @@ const _deepseek_ai_dsh_api_session_controller_session_control_result$schema = ()
   'currentValue': z.string().describe('The effective current value: a configured preset key, `auto`, or `custom`.'),
 }).optional().describe('The session\'s current permission, folded from the three whole-value knob events (`permission/preset`, `sandbox/mode`, `approval/policy`) over the composition defaults. Selectable options come from the process-level catalog Remote. Key absence means no permission service is composed — clients hide the control.'),
   'conversationContinuation': z.union([z.literal(null), z.number()]).optional().describe('Eligible latest failed turn/end for an empty prompt, or null.'),
-  'sessionListMetadata': z.object({
-  'blank': z.boolean().readonly().describe('Whether the folded prefix contains no turn.'),
-  'lastPromptAt': z.union([z.literal(null), z.number()]).readonly().describe('Latest human-authored prompt time in the folded prefix.'),
-}).optional().describe('Persisted facts used to summarize a Session without activating it.'),
   'imageLimits': z.object({
   'maxImageBytes': z.number(),
   'maxImagesPerMessage': z.number(),
@@ -173,22 +168,6 @@ const _deepseek_ai_dsh_api_session_controller_session_control_result$schema = ()
   'maxImageDimension': z.number().describe('Maximum intrinsic width and maximum intrinsic height in pixels for one image.'),
   'mediaTypes': z.array(z.union([z.literal("image/png"), z.literal("image/jpeg"), z.literal("image/webp"), z.literal("image/gif")])),
 }).optional().describe('Image-intake limits enforced by the Session prompt endpoint. Boot constant, excluded from Session summary payloads: every Session shares it, so a list row would repeat one host-wide fact.'),
-  'tokenUsage': z.object({
-  'uncachedInputTokens': z.number(),
-  'outputTokens': z.number(),
-  'cacheReadTokens': z.number(),
-  'cacheWriteTokens': z.number(),
-}).optional().describe('Provider-reported usage accumulated across the complete durable log.'),
-  'contextPressure': z.object({
-  'pressureTokens': z.number().optional().describe('Provider-reported prompt size of the most recent request: uncached input plus cache reads and writes. Response output is excluded, so this does not grow as the current turn streams. Absent until a provider reports usage.'),
-  'projectedTokens': z.number().optional().describe('What the NEXT request\'s prompt would cost: {@link pressureTokens} plus the heuristic repricing of everything the surface gained or lost since that sample. Only the delta is estimated, so the figure stays anchored to the provider while still reacting the moment a compaction shadows a span — which `pressureTokens` alone cannot do, since compaction reports no usage of its own. Absent until a provider reports usage.'),
-  'contextWindow': z.number().optional().describe('Newest recorded route capacity; absent when no adapter advertised one.'),
-}).optional().describe('Newest request pressure paired with the newest known route capacity.'),
-  'contextBreakdown': z.object({
-  'systemTokens': z.number().describe('Heuristic tokens of the last nonempty surviving system prompt in surface order; 0 when none exists.'),
-  'toolsTokens': z.number().describe('Heuristic tokens of the newest request envelope\'s tool schemas; 0 before any request.'),
-  'messageTokens': z.number().describe('Heuristic tokens of every other visible surface node, including superseded system prompts.'),
-}).optional().describe('Heuristic system/tools/message composition of the next request.'),
   'userQuestions': z.object({
   'active': z.array(z.object({
   'callId': z.string().readonly(),
@@ -210,7 +189,10 @@ const _deepseek_ai_dsh_api_session_controller_session_control_result$schema = ()
   'kind': z.literal("approval").describe('A blocking permission decision with fixed actions and no free-text answer.'),
   'approve': z.string().describe('Option label granting the scope described by the caller.'),
   'reject': z.string().describe('Option label refusing the requested access.'),
-  'always': z.string().optional().describe('Optional persistent grant offered only when the caller supports it.'),
+  'remember': z.object({
+  'approve': z.string(),
+  'reject': z.string(),
+}).optional().describe('Optional persistent choices paired behind a remember toggle; absent when the caller cannot save decisions.'),
   'subject': z.object({
   'name': z.string(),
   'icon': z.string().optional(),
@@ -225,7 +207,7 @@ const _deepseek_ai_dsh_api_session_controller_session_control_result$schema = ()
   'approve': z.intersection(z.object({
   'en': z.string(),
 }), z.record(z.string(), z.string())).optional(),
-}).optional().describe('Localized question and limited-grant label; fixed cards own reject/always wording. Option labels remain answer values.'),
+}).optional().describe('Localized question and scope copy; fixed cards own reject, allow, and remember wording. Option labels stay answer values.'),
 })]).optional().describe('Optional presentation intent for capable UIs; absent asks for the generic option list.'),
 })).readonly(),
   'state': z.union([z.literal("open"), z.literal("continued")]).readonly(),
@@ -239,33 +221,7 @@ const _deepseek_ai_dsh_api_session_controller_session_control_result$schema = ()
 })).readonly().describe('The recorded batch, one entry per question; empty when the late reply carried none.'),
 })).readonly().describe('Calls an answer settled, in settlement order.'),
 }).optional().describe('Timed questions that remain answerable in this Session, and the ones a late reply settled.'),
-  'forgeChangeRequests': z.array(z.object({
-  'url': z.string().readonly().describe('Web URL as first recorded.'),
-  'origin': z.union([z.literal("created"), z.literal("referenced"), z.literal("discovered"), z.literal("tracked")]).readonly().describe('How the change request became bound.'),
-  'dismissed': z.boolean().readonly().describe('Whether a dismissal hides the binding.'),
-})).optional().describe('Every change request bound to the Session, hidden ones included, in binding order.'),
-  'forgeWorktree': z.union([z.literal(null), z.object({
-  'path': z.string().readonly().describe('Canonical checkout directory.'),
-  'branch': z.string().readonly().describe('Branch created for the checkout.'),
-  'from': z.union([z.literal(null), z.string()]).readonly().describe('Requested base branch, or null when the checkout started from HEAD of the source checkout.'),
-  'baseCommit': z.string().readonly().describe('Commit object name the branch started from.'),
-  'repositoryRoot': z.string().readonly().describe('Canonical root of the source checkout.'),
-})]).optional().describe('The worktree the panel created for the Session while the Session works in it, else null.'),
-  'worktree': z.array(z.object({
-  'worktree': z.object({
-  'path': z.string().describe('Canonical absolute checkout directory in the filesystem provider\'s execution world.'),
-  'branch': z.string().describe('Newly created branch name.'),
-  'baseCommit': z.string().describe('Resolved commit object name; repository-local replacement refs can change its checked-out content.'),
-  'repositoryRoot': z.string().describe('Canonical root of the source checkout.'),
-}).readonly(),
-  'owned': z.boolean().readonly().describe('False for a creation inside the fork-inherited prefix.'),
-})).optional().describe('Checkouts recorded in the Session\'s log, in creation order.'),
-  'forkLineage': z.object({
-  'origin': z.literal("fork").readonly().describe('How the Session came to exist; only `fork` is published under this key.'),
-  'sourceSessionId': z.string().readonly().describe('Session the branch was cut from.'),
-  'authoredByViewer': z.boolean().readonly().describe('True when the reader created the branch it is reading.'),
-  'workspaceReadOnly': z.boolean().readonly().describe('True when the branch\'s workspace stays read-only for its reader.'),
-}).optional().describe('Branch facts one reader was given for a branch of a shared Session.'),
+  'sideConversations': z.array(z.string()).optional().describe('The Session\'s own used side conversations in first-use order, excluding fork-inherited records.'),
   'goal': z.union([z.literal(null), z.object({
   'goal': z.object({
   'objective': z.string().readonly().describe('Human-requested completion objective.'),
@@ -286,17 +242,149 @@ const _deepseek_ai_dsh_api_session_controller_session_control_result$schema = ()
   'active': z.boolean(),
   'pending': z.boolean(),
 }).optional().describe('Plan collaboration state folded from the plan command lifecycle and `plan/mode` events.'),
+  'tokenUsage': z.object({
+  'uncachedInputTokens': z.number(),
+  'outputTokens': z.number(),
+  'cacheReadTokens': z.number(),
+  'cacheWriteTokens': z.number(),
+}).optional().describe('Provider-reported usage accumulated across the complete durable log.'),
+  'contextPressure': z.object({
+  'pressureTokens': z.number().optional().describe('Provider-reported prompt size of the most recent request: uncached input plus cache reads and writes. Response output is excluded, so this does not grow as the current turn streams. Absent until a provider reports usage.'),
+  'projectedTokens': z.number().optional().describe('What the NEXT request\'s prompt would cost: {@link pressureTokens} plus the heuristic repricing of everything the surface gained or lost since that sample. Only the delta is estimated, so the figure stays anchored to the provider while still reacting the moment a compaction shadows a span — which `pressureTokens` alone cannot do, since compaction reports no usage of its own. Absent until a provider reports usage.'),
+  'contextWindow': z.number().optional().describe('Newest recorded route capacity; absent when no adapter advertised one.'),
+}).optional().describe('Newest request pressure paired with the newest known route capacity.'),
+  'contextBreakdown': z.object({
+  'systemTokens': z.number().describe('Heuristic tokens of all nonempty surviving system messages; 0 when none exists.'),
+  'toolsTokens': z.number().describe('Heuristic tokens of the newest request envelope\'s tool schemas; 0 before any request.'),
+  'messageTokens': z.number().describe('Heuristic tokens of every other visible surface node.'),
+}).optional().describe('Heuristic system/tools/message composition of the next request.'),
+  'forgeChangeRequests': z.array(z.object({
+  'url': z.string().readonly().describe('Web URL as first recorded.'),
+  'origin': z.union([z.literal("created"), z.literal("referenced"), z.literal("discovered"), z.literal("tracked")]).readonly().describe('How the change request became bound.'),
+  'dismissed': z.boolean().readonly().describe('Whether a dismissal hides the binding.'),
+})).optional().describe('Every change request bound to the Session, hidden ones included, in binding order.'),
+  'forgeWorktree': z.union([z.literal(null), z.object({
+  'path': z.string().readonly().describe('Canonical checkout directory.'),
+  'branch': z.string().readonly().describe('Branch created for the checkout.'),
+  'from': z.union([z.literal(null), z.string()]).readonly().describe('Requested base: the full name of a local or remote-tracking branch, a short branch name that earlier panels recorded, or null when the checkout started from HEAD of the source checkout.'),
+  'baseCommit': z.string().readonly().describe('Commit object name the branch started from.'),
+  'repositoryRoot': z.string().readonly().describe('Canonical root of the source checkout.'),
+})]).optional().describe('The worktree the panel created for the Session while the Session works in it, else null.'),
+  'worktree': z.array(z.object({
+  'worktree': z.object({
+  'path': z.string().describe('Canonical absolute checkout directory in the filesystem provider\'s execution world.'),
+  'branch': z.string().describe('Newly created branch name.'),
+  'baseCommit': z.string().describe('Resolved commit object name; repository-local replacement refs can change its checked-out content.'),
+  'repositoryRoot': z.string().describe('Canonical root of the source checkout.'),
+}).readonly(),
+  'owned': z.boolean().readonly().describe('False for a creation inside the fork-inherited prefix.'),
+})).optional().describe('Checkouts recorded in the Session\'s log, in creation order.'),
+  'forkLineage': z.object({
+  'origin': z.literal("fork").readonly().describe('How the Session came to exist; only `fork` is published under this key.'),
+  'sourceSessionId': z.string().readonly().describe('Session the branch was cut from.'),
+  'authoredByViewer': z.boolean().readonly().describe('True when the reader created the branch it is reading.'),
+  'workspaceReadOnly': z.boolean().readonly().describe('True when the branch\'s workspace stays read-only for its reader.'),
+}).optional().describe('Branch facts one reader was given for a branch of a shared Session.'),
+  'timeline': z.object({
+  'trees': z.array(z.object({
+  'id': z.string(),
+  'title': z.string(),
+  'description': z.string(),
+  'tasks': z.array(z.object({
+  'id': z.string(),
+  'parent': z.union([z.literal(null), z.string()]),
+  'title': z.string(),
+  'description': z.string(),
+  'status': z.union([z.literal("pending"), z.literal("active"), z.literal("paused"), z.literal("blocked"), z.literal("done"), z.literal("retired")]),
+  'done': z.tuple([z.number(), z.number()]),
+  'timeShare': z.number(),
+  'remaining': z.union([z.literal(null), z.number()]),
+  'mode': z.union([z.literal("serial"), z.literal("parallel")]),
+  'note': z.string(),
+  'details': z.string(),
+  'priority': z.union([z.literal(null), z.literal("P0"), z.literal("P1"), z.literal("P2"), z.literal("P3")]),
+  'createdAt': z.number(),
+  'updatedAt': z.number(),
+  'history': z.array(z.object({
+  'status': z.union([z.literal("pending"), z.literal("active"), z.literal("paused"), z.literal("blocked"), z.literal("done"), z.literal("retired")]),
+  'title': z.string(),
+  'description': z.string(),
+  'parent': z.union([z.literal(null), z.string()]),
+  'done': z.tuple([z.number(), z.number()]),
+  'note': z.string(),
+  'details': z.string(),
+  'priority': z.union([z.literal(null), z.literal("P0"), z.literal("P1"), z.literal("P2"), z.literal("P3")]),
+  'at': z.number(),
+  'progress': z.number(),
+  'previousProgress': z.union([z.literal(null), z.number()]),
+  'weight': z.number(),
+})),
+})),
+  'createdAt': z.number(),
+  'lastTaskUpdate': z.union([z.undefined(), z.number()]).optional(),
+})),
+  'annotations': z.array(z.object({
+  'id': z.string(),
+  'target': z.union([z.object({
+  'kind': z.literal("tree"),
+  'tree': z.string(),
+}), z.object({
+  'kind': z.literal("task"),
+  'tree': z.string(),
+  'task': z.string(),
+}), z.object({
+  'kind': z.literal("report"),
+  'report': z.string(),
+})]),
+  'text': z.string(),
+  'createdAt': z.number(),
+  'reply': z.union([z.literal(null), z.object({
+  'text': z.string(),
+  'createdAt': z.number(),
+})]),
+  'control': z.union([z.undefined(), z.object({
+  'action': z.union([z.literal("pause"), z.literal("resume")]),
+  'delivery': z.union([z.literal("accepted"), z.literal("unknown"), z.literal("sending")]),
+  'outcome': z.union([z.literal(null), z.object({
+  'status': z.union([z.literal("completed"), z.literal("applied"), z.literal("unavailable"), z.literal("answered"), z.literal("superseded")]),
+  'at': z.number(),
+})]),
+})]).optional(),
+})),
+  'activeTreeId': z.union([z.literal(null), z.string()]),
+  'reports': z.array(z.object({
+  'id': z.string(),
+  'level': z.number(),
+  'start': z.number(),
+  'end': z.number(),
+  'policy': z.string(),
+  'children': z.array(z.string()),
+  'source': z.union([z.literal("model"), z.literal("no-activity")]),
+  'toolCount': z.number(),
+  'covered': z.number(),
+  'contextSeq': z.number(),
+  'summary': z.object({
+  'progress': z.array(z.string()),
+  'uncertainties': z.array(z.string()),
+  'userActions': z.array(z.string()),
+}),
+  'createdAt': z.union([z.undefined(), z.number()]).optional(),
+  'workMs': z.union([z.undefined(), z.number()]).optional(),
+  'ranges': z.union([z.undefined(), z.array(z.tuple([z.number(), z.number()]))]).optional(),
+})),
+  'error': z.union([z.literal(null), z.string()]),
+}).optional(),
 }), z.record(z.string(), z.json()).readonly()).readonly().describe('Provider-validated values; omitted keys are absent capabilities at this cut.'),
 })).readonly().readonly(),
 }).readonly(),
 }), z.object({
   'type': z.literal("projection").readonly(),
   'sessionId': z.string().readonly(),
-  'seq': z.number().readonly().describe('Seq of the committed event that caused every listed change.'),
+  'seq': z.number().readonly().describe('Seq of the driven event: the log watermark every listed value reflects through.'),
   'changes': z.array(z.object({
   'key': z.string().readonly(),
   'val': z.json().readonly(),
-})).readonly().describe('One entry per client-visible key whose view the event changed, in registration order without duplicate keys, with the key\'s new value as `val`. A key absent from `changes` is unchanged; unlike a baseline, absence does not mean an absent capability.'),
+})).readonly().describe('One entry per client-visible key whose view the event published, in registration order without duplicate keys, with the key\'s new value as `val`: a key appears when its view changed by `Object.is` since the prior publication, or when the unit is compared for the first time. A key absent from `changes` is unchanged; unlike a baseline, absence does not mean an absent capability.'),
 })]))
 let _deepseek_ai_dsh_api_session_controller_session_create_parameter_0$schema$value
 const _deepseek_ai_dsh_api_session_controller_session_create_parameter_0$schema = () => (_deepseek_ai_dsh_api_session_controller_session_create_parameter_0$schema$value ??= z.object({
@@ -319,7 +407,7 @@ const _deepseek_ai_dsh_api_session_controller_session_events_parameter_0$schema 
   'kind': z.literal("subagent").readonly(),
   'parentSessionId': z.string().readonly(),
   'childSessionId': z.string().readonly(),
-  'mode': z.union([z.literal("one-shot"), z.literal("continuable"), z.literal("unknown")]).readonly(),
+  'mode': z.union([z.literal("unknown"), z.literal("one-shot"), z.literal("continuable")]).readonly(),
 })]).readonly(),
   'throughSeq': z.number().readonly().optional().describe('Inclusive log cut; omission selects the observed log end. A follow opening reports the cut it covered so a caller can pin the same point.'),
   'beforeSeq': z.number().readonly().optional(),
@@ -355,7 +443,7 @@ const _deepseek_ai_dsh_api_session_controller_session_follow_parameter_0$schema 
   'kind': z.literal("subagent").readonly(),
   'parentSessionId': z.string().readonly(),
   'childSessionId': z.string().readonly(),
-  'mode': z.union([z.literal("one-shot"), z.literal("continuable"), z.literal("unknown")]).readonly(),
+  'mode': z.union([z.literal("unknown"), z.literal("one-shot"), z.literal("continuable")]).readonly(),
 })]).readonly(),
   'activate': z.boolean().readonly().optional().describe('Request background activation; omission leaves the read passive.'),
   'assistantStream': z.literal(true).readonly().optional().describe('Include process-local assistant presentation frames for the Web client.'),
@@ -386,7 +474,7 @@ const _deepseek_ai_dsh_api_session_controller_session_follow_result$schema = () 
   'cwd': z.string().readonly().optional(),
   'parentSession': z.string().readonly().optional(),
   'isSeeded': z.boolean().readonly().describe('Whether the Session contains a fork-inherited prefix.'),
-  'origin': z.literal("subagent").readonly().optional(),
+  'origin': z.union([z.literal("subagent"), z.literal("side"), z.literal("rewind")]).readonly().optional(),
   'delegationDepth': z.number().readonly().optional(),
   'agentPreset': z.string().readonly().optional(),
 }).readonly(),
@@ -423,23 +511,29 @@ const _deepseek_ai_dsh_api_session_controller_session_follow_result$schema = () 
   'reasoningEffort': z.string().optional().describe('Adapter-owned reasoning effort, or provider/default behavior when absent.'),
 })]).readonly().describe('Selection the next model step uses; null while the Agent\'s initial options supply the route.'),
 }).optional().describe('Recorded model selection for the next model step and the latest request.'),
+  'workingDirectory': z.union([z.literal(null), z.string()]).optional().describe('Recorded directory of the Session for observations, or null when none is recorded.'),
+  'workingDirectoryHost': z.union([z.literal(null), z.object({
+  'id': z.string().readonly().describe('Handle of the execution host.'),
+  'cwd': z.string().readonly().describe('Absolute directory on that host.'),
+})]).optional().describe('Execution host the Session\'s last `workspace-root/change` selected, or null while its tool calls run on the local host. Only an open Session carries it; a Session list row does not.'),
   'actionCards': z.object({
   'proposals': z.record(z.string(), z.object({
-  'callId': z.string().readonly().describe('Id of the logged tool call.'),
+  'cardId': z.string().readonly(),
   'turn': z.number().readonly().describe('Turn whose answer the card follows.'),
-  'action': z.string().readonly().describe('Registered action kind named by the call.'),
+  'action': z.string().readonly().describe('Registered action kind the card names.'),
   'title': z.string().readonly(),
   'brief': z.string().readonly().describe('What the action does, in the user\'s language.'),
   'details': z.record(z.string(), z.json()).readonly().readonly().describe('Fields the kind\'s skill asks for.'),
 })).readonly().readonly(),
   'decisions': z.record(z.string(), z.object({
-  'callId': z.string().readonly(),
+  'cardId': z.string().readonly(),
   'action': z.string().readonly(),
   'phase': z.string().readonly(),
   'data': z.union([z.undefined(), z.record(z.string(), z.json()).readonly()]).readonly().optional().describe('Kind-defined fields such as a chosen location or a created package.'),
 })).readonly().readonly(),
 }).optional().describe('Action card proposals and decisions for the currently open Session.'),
-  'agentPreset': z.union([z.literal(null), z.string()]).optional().describe('Preset the Session runs, or null when the deployment composes none.'),
+  'agentPreset': z.union([z.literal(null), z.string()]).optional().describe('Preset the Session\'s log records, or null when it records none.'),
+  'agentPresetSelectable': z.boolean().optional().describe('Whether the Session\'s preset can still change: no turn has started under the recorded one.'),
   'agentTeam': z.object({
   'enabled': z.boolean().readonly(),
   'tasks': z.array(z.object({
@@ -457,7 +551,6 @@ const _deepseek_ai_dsh_api_session_controller_session_follow_result$schema = () 
 })).readonly(),
   'failure': z.string().readonly().optional(),
 }).optional().describe('Saved selection and non-deleted task board of the Team rooted at the projected Session.'),
-  'workingDirectory': z.union([z.literal(null), z.string()]).optional().describe('Recorded current directory for Session observations, or null when none is recorded.'),
   'subagentCatalog': z.array(z.union([z.object({
   'id': z.string().readonly(),
   'createdAt': z.number().readonly(),
@@ -488,6 +581,7 @@ const _deepseek_ai_dsh_api_session_controller_session_follow_result$schema = () 
   'through': z.number().describe('Latest event time folded into this projection cut.'),
 }).optional().describe('Same-cut bounds of the currently open turn, when one has not reached `turn/end`.'),
   'lastTurnCompleted': z.boolean().optional().describe('Whether the latest closed turn after the child\'s own descriptor completed normally; absent while a turn is open or before one closes.'),
+  'lastTurnEndedAt': z.number().optional().describe('Epoch ms when the latest closed turn after the child\'s own descriptor ended; absent while a turn is open or before one closes.'),
 }).optional().describe('Active-turn duration and latest closed-turn completion for a descriptor-backed subagent session.'),
   'subagent': z.union([z.literal(null), z.object({
   'mode': z.literal("one-shot").describe('A terminal one-shot child.'),
@@ -499,6 +593,10 @@ const _deepseek_ai_dsh_api_session_controller_session_follow_result$schema = () 
   'seq': z.number().describe('Seq of the folded descriptor event; see the one-shot arm for the own-suffix proof.'),
 })]).optional().describe('Identity of a descriptor-backed subagent session. `null` ⟺ no valid descriptor (missing, malformed, or unrecognized-version — deliberately undistinguished). The sentinel is deliberately serializable: a value pushed over JSON transports must survive `JSON.stringify` losslessly, where an `undefined` field would be dropped and a stale identity would survive on the receiving side. The entry itself stays non-optional.'),
   'title': z.union([z.literal(null), z.string()]).optional().describe('The session\'s current normalized title — the latest `session/title` event\'s text (last-wins), or `null` before the first title lands. A plain string: the shape the client list rows consume.'),
+  'sessionListMetadata': z.object({
+  'blank': z.boolean().readonly().describe('Whether the folded prefix contains no turn.'),
+  'lastPromptAt': z.union([z.literal(null), z.number()]).readonly().describe('Latest human-authored prompt time in the folded prefix.'),
+}).optional().describe('Persisted facts used to summarize a Session without activating it.'),
   'todos': z.union([z.literal(null), z.array(z.object({
   'content': z.string().describe('What this task is — a short imperative line shown in the UI.'),
   'status': z.union([z.literal("completed"), z.literal("pending"), z.literal("in_progress")]).describe('Lifecycle state. `in_progress` marks a task being worked now; parallel work may mark several.'),
@@ -507,10 +605,6 @@ const _deepseek_ai_dsh_api_session_controller_session_follow_result$schema = () 
   'currentValue': z.string().describe('The effective current value: a configured preset key, `auto`, or `custom`.'),
 }).optional().describe('The session\'s current permission, folded from the three whole-value knob events (`permission/preset`, `sandbox/mode`, `approval/policy`) over the composition defaults. Selectable options come from the process-level catalog Remote. Key absence means no permission service is composed — clients hide the control.'),
   'conversationContinuation': z.union([z.literal(null), z.number()]).optional().describe('Eligible latest failed turn/end for an empty prompt, or null.'),
-  'sessionListMetadata': z.object({
-  'blank': z.boolean().readonly().describe('Whether the folded prefix contains no turn.'),
-  'lastPromptAt': z.union([z.literal(null), z.number()]).readonly().describe('Latest human-authored prompt time in the folded prefix.'),
-}).optional().describe('Persisted facts used to summarize a Session without activating it.'),
   'imageLimits': z.object({
   'maxImageBytes': z.number(),
   'maxImagesPerMessage': z.number(),
@@ -519,22 +613,6 @@ const _deepseek_ai_dsh_api_session_controller_session_follow_result$schema = () 
   'maxImageDimension': z.number().describe('Maximum intrinsic width and maximum intrinsic height in pixels for one image.'),
   'mediaTypes': z.array(z.union([z.literal("image/png"), z.literal("image/jpeg"), z.literal("image/webp"), z.literal("image/gif")])),
 }).optional().describe('Image-intake limits enforced by the Session prompt endpoint. Boot constant, excluded from Session summary payloads: every Session shares it, so a list row would repeat one host-wide fact.'),
-  'tokenUsage': z.object({
-  'uncachedInputTokens': z.number(),
-  'outputTokens': z.number(),
-  'cacheReadTokens': z.number(),
-  'cacheWriteTokens': z.number(),
-}).optional().describe('Provider-reported usage accumulated across the complete durable log.'),
-  'contextPressure': z.object({
-  'pressureTokens': z.number().optional().describe('Provider-reported prompt size of the most recent request: uncached input plus cache reads and writes. Response output is excluded, so this does not grow as the current turn streams. Absent until a provider reports usage.'),
-  'projectedTokens': z.number().optional().describe('What the NEXT request\'s prompt would cost: {@link pressureTokens} plus the heuristic repricing of everything the surface gained or lost since that sample. Only the delta is estimated, so the figure stays anchored to the provider while still reacting the moment a compaction shadows a span — which `pressureTokens` alone cannot do, since compaction reports no usage of its own. Absent until a provider reports usage.'),
-  'contextWindow': z.number().optional().describe('Newest recorded route capacity; absent when no adapter advertised one.'),
-}).optional().describe('Newest request pressure paired with the newest known route capacity.'),
-  'contextBreakdown': z.object({
-  'systemTokens': z.number().describe('Heuristic tokens of the last nonempty surviving system prompt in surface order; 0 when none exists.'),
-  'toolsTokens': z.number().describe('Heuristic tokens of the newest request envelope\'s tool schemas; 0 before any request.'),
-  'messageTokens': z.number().describe('Heuristic tokens of every other visible surface node, including superseded system prompts.'),
-}).optional().describe('Heuristic system/tools/message composition of the next request.'),
   'userQuestions': z.object({
   'active': z.array(z.object({
   'callId': z.string().readonly(),
@@ -556,7 +634,10 @@ const _deepseek_ai_dsh_api_session_controller_session_follow_result$schema = () 
   'kind': z.literal("approval").describe('A blocking permission decision with fixed actions and no free-text answer.'),
   'approve': z.string().describe('Option label granting the scope described by the caller.'),
   'reject': z.string().describe('Option label refusing the requested access.'),
-  'always': z.string().optional().describe('Optional persistent grant offered only when the caller supports it.'),
+  'remember': z.object({
+  'approve': z.string(),
+  'reject': z.string(),
+}).optional().describe('Optional persistent choices paired behind a remember toggle; absent when the caller cannot save decisions.'),
   'subject': z.object({
   'name': z.string(),
   'icon': z.string().optional(),
@@ -571,7 +652,7 @@ const _deepseek_ai_dsh_api_session_controller_session_follow_result$schema = () 
   'approve': z.intersection(z.object({
   'en': z.string(),
 }), z.record(z.string(), z.string())).optional(),
-}).optional().describe('Localized question and limited-grant label; fixed cards own reject/always wording. Option labels remain answer values.'),
+}).optional().describe('Localized question and scope copy; fixed cards own reject, allow, and remember wording. Option labels stay answer values.'),
 })]).optional().describe('Optional presentation intent for capable UIs; absent asks for the generic option list.'),
 })).readonly(),
   'state': z.union([z.literal("open"), z.literal("continued")]).readonly(),
@@ -585,33 +666,7 @@ const _deepseek_ai_dsh_api_session_controller_session_follow_result$schema = () 
 })).readonly().describe('The recorded batch, one entry per question; empty when the late reply carried none.'),
 })).readonly().describe('Calls an answer settled, in settlement order.'),
 }).optional().describe('Timed questions that remain answerable in this Session, and the ones a late reply settled.'),
-  'forgeChangeRequests': z.array(z.object({
-  'url': z.string().readonly().describe('Web URL as first recorded.'),
-  'origin': z.union([z.literal("created"), z.literal("referenced"), z.literal("discovered"), z.literal("tracked")]).readonly().describe('How the change request became bound.'),
-  'dismissed': z.boolean().readonly().describe('Whether a dismissal hides the binding.'),
-})).optional().describe('Every change request bound to the Session, hidden ones included, in binding order.'),
-  'forgeWorktree': z.union([z.literal(null), z.object({
-  'path': z.string().readonly().describe('Canonical checkout directory.'),
-  'branch': z.string().readonly().describe('Branch created for the checkout.'),
-  'from': z.union([z.literal(null), z.string()]).readonly().describe('Requested base branch, or null when the checkout started from HEAD of the source checkout.'),
-  'baseCommit': z.string().readonly().describe('Commit object name the branch started from.'),
-  'repositoryRoot': z.string().readonly().describe('Canonical root of the source checkout.'),
-})]).optional().describe('The worktree the panel created for the Session while the Session works in it, else null.'),
-  'worktree': z.array(z.object({
-  'worktree': z.object({
-  'path': z.string().describe('Canonical absolute checkout directory in the filesystem provider\'s execution world.'),
-  'branch': z.string().describe('Newly created branch name.'),
-  'baseCommit': z.string().describe('Resolved commit object name; repository-local replacement refs can change its checked-out content.'),
-  'repositoryRoot': z.string().describe('Canonical root of the source checkout.'),
-}).readonly(),
-  'owned': z.boolean().readonly().describe('False for a creation inside the fork-inherited prefix.'),
-})).optional().describe('Checkouts recorded in the Session\'s log, in creation order.'),
-  'forkLineage': z.object({
-  'origin': z.literal("fork").readonly().describe('How the Session came to exist; only `fork` is published under this key.'),
-  'sourceSessionId': z.string().readonly().describe('Session the branch was cut from.'),
-  'authoredByViewer': z.boolean().readonly().describe('True when the reader created the branch it is reading.'),
-  'workspaceReadOnly': z.boolean().readonly().describe('True when the branch\'s workspace stays read-only for its reader.'),
-}).optional().describe('Branch facts one reader was given for a branch of a shared Session.'),
+  'sideConversations': z.array(z.string()).optional().describe('The Session\'s own used side conversations in first-use order, excluding fork-inherited records.'),
   'goal': z.union([z.literal(null), z.object({
   'goal': z.object({
   'objective': z.string().readonly().describe('Human-requested completion objective.'),
@@ -632,6 +687,138 @@ const _deepseek_ai_dsh_api_session_controller_session_follow_result$schema = () 
   'active': z.boolean(),
   'pending': z.boolean(),
 }).optional().describe('Plan collaboration state folded from the plan command lifecycle and `plan/mode` events.'),
+  'tokenUsage': z.object({
+  'uncachedInputTokens': z.number(),
+  'outputTokens': z.number(),
+  'cacheReadTokens': z.number(),
+  'cacheWriteTokens': z.number(),
+}).optional().describe('Provider-reported usage accumulated across the complete durable log.'),
+  'contextPressure': z.object({
+  'pressureTokens': z.number().optional().describe('Provider-reported prompt size of the most recent request: uncached input plus cache reads and writes. Response output is excluded, so this does not grow as the current turn streams. Absent until a provider reports usage.'),
+  'projectedTokens': z.number().optional().describe('What the NEXT request\'s prompt would cost: {@link pressureTokens} plus the heuristic repricing of everything the surface gained or lost since that sample. Only the delta is estimated, so the figure stays anchored to the provider while still reacting the moment a compaction shadows a span — which `pressureTokens` alone cannot do, since compaction reports no usage of its own. Absent until a provider reports usage.'),
+  'contextWindow': z.number().optional().describe('Newest recorded route capacity; absent when no adapter advertised one.'),
+}).optional().describe('Newest request pressure paired with the newest known route capacity.'),
+  'contextBreakdown': z.object({
+  'systemTokens': z.number().describe('Heuristic tokens of all nonempty surviving system messages; 0 when none exists.'),
+  'toolsTokens': z.number().describe('Heuristic tokens of the newest request envelope\'s tool schemas; 0 before any request.'),
+  'messageTokens': z.number().describe('Heuristic tokens of every other visible surface node.'),
+}).optional().describe('Heuristic system/tools/message composition of the next request.'),
+  'forgeChangeRequests': z.array(z.object({
+  'url': z.string().readonly().describe('Web URL as first recorded.'),
+  'origin': z.union([z.literal("created"), z.literal("referenced"), z.literal("discovered"), z.literal("tracked")]).readonly().describe('How the change request became bound.'),
+  'dismissed': z.boolean().readonly().describe('Whether a dismissal hides the binding.'),
+})).optional().describe('Every change request bound to the Session, hidden ones included, in binding order.'),
+  'forgeWorktree': z.union([z.literal(null), z.object({
+  'path': z.string().readonly().describe('Canonical checkout directory.'),
+  'branch': z.string().readonly().describe('Branch created for the checkout.'),
+  'from': z.union([z.literal(null), z.string()]).readonly().describe('Requested base: the full name of a local or remote-tracking branch, a short branch name that earlier panels recorded, or null when the checkout started from HEAD of the source checkout.'),
+  'baseCommit': z.string().readonly().describe('Commit object name the branch started from.'),
+  'repositoryRoot': z.string().readonly().describe('Canonical root of the source checkout.'),
+})]).optional().describe('The worktree the panel created for the Session while the Session works in it, else null.'),
+  'worktree': z.array(z.object({
+  'worktree': z.object({
+  'path': z.string().describe('Canonical absolute checkout directory in the filesystem provider\'s execution world.'),
+  'branch': z.string().describe('Newly created branch name.'),
+  'baseCommit': z.string().describe('Resolved commit object name; repository-local replacement refs can change its checked-out content.'),
+  'repositoryRoot': z.string().describe('Canonical root of the source checkout.'),
+}).readonly(),
+  'owned': z.boolean().readonly().describe('False for a creation inside the fork-inherited prefix.'),
+})).optional().describe('Checkouts recorded in the Session\'s log, in creation order.'),
+  'forkLineage': z.object({
+  'origin': z.literal("fork").readonly().describe('How the Session came to exist; only `fork` is published under this key.'),
+  'sourceSessionId': z.string().readonly().describe('Session the branch was cut from.'),
+  'authoredByViewer': z.boolean().readonly().describe('True when the reader created the branch it is reading.'),
+  'workspaceReadOnly': z.boolean().readonly().describe('True when the branch\'s workspace stays read-only for its reader.'),
+}).optional().describe('Branch facts one reader was given for a branch of a shared Session.'),
+  'timeline': z.object({
+  'trees': z.array(z.object({
+  'id': z.string(),
+  'title': z.string(),
+  'description': z.string(),
+  'tasks': z.array(z.object({
+  'id': z.string(),
+  'parent': z.union([z.literal(null), z.string()]),
+  'title': z.string(),
+  'description': z.string(),
+  'status': z.union([z.literal("pending"), z.literal("active"), z.literal("paused"), z.literal("blocked"), z.literal("done"), z.literal("retired")]),
+  'done': z.tuple([z.number(), z.number()]),
+  'timeShare': z.number(),
+  'remaining': z.union([z.literal(null), z.number()]),
+  'mode': z.union([z.literal("serial"), z.literal("parallel")]),
+  'note': z.string(),
+  'details': z.string(),
+  'priority': z.union([z.literal(null), z.literal("P0"), z.literal("P1"), z.literal("P2"), z.literal("P3")]),
+  'createdAt': z.number(),
+  'updatedAt': z.number(),
+  'history': z.array(z.object({
+  'status': z.union([z.literal("pending"), z.literal("active"), z.literal("paused"), z.literal("blocked"), z.literal("done"), z.literal("retired")]),
+  'title': z.string(),
+  'description': z.string(),
+  'parent': z.union([z.literal(null), z.string()]),
+  'done': z.tuple([z.number(), z.number()]),
+  'note': z.string(),
+  'details': z.string(),
+  'priority': z.union([z.literal(null), z.literal("P0"), z.literal("P1"), z.literal("P2"), z.literal("P3")]),
+  'at': z.number(),
+  'progress': z.number(),
+  'previousProgress': z.union([z.literal(null), z.number()]),
+  'weight': z.number(),
+})),
+})),
+  'createdAt': z.number(),
+  'lastTaskUpdate': z.union([z.undefined(), z.number()]).optional(),
+})),
+  'annotations': z.array(z.object({
+  'id': z.string(),
+  'target': z.union([z.object({
+  'kind': z.literal("tree"),
+  'tree': z.string(),
+}), z.object({
+  'kind': z.literal("task"),
+  'tree': z.string(),
+  'task': z.string(),
+}), z.object({
+  'kind': z.literal("report"),
+  'report': z.string(),
+})]),
+  'text': z.string(),
+  'createdAt': z.number(),
+  'reply': z.union([z.literal(null), z.object({
+  'text': z.string(),
+  'createdAt': z.number(),
+})]),
+  'control': z.union([z.undefined(), z.object({
+  'action': z.union([z.literal("pause"), z.literal("resume")]),
+  'delivery': z.union([z.literal("accepted"), z.literal("unknown"), z.literal("sending")]),
+  'outcome': z.union([z.literal(null), z.object({
+  'status': z.union([z.literal("completed"), z.literal("applied"), z.literal("unavailable"), z.literal("answered"), z.literal("superseded")]),
+  'at': z.number(),
+})]),
+})]).optional(),
+})),
+  'activeTreeId': z.union([z.literal(null), z.string()]),
+  'reports': z.array(z.object({
+  'id': z.string(),
+  'level': z.number(),
+  'start': z.number(),
+  'end': z.number(),
+  'policy': z.string(),
+  'children': z.array(z.string()),
+  'source': z.union([z.literal("model"), z.literal("no-activity")]),
+  'toolCount': z.number(),
+  'covered': z.number(),
+  'contextSeq': z.number(),
+  'summary': z.object({
+  'progress': z.array(z.string()),
+  'uncertainties': z.array(z.string()),
+  'userActions': z.array(z.string()),
+}),
+  'createdAt': z.union([z.undefined(), z.number()]).optional(),
+  'workMs': z.union([z.undefined(), z.number()]).optional(),
+  'ranges': z.union([z.undefined(), z.array(z.tuple([z.number(), z.number()]))]).optional(),
+})),
+  'error': z.union([z.literal(null), z.string()]),
+}).optional(),
 }), z.record(z.string(), z.json()).readonly()).readonly().describe('Provider-validated values; omitted keys are absent capabilities at this cut.'),
 }).readonly(),
   'assistantStream': z.object({
@@ -680,13 +867,12 @@ const _deepseek_ai_dsh_api_session_controller_session_fork_parameter_0$schema = 
   'sessionId': z.string().readonly(),
   'atSeq': z.number().readonly().optional().describe('Exact inclusive source event seq; omission selects the latest completed-turn prefix.'),
   'allowMigration': z.boolean().readonly().optional().describe('False asks the Host to check for required migration before forking. Defaults to true.'),
+  'origin': z.literal("side").readonly().optional().describe('Durable classification of the child; omission creates an ordinary Session.'),
 }))
 let _deepseek_ai_dsh_api_session_controller_session_fork_result$schema$value
 const _deepseek_ai_dsh_api_session_controller_session_fork_result$schema = () => (_deepseek_ai_dsh_api_session_controller_session_fork_result$schema$value ??= z.object({
   'sessionId': z.string().readonly(),
 }))
-let _deepseek_ai_dsh_api_session_controller_session_initializeDefaultModel_result$schema$value
-const _deepseek_ai_dsh_api_session_controller_session_initializeDefaultModel_result$schema = () => (_deepseek_ai_dsh_api_session_controller_session_initializeDefaultModel_result$schema$value ??= z.void())
 let _deepseek_ai_dsh_api_session_controller_session_list_parameter_0$schema$value
 const _deepseek_ai_dsh_api_session_controller_session_list_parameter_0$schema = () => (_deepseek_ai_dsh_api_session_controller_session_list_parameter_0$schema$value ??= z.object({
   'cursor': z.string().readonly().optional(),
@@ -701,7 +887,7 @@ const _deepseek_ai_dsh_api_session_controller_session_list_result$schema = () =>
   'running': z.boolean().readonly(),
   'blank': z.boolean().readonly(),
   'parentSessionId': z.string().readonly().optional(),
-  'origin': z.literal("subagent").readonly().optional(),
+  'origin': z.union([z.literal("subagent"), z.literal("side"), z.literal("rewind")]).readonly().optional(),
   'cwd': z.string().readonly().optional(),
   'projections': z.object({
   'kind': z.union([z.literal("cached"), z.literal("sequenced")]).readonly().describe('`sequenced`: the Host\'s live registry produced the block for an attached Session, so `asOfSeq` is comparable with baselines and frames of the same connection. `cached`: a header-only listing viewed the block from the persisted projection cache, so `asOfSeq` is the stored record\'s own watermark and must not be compared with the connected Session\'s values.'),
@@ -732,7 +918,9 @@ const _deepseek_ai_dsh_api_session_controller_session_list_result$schema = () =>
   'reasoningEffort': z.string().optional().describe('Adapter-owned reasoning effort, or provider/default behavior when absent.'),
 })]).readonly().describe('Selection the next model step uses; null while the Agent\'s initial options supply the route.'),
 }).optional().describe('Recorded model selection for the next model step and the latest request.'),
-  'agentPreset': z.union([z.literal(null), z.string()]).optional().describe('Preset the Session runs, or null when the deployment composes none.'),
+  'workingDirectory': z.union([z.literal(null), z.string()]).optional().describe('Recorded directory of the Session for observations, or null when none is recorded.'),
+  'agentPreset': z.union([z.literal(null), z.string()]).optional().describe('Preset the Session\'s log records, or null when it records none.'),
+  'agentPresetSelectable': z.boolean().optional().describe('Whether the Session\'s preset can still change: no turn has started under the recorded one.'),
   'agentTeam': z.object({
   'enabled': z.boolean().readonly(),
   'tasks': z.array(z.object({
@@ -750,7 +938,6 @@ const _deepseek_ai_dsh_api_session_controller_session_list_result$schema = () =>
 })).readonly(),
   'failure': z.string().readonly().optional(),
 }).optional().describe('Saved selection and non-deleted task board of the Team rooted at the projected Session.'),
-  'workingDirectory': z.union([z.literal(null), z.string()]).optional().describe('Recorded current directory for Session observations, or null when none is recorded.'),
   'subagentCatalog': z.array(z.union([z.object({
   'id': z.string().readonly(),
   'createdAt': z.number().readonly(),
@@ -781,22 +968,17 @@ const _deepseek_ai_dsh_api_session_controller_session_list_result$schema = () =>
   'through': z.number().describe('Latest event time folded into this projection cut.'),
 }).optional().describe('Same-cut bounds of the currently open turn, when one has not reached `turn/end`.'),
   'lastTurnCompleted': z.boolean().optional().describe('Whether the latest closed turn after the child\'s own descriptor completed normally; absent while a turn is open or before one closes.'),
+  'lastTurnEndedAt': z.number().optional().describe('Epoch ms when the latest closed turn after the child\'s own descriptor ended; absent while a turn is open or before one closes.'),
 }).optional().describe('Active-turn duration and latest closed-turn completion for a descriptor-backed subagent session.'),
   'title': z.union([z.literal(null), z.string()]).optional().describe('The session\'s current normalized title — the latest `session/title` event\'s text (last-wins), or `null` before the first title lands. A plain string: the shape the client list rows consume.'),
-  'permissions': z.object({
-  'currentValue': z.string().describe('The effective current value: a configured preset key, `auto`, or `custom`.'),
-}).optional().describe('The session\'s current permission, folded from the three whole-value knob events (`permission/preset`, `sandbox/mode`, `approval/policy`) over the composition defaults. Selectable options come from the process-level catalog Remote. Key absence means no permission service is composed — clients hide the control.'),
-  'conversationContinuation': z.union([z.literal(null), z.number()]).optional().describe('Eligible latest failed turn/end for an empty prompt, or null.'),
   'sessionListMetadata': z.object({
   'blank': z.boolean().readonly().describe('Whether the folded prefix contains no turn.'),
   'lastPromptAt': z.union([z.literal(null), z.number()]).readonly().describe('Latest human-authored prompt time in the folded prefix.'),
 }).optional().describe('Persisted facts used to summarize a Session without activating it.'),
-  'tokenUsage': z.object({
-  'uncachedInputTokens': z.number(),
-  'outputTokens': z.number(),
-  'cacheReadTokens': z.number(),
-  'cacheWriteTokens': z.number(),
-}).optional().describe('Provider-reported usage accumulated across the complete durable log.'),
+  'permissions': z.object({
+  'currentValue': z.string().describe('The effective current value: a configured preset key, `auto`, or `custom`.'),
+}).optional().describe('The session\'s current permission, folded from the three whole-value knob events (`permission/preset`, `sandbox/mode`, `approval/policy`) over the composition defaults. Selectable options come from the process-level catalog Remote. Key absence means no permission service is composed — clients hide the control.'),
+  'conversationContinuation': z.union([z.literal(null), z.number()]).optional().describe('Eligible latest failed turn/end for an empty prompt, or null.'),
   'userQuestions': z.object({
   'active': z.array(z.object({
   'callId': z.string().readonly(),
@@ -818,7 +1000,10 @@ const _deepseek_ai_dsh_api_session_controller_session_list_result$schema = () =>
   'kind': z.literal("approval").describe('A blocking permission decision with fixed actions and no free-text answer.'),
   'approve': z.string().describe('Option label granting the scope described by the caller.'),
   'reject': z.string().describe('Option label refusing the requested access.'),
-  'always': z.string().optional().describe('Optional persistent grant offered only when the caller supports it.'),
+  'remember': z.object({
+  'approve': z.string(),
+  'reject': z.string(),
+}).optional().describe('Optional persistent choices paired behind a remember toggle; absent when the caller cannot save decisions.'),
   'subject': z.object({
   'name': z.string(),
   'icon': z.string().optional(),
@@ -833,7 +1018,7 @@ const _deepseek_ai_dsh_api_session_controller_session_list_result$schema = () =>
   'approve': z.intersection(z.object({
   'en': z.string(),
 }), z.record(z.string(), z.string())).optional(),
-}).optional().describe('Localized question and limited-grant label; fixed cards own reject/always wording. Option labels remain answer values.'),
+}).optional().describe('Localized question and scope copy; fixed cards own reject, allow, and remember wording. Option labels stay answer values.'),
 })]).optional().describe('Optional presentation intent for capable UIs; absent asks for the generic option list.'),
 })).readonly(),
   'state': z.union([z.literal("open"), z.literal("continued")]).readonly(),
@@ -847,33 +1032,7 @@ const _deepseek_ai_dsh_api_session_controller_session_list_result$schema = () =>
 })).readonly().describe('The recorded batch, one entry per question; empty when the late reply carried none.'),
 })).readonly().describe('Calls an answer settled, in settlement order.'),
 }).optional().describe('Timed questions that remain answerable in this Session, and the ones a late reply settled.'),
-  'forgeChangeRequests': z.array(z.object({
-  'url': z.string().readonly().describe('Web URL as first recorded.'),
-  'origin': z.union([z.literal("created"), z.literal("referenced"), z.literal("discovered"), z.literal("tracked")]).readonly().describe('How the change request became bound.'),
-  'dismissed': z.boolean().readonly().describe('Whether a dismissal hides the binding.'),
-})).optional().describe('Every change request bound to the Session, hidden ones included, in binding order.'),
-  'forgeWorktree': z.union([z.literal(null), z.object({
-  'path': z.string().readonly().describe('Canonical checkout directory.'),
-  'branch': z.string().readonly().describe('Branch created for the checkout.'),
-  'from': z.union([z.literal(null), z.string()]).readonly().describe('Requested base branch, or null when the checkout started from HEAD of the source checkout.'),
-  'baseCommit': z.string().readonly().describe('Commit object name the branch started from.'),
-  'repositoryRoot': z.string().readonly().describe('Canonical root of the source checkout.'),
-})]).optional().describe('The worktree the panel created for the Session while the Session works in it, else null.'),
-  'worktree': z.array(z.object({
-  'worktree': z.object({
-  'path': z.string().describe('Canonical absolute checkout directory in the filesystem provider\'s execution world.'),
-  'branch': z.string().describe('Newly created branch name.'),
-  'baseCommit': z.string().describe('Resolved commit object name; repository-local replacement refs can change its checked-out content.'),
-  'repositoryRoot': z.string().describe('Canonical root of the source checkout.'),
-}).readonly(),
-  'owned': z.boolean().readonly().describe('False for a creation inside the fork-inherited prefix.'),
-})).optional().describe('Checkouts recorded in the Session\'s log, in creation order.'),
-  'forkLineage': z.object({
-  'origin': z.literal("fork").readonly().describe('How the Session came to exist; only `fork` is published under this key.'),
-  'sourceSessionId': z.string().readonly().describe('Session the branch was cut from.'),
-  'authoredByViewer': z.boolean().readonly().describe('True when the reader created the branch it is reading.'),
-  'workspaceReadOnly': z.boolean().readonly().describe('True when the branch\'s workspace stays read-only for its reader.'),
-}).optional().describe('Branch facts one reader was given for a branch of a shared Session.'),
+  'sideConversations': z.array(z.string()).optional().describe('The Session\'s own used side conversations in first-use order, excluding fork-inherited records.'),
   'goal': z.union([z.literal(null), z.object({
   'goal': z.object({
   'objective': z.string().readonly().describe('Human-requested completion objective.'),
@@ -894,45 +1053,130 @@ const _deepseek_ai_dsh_api_session_controller_session_list_result$schema = () =>
   'active': z.boolean(),
   'pending': z.boolean(),
 }).optional().describe('Plan collaboration state folded from the plan command lifecycle and `plan/mode` events.'),
+  'tokenUsage': z.object({
+  'uncachedInputTokens': z.number(),
+  'outputTokens': z.number(),
+  'cacheReadTokens': z.number(),
+  'cacheWriteTokens': z.number(),
+}).optional().describe('Provider-reported usage accumulated across the complete durable log.'),
+  'forgeChangeRequests': z.array(z.object({
+  'url': z.string().readonly().describe('Web URL as first recorded.'),
+  'origin': z.union([z.literal("created"), z.literal("referenced"), z.literal("discovered"), z.literal("tracked")]).readonly().describe('How the change request became bound.'),
+  'dismissed': z.boolean().readonly().describe('Whether a dismissal hides the binding.'),
+})).optional().describe('Every change request bound to the Session, hidden ones included, in binding order.'),
+  'forgeWorktree': z.union([z.literal(null), z.object({
+  'path': z.string().readonly().describe('Canonical checkout directory.'),
+  'branch': z.string().readonly().describe('Branch created for the checkout.'),
+  'from': z.union([z.literal(null), z.string()]).readonly().describe('Requested base: the full name of a local or remote-tracking branch, a short branch name that earlier panels recorded, or null when the checkout started from HEAD of the source checkout.'),
+  'baseCommit': z.string().readonly().describe('Commit object name the branch started from.'),
+  'repositoryRoot': z.string().readonly().describe('Canonical root of the source checkout.'),
+})]).optional().describe('The worktree the panel created for the Session while the Session works in it, else null.'),
+  'worktree': z.array(z.object({
+  'worktree': z.object({
+  'path': z.string().describe('Canonical absolute checkout directory in the filesystem provider\'s execution world.'),
+  'branch': z.string().describe('Newly created branch name.'),
+  'baseCommit': z.string().describe('Resolved commit object name; repository-local replacement refs can change its checked-out content.'),
+  'repositoryRoot': z.string().describe('Canonical root of the source checkout.'),
+}).readonly(),
+  'owned': z.boolean().readonly().describe('False for a creation inside the fork-inherited prefix.'),
+})).optional().describe('Checkouts recorded in the Session\'s log, in creation order.'),
+  'forkLineage': z.object({
+  'origin': z.literal("fork").readonly().describe('How the Session came to exist; only `fork` is published under this key.'),
+  'sourceSessionId': z.string().readonly().describe('Session the branch was cut from.'),
+  'authoredByViewer': z.boolean().readonly().describe('True when the reader created the branch it is reading.'),
+  'workspaceReadOnly': z.boolean().readonly().describe('True when the branch\'s workspace stays read-only for its reader.'),
+}).optional().describe('Branch facts one reader was given for a branch of a shared Session.'),
+  'timeline': z.object({
+  'trees': z.array(z.object({
+  'id': z.string(),
+  'title': z.string(),
+  'description': z.string(),
+  'tasks': z.array(z.object({
+  'id': z.string(),
+  'parent': z.union([z.literal(null), z.string()]),
+  'title': z.string(),
+  'description': z.string(),
+  'status': z.union([z.literal("pending"), z.literal("active"), z.literal("paused"), z.literal("blocked"), z.literal("done"), z.literal("retired")]),
+  'done': z.tuple([z.number(), z.number()]),
+  'timeShare': z.number(),
+  'remaining': z.union([z.literal(null), z.number()]),
+  'mode': z.union([z.literal("serial"), z.literal("parallel")]),
+  'note': z.string(),
+  'details': z.string(),
+  'priority': z.union([z.literal(null), z.literal("P0"), z.literal("P1"), z.literal("P2"), z.literal("P3")]),
+  'createdAt': z.number(),
+  'updatedAt': z.number(),
+  'history': z.array(z.object({
+  'status': z.union([z.literal("pending"), z.literal("active"), z.literal("paused"), z.literal("blocked"), z.literal("done"), z.literal("retired")]),
+  'title': z.string(),
+  'description': z.string(),
+  'parent': z.union([z.literal(null), z.string()]),
+  'done': z.tuple([z.number(), z.number()]),
+  'note': z.string(),
+  'details': z.string(),
+  'priority': z.union([z.literal(null), z.literal("P0"), z.literal("P1"), z.literal("P2"), z.literal("P3")]),
+  'at': z.number(),
+  'progress': z.number(),
+  'previousProgress': z.union([z.literal(null), z.number()]),
+  'weight': z.number(),
+})),
+})),
+  'createdAt': z.number(),
+  'lastTaskUpdate': z.union([z.undefined(), z.number()]).optional(),
+})),
+  'annotations': z.array(z.object({
+  'id': z.string(),
+  'target': z.union([z.object({
+  'kind': z.literal("tree"),
+  'tree': z.string(),
+}), z.object({
+  'kind': z.literal("task"),
+  'tree': z.string(),
+  'task': z.string(),
+}), z.object({
+  'kind': z.literal("report"),
+  'report': z.string(),
+})]),
+  'text': z.string(),
+  'createdAt': z.number(),
+  'reply': z.union([z.literal(null), z.object({
+  'text': z.string(),
+  'createdAt': z.number(),
+})]),
+  'control': z.union([z.undefined(), z.object({
+  'action': z.union([z.literal("pause"), z.literal("resume")]),
+  'delivery': z.union([z.literal("accepted"), z.literal("unknown"), z.literal("sending")]),
+  'outcome': z.union([z.literal(null), z.object({
+  'status': z.union([z.literal("completed"), z.literal("applied"), z.literal("unavailable"), z.literal("answered"), z.literal("superseded")]),
+  'at': z.number(),
+})]),
+})]).optional(),
+})),
+  'activeTreeId': z.union([z.literal(null), z.string()]),
+  'reports': z.array(z.object({
+  'id': z.string(),
+  'level': z.number(),
+  'start': z.number(),
+  'end': z.number(),
+  'policy': z.string(),
+  'children': z.array(z.string()),
+  'source': z.union([z.literal("model"), z.literal("no-activity")]),
+  'toolCount': z.number(),
+  'covered': z.number(),
+  'contextSeq': z.number(),
+  'summary': z.object({
+  'progress': z.array(z.string()),
+  'uncertainties': z.array(z.string()),
+  'userActions': z.array(z.string()),
+}),
+  'createdAt': z.union([z.undefined(), z.number()]).optional(),
+  'workMs': z.union([z.undefined(), z.number()]).optional(),
+  'ranges': z.union([z.undefined(), z.array(z.tuple([z.number(), z.number()]))]).optional(),
+})),
+  'error': z.union([z.literal(null), z.string()]),
+}).optional(),
 }).readonly().describe('Provider-validated summary values present in the block; omitted keys remain unknown.'),
 }).readonly().optional(),
-})).readonly(),
-}))
-let _deepseek_ai_dsh_api_session_controller_session_modelCatalog_result$schema$value
-const _deepseek_ai_dsh_api_session_controller_session_modelCatalog_result$schema = () => (_deepseek_ai_dsh_api_session_controller_session_modelCatalog_result$schema$value ??= z.object({
-  'default': z.object({
-  'provider': z.string().readonly(),
-  'model': z.string().readonly(),
-  'reasoningEffort': z.string().readonly().optional(),
-}).readonly(),
-  'routableProviders': z.array(z.string()).readonly().describe('Provider routes with at least one currently available catalog model.'),
-  'groups': z.array(z.object({
-  'id': z.string().readonly(),
-  'name': z.string().readonly(),
-  'models': z.array(z.object({
-  'id': z.string().readonly(),
-  'name': z.string().readonly(),
-  'description': z.string().readonly().optional(),
-  'reasoning': z.object({
-  'efforts': z.array(z.object({
-  'id': z.string().readonly(),
-  'name': z.string().readonly(),
-  'description': z.string().readonly().optional(),
-})).readonly(),
-  'defaultEffort': z.string().readonly().optional(),
-}).readonly().optional(),
-  'badge': z.object({
-  'text': z.union([z.string(), z.intersection(z.object({
-  'en': z.string().readonly(),
-}), z.record(z.string(), z.string()).readonly())]).describe('One literal, or translations keyed by lowercase language id with a required English entry.'),
-  'tone': z.union([z.literal("neutral"), z.literal("info"), z.literal("success"), z.literal("warning")]).describe('Emphasis of the label.'),
-}).readonly().optional().describe('Provider-authored label shown beside the name; display data only.'),
-})).readonly(),
-})).readonly(),
-  'failures': z.array(z.object({
-  'id': z.string().readonly(),
-  'name': z.string().readonly(),
-  'message': z.string().readonly(),
 })).readonly(),
 }))
 let _deepseek_ai_dsh_api_session_controller_session_observeEvent_parameter_0$schema$value
@@ -944,7 +1188,7 @@ const _deepseek_ai_dsh_api_session_controller_session_observeEvent_parameter_0$s
   'kind': z.literal("subagent").readonly(),
   'parentSessionId': z.string().readonly(),
   'childSessionId': z.string().readonly(),
-  'mode': z.union([z.literal("one-shot"), z.literal("continuable"), z.literal("unknown")]).readonly(),
+  'mode': z.union([z.literal("unknown"), z.literal("one-shot"), z.literal("continuable")]).readonly(),
 })]).readonly(),
 }))
 let _deepseek_ai_dsh_api_session_controller_session_observeEvent_result$schema$value
@@ -971,11 +1215,11 @@ const _deepseek_ai_dsh_api_session_controller_session_observeProjections_result$
   'type': z.literal("ready").readonly(),
 }), z.object({
   'type': z.literal("projection").readonly(),
-  'seq': z.number().readonly().describe('Seq of the committed event that caused every listed change.'),
+  'seq': z.number().readonly().describe('Seq of the driven event: the log watermark every listed value reflects through.'),
   'changes': z.array(z.object({
   'key': z.string().readonly(),
   'val': z.json().readonly(),
-})).readonly().describe('One entry per client-visible key whose view the event changed, in registration order without duplicate keys, with the key\'s new value as `val`. A key absent from `changes` is unchanged; unlike a baseline, absence does not mean an absent capability.'),
+})).readonly().describe('One entry per client-visible key whose view the event published, in registration order without duplicate keys, with the key\'s new value as `val`: a key appears when its view changed by `Object.is` since the prior publication, or when the unit is compared for the first time. A key absent from `changes` is unchanged; unlike a baseline, absence does not mean an absent capability.'),
 })]))
 let _deepseek_ai_dsh_api_session_controller_session_observeState_parameter_0$schema$value
 const _deepseek_ai_dsh_api_session_controller_session_observeState_parameter_0$schema = () => (_deepseek_ai_dsh_api_session_controller_session_observeState_parameter_0$schema$value ??= z.object({
@@ -994,16 +1238,6 @@ const _deepseek_ai_dsh_api_session_controller_session_observeState_result$schema
 }))]).readonly(),
   'pendingInput': z.array(z.union([z.literal("approval"), z.literal("question"), z.literal("other")])).readonly().describe('Pending Remote requests sampled when this state was read. A pending change alone does not trigger `observeState`; `wait` refreshes on its own interval.'),
 }))
-let _deepseek_ai_dsh_api_session_controller_session_openWorkspacePath_parameter_0$schema$value
-const _deepseek_ai_dsh_api_session_controller_session_openWorkspacePath_parameter_0$schema = () => (_deepseek_ai_dsh_api_session_controller_session_openWorkspacePath_parameter_0$schema$value ??= z.object({
-  'action': z.literal("reveal").readonly().optional().describe('File-manager navigation when requested; omission uses the default application.'),
-  'application': z.string().readonly().optional().describe('Registered application identifier; ignored for reveal. Omission preserves the operating system default.'),
-  'path': z.string().readonly().describe('Path after best-effort Session workspace resolution, in Host filesystem syntax.'),
-}))
-let _deepseek_ai_dsh_api_session_controller_session_openWorkspacePath_result$schema$value
-const _deepseek_ai_dsh_api_session_controller_session_openWorkspacePath_result$schema = () => (_deepseek_ai_dsh_api_session_controller_session_openWorkspacePath_result$schema$value ??= z.object({
-  'opened': z.literal(true).readonly(),
-}))
 let _deepseek_ai_dsh_api_session_controller_session_page_parameter_0$schema$value
 const _deepseek_ai_dsh_api_session_controller_session_page_parameter_0$schema = () => (_deepseek_ai_dsh_api_session_controller_session_page_parameter_0$schema$value ??= z.object({
   'address': z.union([z.object({
@@ -1013,7 +1247,7 @@ const _deepseek_ai_dsh_api_session_controller_session_page_parameter_0$schema = 
   'kind': z.literal("subagent").readonly(),
   'parentSessionId': z.string().readonly(),
   'childSessionId': z.string().readonly(),
-  'mode': z.union([z.literal("one-shot"), z.literal("continuable"), z.literal("unknown")]).readonly(),
+  'mode': z.union([z.literal("unknown"), z.literal("one-shot"), z.literal("continuable")]).readonly(),
 })]).readonly(),
   'throughSeq': z.number().readonly().optional().describe('Inclusive log cut; omission selects the observed log end. A follow opening reports the cut it covered so a caller can pin the same point.'),
   'beforeSeq': z.number().readonly().optional(),
@@ -1064,23 +1298,29 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'reasoningEffort': z.string().optional().describe('Adapter-owned reasoning effort, or provider/default behavior when absent.'),
 })]).readonly().describe('Selection the next model step uses; null while the Agent\'s initial options supply the route.'),
 }).optional().describe('Recorded model selection for the next model step and the latest request.'),
+  'workingDirectory': z.union([z.literal(null), z.string()]).optional().describe('Recorded directory of the Session for observations, or null when none is recorded.'),
+  'workingDirectoryHost': z.union([z.literal(null), z.object({
+  'id': z.string().readonly().describe('Handle of the execution host.'),
+  'cwd': z.string().readonly().describe('Absolute directory on that host.'),
+})]).optional().describe('Execution host the Session\'s last `workspace-root/change` selected, or null while its tool calls run on the local host. Only an open Session carries it; a Session list row does not.'),
   'actionCards': z.object({
   'proposals': z.record(z.string(), z.object({
-  'callId': z.string().readonly().describe('Id of the logged tool call.'),
+  'cardId': z.string().readonly(),
   'turn': z.number().readonly().describe('Turn whose answer the card follows.'),
-  'action': z.string().readonly().describe('Registered action kind named by the call.'),
+  'action': z.string().readonly().describe('Registered action kind the card names.'),
   'title': z.string().readonly(),
   'brief': z.string().readonly().describe('What the action does, in the user\'s language.'),
   'details': z.record(z.string(), z.json()).readonly().readonly().describe('Fields the kind\'s skill asks for.'),
 })).readonly().readonly(),
   'decisions': z.record(z.string(), z.object({
-  'callId': z.string().readonly(),
+  'cardId': z.string().readonly(),
   'action': z.string().readonly(),
   'phase': z.string().readonly(),
   'data': z.union([z.undefined(), z.record(z.string(), z.json()).readonly()]).readonly().optional().describe('Kind-defined fields such as a chosen location or a created package.'),
 })).readonly().readonly(),
 }).optional().describe('Action card proposals and decisions for the currently open Session.'),
-  'agentPreset': z.union([z.literal(null), z.string()]).optional().describe('Preset the Session runs, or null when the deployment composes none.'),
+  'agentPreset': z.union([z.literal(null), z.string()]).optional().describe('Preset the Session\'s log records, or null when it records none.'),
+  'agentPresetSelectable': z.boolean().optional().describe('Whether the Session\'s preset can still change: no turn has started under the recorded one.'),
   'agentTeam': z.object({
   'enabled': z.boolean().readonly(),
   'tasks': z.array(z.object({
@@ -1098,7 +1338,6 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
 })).readonly(),
   'failure': z.string().readonly().optional(),
 }).optional().describe('Saved selection and non-deleted task board of the Team rooted at the projected Session.'),
-  'workingDirectory': z.union([z.literal(null), z.string()]).optional().describe('Recorded current directory for Session observations, or null when none is recorded.'),
   'subagentCatalog': z.array(z.union([z.object({
   'id': z.string().readonly(),
   'createdAt': z.number().readonly(),
@@ -1129,6 +1368,7 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'through': z.number().describe('Latest event time folded into this projection cut.'),
 }).optional().describe('Same-cut bounds of the currently open turn, when one has not reached `turn/end`.'),
   'lastTurnCompleted': z.boolean().optional().describe('Whether the latest closed turn after the child\'s own descriptor completed normally; absent while a turn is open or before one closes.'),
+  'lastTurnEndedAt': z.number().optional().describe('Epoch ms when the latest closed turn after the child\'s own descriptor ended; absent while a turn is open or before one closes.'),
 }).optional().describe('Active-turn duration and latest closed-turn completion for a descriptor-backed subagent session.'),
   'subagent': z.union([z.literal(null), z.object({
   'mode': z.literal("one-shot").describe('A terminal one-shot child.'),
@@ -1140,6 +1380,10 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'seq': z.number().describe('Seq of the folded descriptor event; see the one-shot arm for the own-suffix proof.'),
 })]).optional().describe('Identity of a descriptor-backed subagent session. `null` ⟺ no valid descriptor (missing, malformed, or unrecognized-version — deliberately undistinguished). The sentinel is deliberately serializable: a value pushed over JSON transports must survive `JSON.stringify` losslessly, where an `undefined` field would be dropped and a stale identity would survive on the receiving side. The entry itself stays non-optional.'),
   'title': z.union([z.literal(null), z.string()]).optional().describe('The session\'s current normalized title — the latest `session/title` event\'s text (last-wins), or `null` before the first title lands. A plain string: the shape the client list rows consume.'),
+  'sessionListMetadata': z.object({
+  'blank': z.boolean().readonly().describe('Whether the folded prefix contains no turn.'),
+  'lastPromptAt': z.union([z.literal(null), z.number()]).readonly().describe('Latest human-authored prompt time in the folded prefix.'),
+}).optional().describe('Persisted facts used to summarize a Session without activating it.'),
   'todos': z.union([z.literal(null), z.array(z.object({
   'content': z.string().describe('What this task is — a short imperative line shown in the UI.'),
   'status': z.union([z.literal("completed"), z.literal("pending"), z.literal("in_progress")]).describe('Lifecycle state. `in_progress` marks a task being worked now; parallel work may mark several.'),
@@ -1148,10 +1392,6 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'currentValue': z.string().describe('The effective current value: a configured preset key, `auto`, or `custom`.'),
 }).optional().describe('The session\'s current permission, folded from the three whole-value knob events (`permission/preset`, `sandbox/mode`, `approval/policy`) over the composition defaults. Selectable options come from the process-level catalog Remote. Key absence means no permission service is composed — clients hide the control.'),
   'conversationContinuation': z.union([z.literal(null), z.number()]).optional().describe('Eligible latest failed turn/end for an empty prompt, or null.'),
-  'sessionListMetadata': z.object({
-  'blank': z.boolean().readonly().describe('Whether the folded prefix contains no turn.'),
-  'lastPromptAt': z.union([z.literal(null), z.number()]).readonly().describe('Latest human-authored prompt time in the folded prefix.'),
-}).optional().describe('Persisted facts used to summarize a Session without activating it.'),
   'imageLimits': z.object({
   'maxImageBytes': z.number(),
   'maxImagesPerMessage': z.number(),
@@ -1160,22 +1400,6 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'maxImageDimension': z.number().describe('Maximum intrinsic width and maximum intrinsic height in pixels for one image.'),
   'mediaTypes': z.array(z.union([z.literal("image/png"), z.literal("image/jpeg"), z.literal("image/webp"), z.literal("image/gif")])),
 }).optional().describe('Image-intake limits enforced by the Session prompt endpoint. Boot constant, excluded from Session summary payloads: every Session shares it, so a list row would repeat one host-wide fact.'),
-  'tokenUsage': z.object({
-  'uncachedInputTokens': z.number(),
-  'outputTokens': z.number(),
-  'cacheReadTokens': z.number(),
-  'cacheWriteTokens': z.number(),
-}).optional().describe('Provider-reported usage accumulated across the complete durable log.'),
-  'contextPressure': z.object({
-  'pressureTokens': z.number().optional().describe('Provider-reported prompt size of the most recent request: uncached input plus cache reads and writes. Response output is excluded, so this does not grow as the current turn streams. Absent until a provider reports usage.'),
-  'projectedTokens': z.number().optional().describe('What the NEXT request\'s prompt would cost: {@link pressureTokens} plus the heuristic repricing of everything the surface gained or lost since that sample. Only the delta is estimated, so the figure stays anchored to the provider while still reacting the moment a compaction shadows a span — which `pressureTokens` alone cannot do, since compaction reports no usage of its own. Absent until a provider reports usage.'),
-  'contextWindow': z.number().optional().describe('Newest recorded route capacity; absent when no adapter advertised one.'),
-}).optional().describe('Newest request pressure paired with the newest known route capacity.'),
-  'contextBreakdown': z.object({
-  'systemTokens': z.number().describe('Heuristic tokens of the last nonempty surviving system prompt in surface order; 0 when none exists.'),
-  'toolsTokens': z.number().describe('Heuristic tokens of the newest request envelope\'s tool schemas; 0 before any request.'),
-  'messageTokens': z.number().describe('Heuristic tokens of every other visible surface node, including superseded system prompts.'),
-}).optional().describe('Heuristic system/tools/message composition of the next request.'),
   'userQuestions': z.object({
   'active': z.array(z.object({
   'callId': z.string().readonly(),
@@ -1197,7 +1421,10 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'kind': z.literal("approval").describe('A blocking permission decision with fixed actions and no free-text answer.'),
   'approve': z.string().describe('Option label granting the scope described by the caller.'),
   'reject': z.string().describe('Option label refusing the requested access.'),
-  'always': z.string().optional().describe('Optional persistent grant offered only when the caller supports it.'),
+  'remember': z.object({
+  'approve': z.string(),
+  'reject': z.string(),
+}).optional().describe('Optional persistent choices paired behind a remember toggle; absent when the caller cannot save decisions.'),
   'subject': z.object({
   'name': z.string(),
   'icon': z.string().optional(),
@@ -1212,7 +1439,7 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'approve': z.intersection(z.object({
   'en': z.string(),
 }), z.record(z.string(), z.string())).optional(),
-}).optional().describe('Localized question and limited-grant label; fixed cards own reject/always wording. Option labels remain answer values.'),
+}).optional().describe('Localized question and scope copy; fixed cards own reject, allow, and remember wording. Option labels stay answer values.'),
 })]).optional().describe('Optional presentation intent for capable UIs; absent asks for the generic option list.'),
 })).readonly(),
   'state': z.union([z.literal("open"), z.literal("continued")]).readonly(),
@@ -1226,33 +1453,7 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
 })).readonly().describe('The recorded batch, one entry per question; empty when the late reply carried none.'),
 })).readonly().describe('Calls an answer settled, in settlement order.'),
 }).optional().describe('Timed questions that remain answerable in this Session, and the ones a late reply settled.'),
-  'forgeChangeRequests': z.array(z.object({
-  'url': z.string().readonly().describe('Web URL as first recorded.'),
-  'origin': z.union([z.literal("created"), z.literal("referenced"), z.literal("discovered"), z.literal("tracked")]).readonly().describe('How the change request became bound.'),
-  'dismissed': z.boolean().readonly().describe('Whether a dismissal hides the binding.'),
-})).optional().describe('Every change request bound to the Session, hidden ones included, in binding order.'),
-  'forgeWorktree': z.union([z.literal(null), z.object({
-  'path': z.string().readonly().describe('Canonical checkout directory.'),
-  'branch': z.string().readonly().describe('Branch created for the checkout.'),
-  'from': z.union([z.literal(null), z.string()]).readonly().describe('Requested base branch, or null when the checkout started from HEAD of the source checkout.'),
-  'baseCommit': z.string().readonly().describe('Commit object name the branch started from.'),
-  'repositoryRoot': z.string().readonly().describe('Canonical root of the source checkout.'),
-})]).optional().describe('The worktree the panel created for the Session while the Session works in it, else null.'),
-  'worktree': z.array(z.object({
-  'worktree': z.object({
-  'path': z.string().describe('Canonical absolute checkout directory in the filesystem provider\'s execution world.'),
-  'branch': z.string().describe('Newly created branch name.'),
-  'baseCommit': z.string().describe('Resolved commit object name; repository-local replacement refs can change its checked-out content.'),
-  'repositoryRoot': z.string().describe('Canonical root of the source checkout.'),
-}).readonly(),
-  'owned': z.boolean().readonly().describe('False for a creation inside the fork-inherited prefix.'),
-})).optional().describe('Checkouts recorded in the Session\'s log, in creation order.'),
-  'forkLineage': z.object({
-  'origin': z.literal("fork").readonly().describe('How the Session came to exist; only `fork` is published under this key.'),
-  'sourceSessionId': z.string().readonly().describe('Session the branch was cut from.'),
-  'authoredByViewer': z.boolean().readonly().describe('True when the reader created the branch it is reading.'),
-  'workspaceReadOnly': z.boolean().readonly().describe('True when the branch\'s workspace stays read-only for its reader.'),
-}).optional().describe('Branch facts one reader was given for a branch of a shared Session.'),
+  'sideConversations': z.array(z.string()).optional().describe('The Session\'s own used side conversations in first-use order, excluding fork-inherited records.'),
   'goal': z.union([z.literal(null), z.object({
   'goal': z.object({
   'objective': z.string().readonly().describe('Human-requested completion objective.'),
@@ -1273,6 +1474,138 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'active': z.boolean(),
   'pending': z.boolean(),
 }).optional().describe('Plan collaboration state folded from the plan command lifecycle and `plan/mode` events.'),
+  'tokenUsage': z.object({
+  'uncachedInputTokens': z.number(),
+  'outputTokens': z.number(),
+  'cacheReadTokens': z.number(),
+  'cacheWriteTokens': z.number(),
+}).optional().describe('Provider-reported usage accumulated across the complete durable log.'),
+  'contextPressure': z.object({
+  'pressureTokens': z.number().optional().describe('Provider-reported prompt size of the most recent request: uncached input plus cache reads and writes. Response output is excluded, so this does not grow as the current turn streams. Absent until a provider reports usage.'),
+  'projectedTokens': z.number().optional().describe('What the NEXT request\'s prompt would cost: {@link pressureTokens} plus the heuristic repricing of everything the surface gained or lost since that sample. Only the delta is estimated, so the figure stays anchored to the provider while still reacting the moment a compaction shadows a span — which `pressureTokens` alone cannot do, since compaction reports no usage of its own. Absent until a provider reports usage.'),
+  'contextWindow': z.number().optional().describe('Newest recorded route capacity; absent when no adapter advertised one.'),
+}).optional().describe('Newest request pressure paired with the newest known route capacity.'),
+  'contextBreakdown': z.object({
+  'systemTokens': z.number().describe('Heuristic tokens of all nonempty surviving system messages; 0 when none exists.'),
+  'toolsTokens': z.number().describe('Heuristic tokens of the newest request envelope\'s tool schemas; 0 before any request.'),
+  'messageTokens': z.number().describe('Heuristic tokens of every other visible surface node.'),
+}).optional().describe('Heuristic system/tools/message composition of the next request.'),
+  'forgeChangeRequests': z.array(z.object({
+  'url': z.string().readonly().describe('Web URL as first recorded.'),
+  'origin': z.union([z.literal("created"), z.literal("referenced"), z.literal("discovered"), z.literal("tracked")]).readonly().describe('How the change request became bound.'),
+  'dismissed': z.boolean().readonly().describe('Whether a dismissal hides the binding.'),
+})).optional().describe('Every change request bound to the Session, hidden ones included, in binding order.'),
+  'forgeWorktree': z.union([z.literal(null), z.object({
+  'path': z.string().readonly().describe('Canonical checkout directory.'),
+  'branch': z.string().readonly().describe('Branch created for the checkout.'),
+  'from': z.union([z.literal(null), z.string()]).readonly().describe('Requested base: the full name of a local or remote-tracking branch, a short branch name that earlier panels recorded, or null when the checkout started from HEAD of the source checkout.'),
+  'baseCommit': z.string().readonly().describe('Commit object name the branch started from.'),
+  'repositoryRoot': z.string().readonly().describe('Canonical root of the source checkout.'),
+})]).optional().describe('The worktree the panel created for the Session while the Session works in it, else null.'),
+  'worktree': z.array(z.object({
+  'worktree': z.object({
+  'path': z.string().describe('Canonical absolute checkout directory in the filesystem provider\'s execution world.'),
+  'branch': z.string().describe('Newly created branch name.'),
+  'baseCommit': z.string().describe('Resolved commit object name; repository-local replacement refs can change its checked-out content.'),
+  'repositoryRoot': z.string().describe('Canonical root of the source checkout.'),
+}).readonly(),
+  'owned': z.boolean().readonly().describe('False for a creation inside the fork-inherited prefix.'),
+})).optional().describe('Checkouts recorded in the Session\'s log, in creation order.'),
+  'forkLineage': z.object({
+  'origin': z.literal("fork").readonly().describe('How the Session came to exist; only `fork` is published under this key.'),
+  'sourceSessionId': z.string().readonly().describe('Session the branch was cut from.'),
+  'authoredByViewer': z.boolean().readonly().describe('True when the reader created the branch it is reading.'),
+  'workspaceReadOnly': z.boolean().readonly().describe('True when the branch\'s workspace stays read-only for its reader.'),
+}).optional().describe('Branch facts one reader was given for a branch of a shared Session.'),
+  'timeline': z.object({
+  'trees': z.array(z.object({
+  'id': z.string(),
+  'title': z.string(),
+  'description': z.string(),
+  'tasks': z.array(z.object({
+  'id': z.string(),
+  'parent': z.union([z.literal(null), z.string()]),
+  'title': z.string(),
+  'description': z.string(),
+  'status': z.union([z.literal("pending"), z.literal("active"), z.literal("paused"), z.literal("blocked"), z.literal("done"), z.literal("retired")]),
+  'done': z.tuple([z.number(), z.number()]),
+  'timeShare': z.number(),
+  'remaining': z.union([z.literal(null), z.number()]),
+  'mode': z.union([z.literal("serial"), z.literal("parallel")]),
+  'note': z.string(),
+  'details': z.string(),
+  'priority': z.union([z.literal(null), z.literal("P0"), z.literal("P1"), z.literal("P2"), z.literal("P3")]),
+  'createdAt': z.number(),
+  'updatedAt': z.number(),
+  'history': z.array(z.object({
+  'status': z.union([z.literal("pending"), z.literal("active"), z.literal("paused"), z.literal("blocked"), z.literal("done"), z.literal("retired")]),
+  'title': z.string(),
+  'description': z.string(),
+  'parent': z.union([z.literal(null), z.string()]),
+  'done': z.tuple([z.number(), z.number()]),
+  'note': z.string(),
+  'details': z.string(),
+  'priority': z.union([z.literal(null), z.literal("P0"), z.literal("P1"), z.literal("P2"), z.literal("P3")]),
+  'at': z.number(),
+  'progress': z.number(),
+  'previousProgress': z.union([z.literal(null), z.number()]),
+  'weight': z.number(),
+})),
+})),
+  'createdAt': z.number(),
+  'lastTaskUpdate': z.union([z.undefined(), z.number()]).optional(),
+})),
+  'annotations': z.array(z.object({
+  'id': z.string(),
+  'target': z.union([z.object({
+  'kind': z.literal("tree"),
+  'tree': z.string(),
+}), z.object({
+  'kind': z.literal("task"),
+  'tree': z.string(),
+  'task': z.string(),
+}), z.object({
+  'kind': z.literal("report"),
+  'report': z.string(),
+})]),
+  'text': z.string(),
+  'createdAt': z.number(),
+  'reply': z.union([z.literal(null), z.object({
+  'text': z.string(),
+  'createdAt': z.number(),
+})]),
+  'control': z.union([z.undefined(), z.object({
+  'action': z.union([z.literal("pause"), z.literal("resume")]),
+  'delivery': z.union([z.literal("accepted"), z.literal("unknown"), z.literal("sending")]),
+  'outcome': z.union([z.literal(null), z.object({
+  'status': z.union([z.literal("completed"), z.literal("applied"), z.literal("unavailable"), z.literal("answered"), z.literal("superseded")]),
+  'at': z.number(),
+})]),
+})]).optional(),
+})),
+  'activeTreeId': z.union([z.literal(null), z.string()]),
+  'reports': z.array(z.object({
+  'id': z.string(),
+  'level': z.number(),
+  'start': z.number(),
+  'end': z.number(),
+  'policy': z.string(),
+  'children': z.array(z.string()),
+  'source': z.union([z.literal("model"), z.literal("no-activity")]),
+  'toolCount': z.number(),
+  'covered': z.number(),
+  'contextSeq': z.number(),
+  'summary': z.object({
+  'progress': z.array(z.string()),
+  'uncertainties': z.array(z.string()),
+  'userActions': z.array(z.string()),
+}),
+  'createdAt': z.union([z.undefined(), z.number()]).optional(),
+  'workMs': z.union([z.undefined(), z.number()]).optional(),
+  'ranges': z.union([z.undefined(), z.array(z.tuple([z.number(), z.number()]))]).optional(),
+})),
+  'error': z.union([z.literal(null), z.string()]),
+}).optional(),
 }), z.record(z.string(), z.json()).readonly()).readonly().describe('Provider-validated values; omitted keys are absent capabilities at this cut.'),
   'kind': z.literal("sequenced").readonly(),
 }), z.object({
@@ -1294,23 +1627,29 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'reasoningEffort': z.string().optional().describe('Adapter-owned reasoning effort, or provider/default behavior when absent.'),
 })]).readonly().describe('Selection the next model step uses; null while the Agent\'s initial options supply the route.'),
 }).optional().describe('Recorded model selection for the next model step and the latest request.'),
+  'workingDirectory': z.union([z.literal(null), z.string()]).optional().describe('Recorded directory of the Session for observations, or null when none is recorded.'),
+  'workingDirectoryHost': z.union([z.literal(null), z.object({
+  'id': z.string().readonly().describe('Handle of the execution host.'),
+  'cwd': z.string().readonly().describe('Absolute directory on that host.'),
+})]).optional().describe('Execution host the Session\'s last `workspace-root/change` selected, or null while its tool calls run on the local host. Only an open Session carries it; a Session list row does not.'),
   'actionCards': z.object({
   'proposals': z.record(z.string(), z.object({
-  'callId': z.string().readonly().describe('Id of the logged tool call.'),
+  'cardId': z.string().readonly(),
   'turn': z.number().readonly().describe('Turn whose answer the card follows.'),
-  'action': z.string().readonly().describe('Registered action kind named by the call.'),
+  'action': z.string().readonly().describe('Registered action kind the card names.'),
   'title': z.string().readonly(),
   'brief': z.string().readonly().describe('What the action does, in the user\'s language.'),
   'details': z.record(z.string(), z.json()).readonly().readonly().describe('Fields the kind\'s skill asks for.'),
 })).readonly().readonly(),
   'decisions': z.record(z.string(), z.object({
-  'callId': z.string().readonly(),
+  'cardId': z.string().readonly(),
   'action': z.string().readonly(),
   'phase': z.string().readonly(),
   'data': z.union([z.undefined(), z.record(z.string(), z.json()).readonly()]).readonly().optional().describe('Kind-defined fields such as a chosen location or a created package.'),
 })).readonly().readonly(),
 }).optional().describe('Action card proposals and decisions for the currently open Session.'),
-  'agentPreset': z.union([z.literal(null), z.string()]).optional().describe('Preset the Session runs, or null when the deployment composes none.'),
+  'agentPreset': z.union([z.literal(null), z.string()]).optional().describe('Preset the Session\'s log records, or null when it records none.'),
+  'agentPresetSelectable': z.boolean().optional().describe('Whether the Session\'s preset can still change: no turn has started under the recorded one.'),
   'agentTeam': z.object({
   'enabled': z.boolean().readonly(),
   'tasks': z.array(z.object({
@@ -1328,7 +1667,6 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
 })).readonly(),
   'failure': z.string().readonly().optional(),
 }).optional().describe('Saved selection and non-deleted task board of the Team rooted at the projected Session.'),
-  'workingDirectory': z.union([z.literal(null), z.string()]).optional().describe('Recorded current directory for Session observations, or null when none is recorded.'),
   'subagentCatalog': z.array(z.union([z.object({
   'id': z.string().readonly(),
   'createdAt': z.number().readonly(),
@@ -1359,6 +1697,7 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'through': z.number().describe('Latest event time folded into this projection cut.'),
 }).optional().describe('Same-cut bounds of the currently open turn, when one has not reached `turn/end`.'),
   'lastTurnCompleted': z.boolean().optional().describe('Whether the latest closed turn after the child\'s own descriptor completed normally; absent while a turn is open or before one closes.'),
+  'lastTurnEndedAt': z.number().optional().describe('Epoch ms when the latest closed turn after the child\'s own descriptor ended; absent while a turn is open or before one closes.'),
 }).optional().describe('Active-turn duration and latest closed-turn completion for a descriptor-backed subagent session.'),
   'subagent': z.union([z.literal(null), z.object({
   'mode': z.literal("one-shot").describe('A terminal one-shot child.'),
@@ -1370,6 +1709,10 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'seq': z.number().describe('Seq of the folded descriptor event; see the one-shot arm for the own-suffix proof.'),
 })]).optional().describe('Identity of a descriptor-backed subagent session. `null` ⟺ no valid descriptor (missing, malformed, or unrecognized-version — deliberately undistinguished). The sentinel is deliberately serializable: a value pushed over JSON transports must survive `JSON.stringify` losslessly, where an `undefined` field would be dropped and a stale identity would survive on the receiving side. The entry itself stays non-optional.'),
   'title': z.union([z.literal(null), z.string()]).optional().describe('The session\'s current normalized title — the latest `session/title` event\'s text (last-wins), or `null` before the first title lands. A plain string: the shape the client list rows consume.'),
+  'sessionListMetadata': z.object({
+  'blank': z.boolean().readonly().describe('Whether the folded prefix contains no turn.'),
+  'lastPromptAt': z.union([z.literal(null), z.number()]).readonly().describe('Latest human-authored prompt time in the folded prefix.'),
+}).optional().describe('Persisted facts used to summarize a Session without activating it.'),
   'todos': z.union([z.literal(null), z.array(z.object({
   'content': z.string().describe('What this task is — a short imperative line shown in the UI.'),
   'status': z.union([z.literal("completed"), z.literal("pending"), z.literal("in_progress")]).describe('Lifecycle state. `in_progress` marks a task being worked now; parallel work may mark several.'),
@@ -1378,10 +1721,6 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'currentValue': z.string().describe('The effective current value: a configured preset key, `auto`, or `custom`.'),
 }).optional().describe('The session\'s current permission, folded from the three whole-value knob events (`permission/preset`, `sandbox/mode`, `approval/policy`) over the composition defaults. Selectable options come from the process-level catalog Remote. Key absence means no permission service is composed — clients hide the control.'),
   'conversationContinuation': z.union([z.literal(null), z.number()]).optional().describe('Eligible latest failed turn/end for an empty prompt, or null.'),
-  'sessionListMetadata': z.object({
-  'blank': z.boolean().readonly().describe('Whether the folded prefix contains no turn.'),
-  'lastPromptAt': z.union([z.literal(null), z.number()]).readonly().describe('Latest human-authored prompt time in the folded prefix.'),
-}).optional().describe('Persisted facts used to summarize a Session without activating it.'),
   'imageLimits': z.object({
   'maxImageBytes': z.number(),
   'maxImagesPerMessage': z.number(),
@@ -1390,22 +1729,6 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'maxImageDimension': z.number().describe('Maximum intrinsic width and maximum intrinsic height in pixels for one image.'),
   'mediaTypes': z.array(z.union([z.literal("image/png"), z.literal("image/jpeg"), z.literal("image/webp"), z.literal("image/gif")])),
 }).optional().describe('Image-intake limits enforced by the Session prompt endpoint. Boot constant, excluded from Session summary payloads: every Session shares it, so a list row would repeat one host-wide fact.'),
-  'tokenUsage': z.object({
-  'uncachedInputTokens': z.number(),
-  'outputTokens': z.number(),
-  'cacheReadTokens': z.number(),
-  'cacheWriteTokens': z.number(),
-}).optional().describe('Provider-reported usage accumulated across the complete durable log.'),
-  'contextPressure': z.object({
-  'pressureTokens': z.number().optional().describe('Provider-reported prompt size of the most recent request: uncached input plus cache reads and writes. Response output is excluded, so this does not grow as the current turn streams. Absent until a provider reports usage.'),
-  'projectedTokens': z.number().optional().describe('What the NEXT request\'s prompt would cost: {@link pressureTokens} plus the heuristic repricing of everything the surface gained or lost since that sample. Only the delta is estimated, so the figure stays anchored to the provider while still reacting the moment a compaction shadows a span — which `pressureTokens` alone cannot do, since compaction reports no usage of its own. Absent until a provider reports usage.'),
-  'contextWindow': z.number().optional().describe('Newest recorded route capacity; absent when no adapter advertised one.'),
-}).optional().describe('Newest request pressure paired with the newest known route capacity.'),
-  'contextBreakdown': z.object({
-  'systemTokens': z.number().describe('Heuristic tokens of the last nonempty surviving system prompt in surface order; 0 when none exists.'),
-  'toolsTokens': z.number().describe('Heuristic tokens of the newest request envelope\'s tool schemas; 0 before any request.'),
-  'messageTokens': z.number().describe('Heuristic tokens of every other visible surface node, including superseded system prompts.'),
-}).optional().describe('Heuristic system/tools/message composition of the next request.'),
   'userQuestions': z.object({
   'active': z.array(z.object({
   'callId': z.string().readonly(),
@@ -1427,7 +1750,10 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'kind': z.literal("approval").describe('A blocking permission decision with fixed actions and no free-text answer.'),
   'approve': z.string().describe('Option label granting the scope described by the caller.'),
   'reject': z.string().describe('Option label refusing the requested access.'),
-  'always': z.string().optional().describe('Optional persistent grant offered only when the caller supports it.'),
+  'remember': z.object({
+  'approve': z.string(),
+  'reject': z.string(),
+}).optional().describe('Optional persistent choices paired behind a remember toggle; absent when the caller cannot save decisions.'),
   'subject': z.object({
   'name': z.string(),
   'icon': z.string().optional(),
@@ -1442,7 +1768,7 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'approve': z.intersection(z.object({
   'en': z.string(),
 }), z.record(z.string(), z.string())).optional(),
-}).optional().describe('Localized question and limited-grant label; fixed cards own reject/always wording. Option labels remain answer values.'),
+}).optional().describe('Localized question and scope copy; fixed cards own reject, allow, and remember wording. Option labels stay answer values.'),
 })]).optional().describe('Optional presentation intent for capable UIs; absent asks for the generic option list.'),
 })).readonly(),
   'state': z.union([z.literal("open"), z.literal("continued")]).readonly(),
@@ -1456,33 +1782,7 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
 })).readonly().describe('The recorded batch, one entry per question; empty when the late reply carried none.'),
 })).readonly().describe('Calls an answer settled, in settlement order.'),
 }).optional().describe('Timed questions that remain answerable in this Session, and the ones a late reply settled.'),
-  'forgeChangeRequests': z.array(z.object({
-  'url': z.string().readonly().describe('Web URL as first recorded.'),
-  'origin': z.union([z.literal("created"), z.literal("referenced"), z.literal("discovered"), z.literal("tracked")]).readonly().describe('How the change request became bound.'),
-  'dismissed': z.boolean().readonly().describe('Whether a dismissal hides the binding.'),
-})).optional().describe('Every change request bound to the Session, hidden ones included, in binding order.'),
-  'forgeWorktree': z.union([z.literal(null), z.object({
-  'path': z.string().readonly().describe('Canonical checkout directory.'),
-  'branch': z.string().readonly().describe('Branch created for the checkout.'),
-  'from': z.union([z.literal(null), z.string()]).readonly().describe('Requested base branch, or null when the checkout started from HEAD of the source checkout.'),
-  'baseCommit': z.string().readonly().describe('Commit object name the branch started from.'),
-  'repositoryRoot': z.string().readonly().describe('Canonical root of the source checkout.'),
-})]).optional().describe('The worktree the panel created for the Session while the Session works in it, else null.'),
-  'worktree': z.array(z.object({
-  'worktree': z.object({
-  'path': z.string().describe('Canonical absolute checkout directory in the filesystem provider\'s execution world.'),
-  'branch': z.string().describe('Newly created branch name.'),
-  'baseCommit': z.string().describe('Resolved commit object name; repository-local replacement refs can change its checked-out content.'),
-  'repositoryRoot': z.string().describe('Canonical root of the source checkout.'),
-}).readonly(),
-  'owned': z.boolean().readonly().describe('False for a creation inside the fork-inherited prefix.'),
-})).optional().describe('Checkouts recorded in the Session\'s log, in creation order.'),
-  'forkLineage': z.object({
-  'origin': z.literal("fork").readonly().describe('How the Session came to exist; only `fork` is published under this key.'),
-  'sourceSessionId': z.string().readonly().describe('Session the branch was cut from.'),
-  'authoredByViewer': z.boolean().readonly().describe('True when the reader created the branch it is reading.'),
-  'workspaceReadOnly': z.boolean().readonly().describe('True when the branch\'s workspace stays read-only for its reader.'),
-}).optional().describe('Branch facts one reader was given for a branch of a shared Session.'),
+  'sideConversations': z.array(z.string()).optional().describe('The Session\'s own used side conversations in first-use order, excluding fork-inherited records.'),
   'goal': z.union([z.literal(null), z.object({
   'goal': z.object({
   'objective': z.string().readonly().describe('Human-requested completion objective.'),
@@ -1503,6 +1803,138 @@ const _deepseek_ai_dsh_api_session_controller_session_projections_result$schema 
   'active': z.boolean(),
   'pending': z.boolean(),
 }).optional().describe('Plan collaboration state folded from the plan command lifecycle and `plan/mode` events.'),
+  'tokenUsage': z.object({
+  'uncachedInputTokens': z.number(),
+  'outputTokens': z.number(),
+  'cacheReadTokens': z.number(),
+  'cacheWriteTokens': z.number(),
+}).optional().describe('Provider-reported usage accumulated across the complete durable log.'),
+  'contextPressure': z.object({
+  'pressureTokens': z.number().optional().describe('Provider-reported prompt size of the most recent request: uncached input plus cache reads and writes. Response output is excluded, so this does not grow as the current turn streams. Absent until a provider reports usage.'),
+  'projectedTokens': z.number().optional().describe('What the NEXT request\'s prompt would cost: {@link pressureTokens} plus the heuristic repricing of everything the surface gained or lost since that sample. Only the delta is estimated, so the figure stays anchored to the provider while still reacting the moment a compaction shadows a span — which `pressureTokens` alone cannot do, since compaction reports no usage of its own. Absent until a provider reports usage.'),
+  'contextWindow': z.number().optional().describe('Newest recorded route capacity; absent when no adapter advertised one.'),
+}).optional().describe('Newest request pressure paired with the newest known route capacity.'),
+  'contextBreakdown': z.object({
+  'systemTokens': z.number().describe('Heuristic tokens of all nonempty surviving system messages; 0 when none exists.'),
+  'toolsTokens': z.number().describe('Heuristic tokens of the newest request envelope\'s tool schemas; 0 before any request.'),
+  'messageTokens': z.number().describe('Heuristic tokens of every other visible surface node.'),
+}).optional().describe('Heuristic system/tools/message composition of the next request.'),
+  'forgeChangeRequests': z.array(z.object({
+  'url': z.string().readonly().describe('Web URL as first recorded.'),
+  'origin': z.union([z.literal("created"), z.literal("referenced"), z.literal("discovered"), z.literal("tracked")]).readonly().describe('How the change request became bound.'),
+  'dismissed': z.boolean().readonly().describe('Whether a dismissal hides the binding.'),
+})).optional().describe('Every change request bound to the Session, hidden ones included, in binding order.'),
+  'forgeWorktree': z.union([z.literal(null), z.object({
+  'path': z.string().readonly().describe('Canonical checkout directory.'),
+  'branch': z.string().readonly().describe('Branch created for the checkout.'),
+  'from': z.union([z.literal(null), z.string()]).readonly().describe('Requested base: the full name of a local or remote-tracking branch, a short branch name that earlier panels recorded, or null when the checkout started from HEAD of the source checkout.'),
+  'baseCommit': z.string().readonly().describe('Commit object name the branch started from.'),
+  'repositoryRoot': z.string().readonly().describe('Canonical root of the source checkout.'),
+})]).optional().describe('The worktree the panel created for the Session while the Session works in it, else null.'),
+  'worktree': z.array(z.object({
+  'worktree': z.object({
+  'path': z.string().describe('Canonical absolute checkout directory in the filesystem provider\'s execution world.'),
+  'branch': z.string().describe('Newly created branch name.'),
+  'baseCommit': z.string().describe('Resolved commit object name; repository-local replacement refs can change its checked-out content.'),
+  'repositoryRoot': z.string().describe('Canonical root of the source checkout.'),
+}).readonly(),
+  'owned': z.boolean().readonly().describe('False for a creation inside the fork-inherited prefix.'),
+})).optional().describe('Checkouts recorded in the Session\'s log, in creation order.'),
+  'forkLineage': z.object({
+  'origin': z.literal("fork").readonly().describe('How the Session came to exist; only `fork` is published under this key.'),
+  'sourceSessionId': z.string().readonly().describe('Session the branch was cut from.'),
+  'authoredByViewer': z.boolean().readonly().describe('True when the reader created the branch it is reading.'),
+  'workspaceReadOnly': z.boolean().readonly().describe('True when the branch\'s workspace stays read-only for its reader.'),
+}).optional().describe('Branch facts one reader was given for a branch of a shared Session.'),
+  'timeline': z.object({
+  'trees': z.array(z.object({
+  'id': z.string(),
+  'title': z.string(),
+  'description': z.string(),
+  'tasks': z.array(z.object({
+  'id': z.string(),
+  'parent': z.union([z.literal(null), z.string()]),
+  'title': z.string(),
+  'description': z.string(),
+  'status': z.union([z.literal("pending"), z.literal("active"), z.literal("paused"), z.literal("blocked"), z.literal("done"), z.literal("retired")]),
+  'done': z.tuple([z.number(), z.number()]),
+  'timeShare': z.number(),
+  'remaining': z.union([z.literal(null), z.number()]),
+  'mode': z.union([z.literal("serial"), z.literal("parallel")]),
+  'note': z.string(),
+  'details': z.string(),
+  'priority': z.union([z.literal(null), z.literal("P0"), z.literal("P1"), z.literal("P2"), z.literal("P3")]),
+  'createdAt': z.number(),
+  'updatedAt': z.number(),
+  'history': z.array(z.object({
+  'status': z.union([z.literal("pending"), z.literal("active"), z.literal("paused"), z.literal("blocked"), z.literal("done"), z.literal("retired")]),
+  'title': z.string(),
+  'description': z.string(),
+  'parent': z.union([z.literal(null), z.string()]),
+  'done': z.tuple([z.number(), z.number()]),
+  'note': z.string(),
+  'details': z.string(),
+  'priority': z.union([z.literal(null), z.literal("P0"), z.literal("P1"), z.literal("P2"), z.literal("P3")]),
+  'at': z.number(),
+  'progress': z.number(),
+  'previousProgress': z.union([z.literal(null), z.number()]),
+  'weight': z.number(),
+})),
+})),
+  'createdAt': z.number(),
+  'lastTaskUpdate': z.union([z.undefined(), z.number()]).optional(),
+})),
+  'annotations': z.array(z.object({
+  'id': z.string(),
+  'target': z.union([z.object({
+  'kind': z.literal("tree"),
+  'tree': z.string(),
+}), z.object({
+  'kind': z.literal("task"),
+  'tree': z.string(),
+  'task': z.string(),
+}), z.object({
+  'kind': z.literal("report"),
+  'report': z.string(),
+})]),
+  'text': z.string(),
+  'createdAt': z.number(),
+  'reply': z.union([z.literal(null), z.object({
+  'text': z.string(),
+  'createdAt': z.number(),
+})]),
+  'control': z.union([z.undefined(), z.object({
+  'action': z.union([z.literal("pause"), z.literal("resume")]),
+  'delivery': z.union([z.literal("accepted"), z.literal("unknown"), z.literal("sending")]),
+  'outcome': z.union([z.literal(null), z.object({
+  'status': z.union([z.literal("completed"), z.literal("applied"), z.literal("unavailable"), z.literal("answered"), z.literal("superseded")]),
+  'at': z.number(),
+})]),
+})]).optional(),
+})),
+  'activeTreeId': z.union([z.literal(null), z.string()]),
+  'reports': z.array(z.object({
+  'id': z.string(),
+  'level': z.number(),
+  'start': z.number(),
+  'end': z.number(),
+  'policy': z.string(),
+  'children': z.array(z.string()),
+  'source': z.union([z.literal("model"), z.literal("no-activity")]),
+  'toolCount': z.number(),
+  'covered': z.number(),
+  'contextSeq': z.number(),
+  'summary': z.object({
+  'progress': z.array(z.string()),
+  'uncertainties': z.array(z.string()),
+  'userActions': z.array(z.string()),
+}),
+  'createdAt': z.union([z.undefined(), z.number()]).optional(),
+  'workMs': z.union([z.undefined(), z.number()]).optional(),
+  'ranges': z.union([z.undefined(), z.array(z.tuple([z.number(), z.number()]))]).optional(),
+})),
+  'error': z.union([z.literal(null), z.string()]),
+}).optional(),
 }), z.record(z.string(), z.json()).readonly()).readonly(),
 })]))
 let _deepseek_ai_dsh_api_session_controller_session_prompt_parameter_0$schema$value
@@ -1640,17 +2072,6 @@ const _deepseek_ai_dsh_api_session_controller_session_wait_result$schema = () =>
   'truncated': z.boolean().readonly().describe('More eligible assistant messages exist in the selected interval.'),
 }).readonly(),
 }))
-let _deepseek_ai_dsh_api_session_controller_session_workspacePathApplications_parameter_0$schema$value
-const _deepseek_ai_dsh_api_session_controller_session_workspacePathApplications_parameter_0$schema = () => (_deepseek_ai_dsh_api_session_controller_session_workspacePathApplications_parameter_0$schema$value ??= z.object({
-  'path': z.string().readonly(),
-}))
-let _deepseek_ai_dsh_api_session_controller_session_workspacePathApplications_result$schema$value
-const _deepseek_ai_dsh_api_session_controller_session_workspacePathApplications_result$schema = () => (_deepseek_ai_dsh_api_session_controller_session_workspacePathApplications_result$schema$value ??= z.array(z.object({
-  'id': z.string().readonly().describe('OS application identifier; callers must revalidate it against the file\'s current handlers before opening.'),
-  'name': z.string().readonly(),
-  'default': z.boolean().readonly(),
-  'icon': z.union([z.literal(null), z.string()]).readonly().describe('PNG or SVG data URL, or null when the desktop supplies no icon.'),
-})))
 let _deepseek_ai_dsh_api_session_controller_skills_list_parameter_0$schema$value
 const _deepseek_ai_dsh_api_session_controller_skills_list_parameter_0$schema = () => (_deepseek_ai_dsh_api_session_controller_skills_list_parameter_0$schema$value ??= z.object({
   'sessionId': z.string().readonly(),
@@ -1665,10 +2086,6 @@ const _deepseek_ai_dsh_api_session_controller_skills_list_result$schema = () => 
   'modelInvocable': z.boolean().readonly().describe('Whether the same skill is also advertised to the model.'),
 })).readonly(),
 }))
-let _deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_0_strict$schema$value
-const _deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_0_strict$schema = () => (_deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_0_strict$schema$value ??= z.string())
-let _deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_1_strict$schema$value
-const _deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_1_strict$schema = () => (_deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_1_strict$schema$value ??= z.string())
 let _deepseek_ai_dsh_api_session_controller_session_attachment_parameter_0_strict$schema$value
 const _deepseek_ai_dsh_api_session_controller_session_attachment_parameter_0_strict$schema = () => (_deepseek_ai_dsh_api_session_controller_session_attachment_parameter_0_strict$schema$value ??= z.strictObject({
   'sessionId': z.string().readonly().describe('Gateway permission scope only; neither Session existence nor its image references are checked.'),
@@ -1705,7 +2122,7 @@ const _deepseek_ai_dsh_api_session_controller_session_events_parameter_0_strict$
   'kind': z.literal("subagent").readonly(),
   'parentSessionId': z.string().readonly(),
   'childSessionId': z.string().readonly(),
-  'mode': z.union([z.literal("one-shot"), z.literal("continuable"), z.literal("unknown")]).readonly(),
+  'mode': z.union([z.literal("unknown"), z.literal("one-shot"), z.literal("continuable")]).readonly(),
 })]).readonly(),
   'throughSeq': z.number().readonly().optional().describe('Inclusive log cut; omission selects the observed log end. A follow opening reports the cut it covered so a caller can pin the same point.'),
   'beforeSeq': z.number().readonly().optional(),
@@ -1724,7 +2141,7 @@ const _deepseek_ai_dsh_api_session_controller_session_follow_parameter_0_strict$
   'kind': z.literal("subagent").readonly(),
   'parentSessionId': z.string().readonly(),
   'childSessionId': z.string().readonly(),
-  'mode': z.union([z.literal("one-shot"), z.literal("continuable"), z.literal("unknown")]).readonly(),
+  'mode': z.union([z.literal("unknown"), z.literal("one-shot"), z.literal("continuable")]).readonly(),
 })]).readonly(),
   'activate': z.boolean().readonly().optional().describe('Request background activation; omission leaves the read passive.'),
   'assistantStream': z.literal(true).readonly().optional().describe('Include process-local assistant presentation frames for the Web client.'),
@@ -1739,6 +2156,7 @@ const _deepseek_ai_dsh_api_session_controller_session_fork_parameter_0_strict$sc
   'sessionId': z.string().readonly(),
   'atSeq': z.number().readonly().optional().describe('Exact inclusive source event seq; omission selects the latest completed-turn prefix.'),
   'allowMigration': z.boolean().readonly().optional().describe('False asks the Host to check for required migration before forking. Defaults to true.'),
+  'origin': z.literal("side").readonly().optional().describe('Durable classification of the child; omission creates an ordinary Session.'),
 }))
 let _deepseek_ai_dsh_api_session_controller_session_list_parameter_0_strict$schema$value
 const _deepseek_ai_dsh_api_session_controller_session_list_parameter_0_strict$schema = () => (_deepseek_ai_dsh_api_session_controller_session_list_parameter_0_strict$schema$value ??= z.strictObject({
@@ -1753,7 +2171,7 @@ const _deepseek_ai_dsh_api_session_controller_session_observeEvent_parameter_0_s
   'kind': z.literal("subagent").readonly(),
   'parentSessionId': z.string().readonly(),
   'childSessionId': z.string().readonly(),
-  'mode': z.union([z.literal("one-shot"), z.literal("continuable"), z.literal("unknown")]).readonly(),
+  'mode': z.union([z.literal("unknown"), z.literal("one-shot"), z.literal("continuable")]).readonly(),
 })]).readonly(),
 }))
 let _deepseek_ai_dsh_api_session_controller_session_observeProjections_parameter_0_strict$schema$value
@@ -1764,12 +2182,6 @@ let _deepseek_ai_dsh_api_session_controller_session_observeState_parameter_0_str
 const _deepseek_ai_dsh_api_session_controller_session_observeState_parameter_0_strict$schema = () => (_deepseek_ai_dsh_api_session_controller_session_observeState_parameter_0_strict$schema$value ??= z.strictObject({
   'sessionId': z.string().readonly(),
 }))
-let _deepseek_ai_dsh_api_session_controller_session_openWorkspacePath_parameter_0_strict$schema$value
-const _deepseek_ai_dsh_api_session_controller_session_openWorkspacePath_parameter_0_strict$schema = () => (_deepseek_ai_dsh_api_session_controller_session_openWorkspacePath_parameter_0_strict$schema$value ??= z.strictObject({
-  'action': z.literal("reveal").readonly().optional().describe('File-manager navigation when requested; omission uses the default application.'),
-  'application': z.string().readonly().optional().describe('Registered application identifier; ignored for reveal. Omission preserves the operating system default.'),
-  'path': z.string().readonly().describe('Path after best-effort Session workspace resolution, in Host filesystem syntax.'),
-}))
 let _deepseek_ai_dsh_api_session_controller_session_page_parameter_0_strict$schema$value
 const _deepseek_ai_dsh_api_session_controller_session_page_parameter_0_strict$schema = () => (_deepseek_ai_dsh_api_session_controller_session_page_parameter_0_strict$schema$value ??= z.strictObject({
   'address': z.union([z.strictObject({
@@ -1779,7 +2191,7 @@ const _deepseek_ai_dsh_api_session_controller_session_page_parameter_0_strict$sc
   'kind': z.literal("subagent").readonly(),
   'parentSessionId': z.string().readonly(),
   'childSessionId': z.string().readonly(),
-  'mode': z.union([z.literal("one-shot"), z.literal("continuable"), z.literal("unknown")]).readonly(),
+  'mode': z.union([z.literal("unknown"), z.literal("one-shot"), z.literal("continuable")]).readonly(),
 })]).readonly(),
   'throughSeq': z.number().readonly().optional().describe('Inclusive log cut; omission selects the observed log end. A follow opening reports the cut it covered so a caller can pin the same point.'),
   'beforeSeq': z.number().readonly().optional(),
@@ -1855,10 +2267,6 @@ const _deepseek_ai_dsh_api_session_controller_session_wait_parameter_0_strict$sc
   'maxMessages': z.number().readonly().optional().describe('Positive assistant-record limit; omission uses the history message budget.'),
   'sessionId': z.string().readonly(),
 }))
-let _deepseek_ai_dsh_api_session_controller_session_workspacePathApplications_parameter_0_strict$schema$value
-const _deepseek_ai_dsh_api_session_controller_session_workspacePathApplications_parameter_0_strict$schema = () => (_deepseek_ai_dsh_api_session_controller_session_workspacePathApplications_parameter_0_strict$schema$value ??= z.strictObject({
-  'path': z.string().readonly(),
-}))
 let _deepseek_ai_dsh_api_session_controller_skills_list_parameter_0_strict$schema$value
 const _deepseek_ai_dsh_api_session_controller_skills_list_parameter_0_strict$schema = () => (_deepseek_ai_dsh_api_session_controller_skills_list_parameter_0_strict$schema$value ??= z.strictObject({
   'sessionId': z.string().readonly(),
@@ -1867,62 +2275,6 @@ const _deepseek_ai_dsh_api_session_controller_skills_list_parameter_0_strict$sch
 export const TYPERT_REMOTE = createTypertRemoteInfo({
   package: '@deepseek-ai/dsh-api-session-controller',
   methods: {
-    'fileReferences/list': {
-      service: 'sessionFileReferences',
-      description: 'List file and directory candidates for one Agent\'s working directory.',
-      invocation: { kind: 'direct' },
-      scope: {
-        context: 'agent',
-        wire: 'agentId',
-      },
-      parameters: [
-        {
-          name: 'agent',
-          wire: 'agentId',
-          description: 'target Agent resolved from the Session identity on the wire.',
-          source: 'lookup',
-          lookup: 'agent',
-          codec: {
-            mode: 'strict',
-            typeSymbol: '@deepseek-ai/dsh-session/types#SessionId',
-            create: _deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_0$schema,
-            jsonSchema: {"type":"string"},
-          },
-          strictCodec: {
-            mode: 'strict',
-            typeSymbol: '@deepseek-ai/dsh-session/types#SessionId',
-            create: _deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_0_strict$schema,
-            jsonSchema: {"type":"string"},
-          },
-        },
-        {
-          name: 'query',
-          description: 'path text following `@` or `@"`.',
-          source: 'json',
-          codec: {
-            mode: 'strict',
-            typeSymbol: '@deepseek-ai/dsh-api-session-controller#fileReferences/list:query',
-            create: _deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_1$schema,
-            jsonSchema: {"type":"string"},
-          },
-          strictCodec: {
-            mode: 'strict',
-            typeSymbol: '@deepseek-ai/dsh-api-session-controller#fileReferences/list:query',
-            create: _deepseek_ai_dsh_api_session_controller_fileReferences_list_parameter_1_strict$schema,
-            jsonSchema: {"type":"string"},
-          },
-        },
-      ],
-      cancellation: { parameter: 'signal' },
-      result: {
-        mode: 'strict',
-        typeSymbol: '@deepseek-ai/dsh-api-session-controller#fileReferences/list:result',
-        create: _deepseek_ai_dsh_api_session_controller_fileReferences_list_result$schema,
-        description: 'deterministic path-only candidates from the composed provider.',
-        jsonSchema: {"type":"array","items":{"type":"object","properties":{"path":{"type":"string","description":"User-facing path accepted by normal prompts and filesystem tools."},"kind":{"type":"string","enum":["file","directory"],"description":"Directories keep completion open; files finish the mention."}},"required":["path","kind"],"additionalProperties":true}},
-      },
-      sourceLocation: {"file":"packages/api/session-controller/src/file-references.ts","line":33,"column":3},
-    },
     'session/attachment': {
       service: 'sessionController',
       description: 'Read one image from the attachment store after gateway authorization.',
@@ -1953,7 +2305,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'the durable attachment reference and base64-encoded bytes.',
         jsonSchema: {"type":"object","properties":{"attachment":{"type":"object","properties":{"attachmentId":{"type":"string","description":"Opaque storage identifier; never a filesystem path or bearer URL."},"mediaType":{"type":"string","enum":["image/png","image/jpeg","image/webp","image/gif"],"description":"Media type verified from the stored bytes."},"bytes":{"type":"number","description":"Exact encoded byte length."},"width":{"type":"number","description":"Intrinsic encoded width in pixels."},"height":{"type":"number","description":"Intrinsic encoded height in pixels."},"name":{"type":"string","description":"Optional display name stripped of local path information."},"originalDimensions":{"type":"object","properties":{"width":{"type":"number"},"height":{"type":"number"}},"required":["width","height"],"additionalProperties":true,"description":"Input dimensions after applying EXIF orientation and before normalization scaling. Present only when normalization reduced the image."}},"required":["attachmentId","mediaType","bytes","width","height"],"additionalProperties":true,"description":"Supplied reference after ID, format, byte length, and dimensions verification; display fields are preserved."},"data":{"type":"string"}},"required":["attachment","data"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":500,"column":3},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":314,"column":3},
     },
     'session/cancel': {
       service: 'sessionController',
@@ -1985,22 +2337,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'acknowledgement that cancellation was requested.',
         jsonSchema: {"type":"object","properties":{"accepted":{"type":"boolean","const":true}},"required":["accepted"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":520,"column":3},
-    },
-    'session/canOpenWorkspacePath': {
-      service: 'sessionController',
-      description: 'Report whether this deployment can hand a Session workspace path to a native desktop.',
-      invocation: { kind: 'direct' },
-      parameters: [
-      ],
-      result: {
-        mode: 'strict',
-        typeSymbol: '@deepseek-ai/dsh-api-session-controller#session/canOpenWorkspacePath:result',
-        create: _deepseek_ai_dsh_api_session_controller_session_canOpenWorkspacePath_result$schema,
-        description: 'true when the matching open operation is available.',
-        jsonSchema: {"type":"boolean"},
-      },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":353,"column":3},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":334,"column":3},
     },
     'session/control': {
       service: 'sessionController',
@@ -2017,7 +2354,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'one complete baseline followed by live replacement frames.',
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":631,"column":10},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":445,"column":10},
     },
     'session/create': {
       service: 'sessionController',
@@ -2049,7 +2386,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'the created or reused Session identity and its preset when configured.',
         jsonSchema: {"type":"object","properties":{"sessionId":{"type":"string","description":"The created or reused Session, which may differ from the requested `sessionId`."},"agentPreset":{"type":"string","description":"Preset the Session runs, when the deployment composes a preset roster."}},"required":["sessionId"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":307,"column":3},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":239,"column":3},
     },
     'session/events': {
       service: 'sessionController',
@@ -2064,13 +2401,13 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
             mode: 'strict',
             typeSymbol: '@deepseek-ai/dsh-api-session-controller/types#SessionPageRequest',
             create: _deepseek_ai_dsh_api_session_controller_session_events_parameter_0$schema,
-            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":true},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["one-shot","continuable","unknown"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":true}]},"throughSeq":{"type":"number","description":"Inclusive log cut; omission selects the observed log end. A follow opening reports the cut it covered so a caller can pin the same point."},"beforeSeq":{"type":"number"},"maxMessages":{"type":"number"},"turnWindow":{"type":"object","properties":{"minMessages":{"type":"number","description":"Minimum append-origin user/assistant messages; must not exceed maxMessages."},"minTurns":{"type":"number","description":"Minimum Turn starts crossed, including the partial Turn at beforeSeq."}},"required":["minMessages","minTurns"],"additionalProperties":true,"description":"Stop at a Turn start after both minima, unless maxMessages or history exhaustion wins."}},"required":["address"],"additionalProperties":true},
+            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":true},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["unknown","one-shot","continuable"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":true}]},"throughSeq":{"type":"number","description":"Inclusive log cut; omission selects the observed log end. A follow opening reports the cut it covered so a caller can pin the same point."},"beforeSeq":{"type":"number"},"maxMessages":{"type":"number"},"turnWindow":{"type":"object","properties":{"minMessages":{"type":"number","description":"Minimum append-origin user/assistant messages; must not exceed maxMessages."},"minTurns":{"type":"number","description":"Minimum Turn starts crossed, including the partial Turn at beforeSeq."}},"required":["minMessages","minTurns"],"additionalProperties":true,"description":"Stop at a Turn start after both minima, unless maxMessages or history exhaustion wins."}},"required":["address"],"additionalProperties":true},
           },
           strictCodec: {
             mode: 'strict',
             typeSymbol: '@deepseek-ai/dsh-api-session-controller/types#SessionPageRequest',
             create: _deepseek_ai_dsh_api_session_controller_session_events_parameter_0_strict$schema,
-            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":false},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["one-shot","continuable","unknown"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":false}]},"throughSeq":{"type":"number","description":"Inclusive log cut; omission selects the observed log end. A follow opening reports the cut it covered so a caller can pin the same point."},"beforeSeq":{"type":"number"},"maxMessages":{"type":"number"},"turnWindow":{"type":"object","properties":{"minMessages":{"type":"number","description":"Minimum append-origin user/assistant messages; must not exceed maxMessages."},"minTurns":{"type":"number","description":"Minimum Turn starts crossed, including the partial Turn at beforeSeq."}},"required":["minMessages","minTurns"],"additionalProperties":false,"description":"Stop at a Turn start after both minima, unless maxMessages or history exhaustion wins."}},"required":["address"],"additionalProperties":false},
+            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":false},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["unknown","one-shot","continuable"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":false}]},"throughSeq":{"type":"number","description":"Inclusive log cut; omission selects the observed log end. A follow opening reports the cut it covered so a caller can pin the same point."},"beforeSeq":{"type":"number"},"maxMessages":{"type":"number"},"turnWindow":{"type":"object","properties":{"minMessages":{"type":"number","description":"Minimum append-origin user/assistant messages; must not exceed maxMessages."},"minTurns":{"type":"number","description":"Minimum Turn starts crossed, including the partial Turn at beforeSeq."}},"required":["minMessages","minTurns"],"additionalProperties":false,"description":"Stop at a Turn start after both minima, unless maxMessages or history exhaustion wins."}},"required":["address"],"additionalProperties":false},
           },
         },
       ],
@@ -2082,7 +2419,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'one chronological page with its inclusive cursor.',
         jsonSchema: {"type":"object","properties":{"cursor":{"type":"number"},"records":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","const":"event"},"event":{"type":"object","properties":{"type":{"type":"string"},"seq":{"type":"number"},"time":{"type":"number"},"data":{},"ignorable":{"type":"boolean","const":true},"sourceEventSeqs":{"description":"Earlier sources on current surface events; opaque JSON on unknown ignorable events."},"surfaceOp":{"description":"Canonical placement on current surface events; opaque JSON on unknown ignorable events."}},"required":["type","seq","time","data"],"additionalProperties":true}},"required":["type","event"],"additionalProperties":true}},"hasMore":{"type":"boolean"}},"required":["cursor","records","hasMore"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":543,"column":3},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":357,"column":3},
     },
     'session/follow': {
       service: 'sessionController',
@@ -2098,13 +2435,13 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
             mode: 'strict',
             typeSymbol: '@deepseek-ai/dsh-api-session-controller/types#SessionFollowRequest',
             create: _deepseek_ai_dsh_api_session_controller_session_follow_parameter_0$schema,
-            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":true},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["one-shot","continuable","unknown"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":true}]},"activate":{"type":"boolean","description":"Request background activation; omission leaves the read passive."},"assistantStream":{"type":"boolean","const":true,"description":"Include process-local assistant presentation frames for the Web client."},"maxMessages":{"type":"number"},"turnWindow":{"type":"object","properties":{"minMessages":{"type":"number","description":"Minimum append-origin user/assistant messages; must not exceed maxMessages."},"minTurns":{"type":"number","description":"Minimum Turn starts crossed, including the partial Turn at beforeSeq."}},"required":["minMessages","minTurns"],"additionalProperties":true,"description":"Stop at a Turn start after both minima, unless maxMessages or history exhaustion wins."}},"required":["address"],"additionalProperties":true},
+            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":true},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["unknown","one-shot","continuable"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":true}]},"activate":{"type":"boolean","description":"Request background activation; omission leaves the read passive."},"assistantStream":{"type":"boolean","const":true,"description":"Include process-local assistant presentation frames for the Web client."},"maxMessages":{"type":"number"},"turnWindow":{"type":"object","properties":{"minMessages":{"type":"number","description":"Minimum append-origin user/assistant messages; must not exceed maxMessages."},"minTurns":{"type":"number","description":"Minimum Turn starts crossed, including the partial Turn at beforeSeq."}},"required":["minMessages","minTurns"],"additionalProperties":true,"description":"Stop at a Turn start after both minima, unless maxMessages or history exhaustion wins."}},"required":["address"],"additionalProperties":true},
           },
           strictCodec: {
             mode: 'strict',
             typeSymbol: '@deepseek-ai/dsh-api-session-controller/types#SessionFollowRequest',
             create: _deepseek_ai_dsh_api_session_controller_session_follow_parameter_0_strict$schema,
-            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":false},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["one-shot","continuable","unknown"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":false}]},"activate":{"type":"boolean","description":"Request background activation; omission leaves the read passive."},"assistantStream":{"type":"boolean","const":true,"description":"Include process-local assistant presentation frames for the Web client."},"maxMessages":{"type":"number"},"turnWindow":{"type":"object","properties":{"minMessages":{"type":"number","description":"Minimum append-origin user/assistant messages; must not exceed maxMessages."},"minTurns":{"type":"number","description":"Minimum Turn starts crossed, including the partial Turn at beforeSeq."}},"required":["minMessages","minTurns"],"additionalProperties":false,"description":"Stop at a Turn start after both minima, unless maxMessages or history exhaustion wins."}},"required":["address"],"additionalProperties":false},
+            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":false},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["unknown","one-shot","continuable"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":false}]},"activate":{"type":"boolean","description":"Request background activation; omission leaves the read passive."},"assistantStream":{"type":"boolean","const":true,"description":"Include process-local assistant presentation frames for the Web client."},"maxMessages":{"type":"number"},"turnWindow":{"type":"object","properties":{"minMessages":{"type":"number","description":"Minimum append-origin user/assistant messages; must not exceed maxMessages."},"minTurns":{"type":"number","description":"Minimum Turn starts crossed, including the partial Turn at beforeSeq."}},"required":["minMessages","minTurns"],"additionalProperties":false,"description":"Stop at a Turn start after both minima, unless maxMessages or history exhaustion wins."}},"required":["address"],"additionalProperties":false},
           },
         },
       ],
@@ -2116,7 +2453,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'a complete opening snapshot followed by gap-free durable event frames and optional cursorless assistant-stream frames.',
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":610,"column":3},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":424,"column":3},
     },
     'session/fork': {
       service: 'sessionController',
@@ -2125,19 +2462,19 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
       parameters: [
         {
           name: 'request',
-          description: 'source Session, optional exact inclusive event boundary, and migration preflight choice.',
+          description: 'source Session, optional exact inclusive event boundary, migration preflight choice, and child origin.',
           source: 'json',
           codec: {
             mode: 'strict',
             typeSymbol: '@deepseek-ai/dsh-api-session-controller/types#SessionForkRequest',
             create: _deepseek_ai_dsh_api_session_controller_session_fork_parameter_0$schema,
-            jsonSchema: {"type":"object","properties":{"sessionId":{"type":"string"},"atSeq":{"type":"number","description":"Exact inclusive source event seq; omission selects the latest completed-turn prefix."},"allowMigration":{"type":"boolean","description":"False asks the Host to check for required migration before forking. Defaults to true."}},"required":["sessionId"],"additionalProperties":true},
+            jsonSchema: {"type":"object","properties":{"sessionId":{"type":"string"},"atSeq":{"type":"number","description":"Exact inclusive source event seq; omission selects the latest completed-turn prefix."},"allowMigration":{"type":"boolean","description":"False asks the Host to check for required migration before forking. Defaults to true."},"origin":{"type":"string","const":"side","description":"Durable classification of the child; omission creates an ordinary Session."}},"required":["sessionId"],"additionalProperties":true},
           },
           strictCodec: {
             mode: 'strict',
             typeSymbol: '@deepseek-ai/dsh-api-session-controller/types#SessionForkRequest',
             create: _deepseek_ai_dsh_api_session_controller_session_fork_parameter_0_strict$schema,
-            jsonSchema: {"type":"object","properties":{"sessionId":{"type":"string"},"atSeq":{"type":"number","description":"Exact inclusive source event seq; omission selects the latest completed-turn prefix."},"allowMigration":{"type":"boolean","description":"False asks the Host to check for required migration before forking. Defaults to true."}},"required":["sessionId"],"additionalProperties":false},
+            jsonSchema: {"type":"object","properties":{"sessionId":{"type":"string"},"atSeq":{"type":"number","description":"Exact inclusive source event seq; omission selects the latest completed-turn prefix."},"allowMigration":{"type":"boolean","description":"False asks the Host to check for required migration before forking. Defaults to true."},"origin":{"type":"string","const":"side","description":"Durable classification of the child; omission creates an ordinary Session."}},"required":["sessionId"],"additionalProperties":false},
           },
         },
       ],
@@ -2148,22 +2485,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'the new Session identity.',
         jsonSchema: {"type":"object","properties":{"sessionId":{"type":"string"}},"required":["sessionId"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":449,"column":9},
-    },
-    'session/initializeDefaultModel': {
-      service: 'sessionController',
-      description: 'Select the first available account model after login when no provider API key is configured.',
-      invocation: { kind: 'direct' },
-      parameters: [
-      ],
-      result: {
-        mode: 'strict',
-        typeSymbol: '@deepseek-ai/dsh-api-session-controller#session/initializeDefaultModel:result',
-        create: _deepseek_ai_dsh_api_session_controller_session_initializeDefaultModel_result$schema,
-        description: 'after saving the first available model or retaining the existing default.',
-        jsonSchemaError: 'typert tool schema: unsupported void value',
-      },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":326,"column":9},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":271,"column":3},
     },
     'session/list': {
       service: 'sessionController',
@@ -2196,22 +2518,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'visible Session summaries ordered by activity.',
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":282,"column":9},
-    },
-    'session/modelCatalog': {
-      service: 'sessionController',
-      description: 'Describe every currently routable model for Host-generation selectors.',
-      invocation: { kind: 'direct' },
-      parameters: [
-      ],
-      result: {
-        mode: 'strict',
-        typeSymbol: '@deepseek-ai/dsh-api-session-controller/types#ModelCatalog',
-        create: _deepseek_ai_dsh_api_session_controller_session_modelCatalog_result$schema,
-        description: 'provider-grouped models, the deployment default, and isolated provider failures.',
-        jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
-      },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":344,"column":3},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":214,"column":9},
     },
     'session/observeEvent': {
       service: 'sessionController',
@@ -2227,13 +2534,13 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
             mode: 'strict',
             typeSymbol: '@deepseek-ai/dsh-api-session-controller/types#SessionObserveEventRequest',
             create: _deepseek_ai_dsh_api_session_controller_session_observeEvent_parameter_0$schema,
-            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":true},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["one-shot","continuable","unknown"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":true}]}},"required":["address"],"additionalProperties":true},
+            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":true},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["unknown","one-shot","continuable"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":true}]}},"required":["address"],"additionalProperties":true},
           },
           strictCodec: {
             mode: 'strict',
             typeSymbol: '@deepseek-ai/dsh-api-session-controller/types#SessionObserveEventRequest',
             create: _deepseek_ai_dsh_api_session_controller_session_observeEvent_parameter_0_strict$schema,
-            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":false},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["one-shot","continuable","unknown"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":false}]}},"required":["address"],"additionalProperties":false},
+            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":false},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["unknown","one-shot","continuable"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":false}]}},"required":["address"],"additionalProperties":false},
           },
         },
       ],
@@ -2245,7 +2552,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'readiness and subsequent events, without a snapshot.',
         jsonSchema: {"oneOf":[{"type":"object","properties":{"type":{"type":"string","const":"event"},"event":{"type":"object","properties":{"type":{"type":"string"},"seq":{"type":"number"},"time":{"type":"number"},"data":{},"ignorable":{"type":"boolean","const":true},"sourceEventSeqs":{"description":"Earlier sources on current surface events; opaque JSON on unknown ignorable events."},"surfaceOp":{"description":"Canonical placement on current surface events; opaque JSON on unknown ignorable events."}},"required":["type","seq","time","data"],"additionalProperties":true}},"required":["type","event"],"additionalProperties":true},{"type":"object","properties":{"type":{"type":"string","const":"ready"}},"required":["type"],"additionalProperties":true}]},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":554,"column":3},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":368,"column":3},
     },
     'session/observeProjections': {
       service: 'sessionController',
@@ -2276,10 +2583,10 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         mode: 'strict',
         typeSymbol: '@deepseek-ai/dsh-api-session-controller/types#SessionProjectionFrame',
         create: _deepseek_ai_dsh_api_session_controller_session_observeProjections_result$schema,
-        description: 'readiness followed by one projection change frame per committed event.',
-        jsonSchema: {"oneOf":[{"type":"object","properties":{"type":{"type":"string","const":"ready"}},"required":["type"],"additionalProperties":true},{"type":"object","properties":{"type":{"type":"string","const":"projection"},"seq":{"type":"number","description":"Seq of the committed event that caused every listed change."},"changes":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"val":{}},"required":["key","val"],"additionalProperties":true},"description":"One entry per client-visible key whose view the event changed, in registration order without duplicate keys, with the key's new value as `val`. A key absent from `changes` is unchanged; unlike a baseline, absence does not mean an absent capability."}},"required":["type","seq","changes"],"additionalProperties":true}]},
+        description: 'readiness followed by one projection change frame per driven event.',
+        jsonSchema: {"oneOf":[{"type":"object","properties":{"type":{"type":"string","const":"ready"}},"required":["type"],"additionalProperties":true},{"type":"object","properties":{"type":{"type":"string","const":"projection"},"seq":{"type":"number","description":"Seq of the driven event: the log watermark every listed value reflects through."},"changes":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"},"val":{}},"required":["key","val"],"additionalProperties":true},"description":"One entry per client-visible key whose view the event published, in registration order without duplicate keys, with the key's new value as `val`: a key appears when its view changed by `Object.is` since the prior publication, or when the unit is compared for the first time. A key absent from `changes` is unchanged; unlike a baseline, absence does not mean an absent capability."}},"required":["type","seq","changes"],"additionalProperties":true}]},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":565,"column":3},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":379,"column":3},
     },
     'session/observeState': {
       service: 'sessionController',
@@ -2313,40 +2620,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'complete passive state replacements.',
         jsonSchema: {"type":"object","properties":{"cursor":{"type":"number"},"active":{"type":"boolean"},"running":{"type":"boolean"},"queue":{"oneOf":[{"type":"null","const":null},{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"placement":{"type":"string","enum":["queued","steering","context"]},"rpcId":{"type":"string"},"content":{"type":"array","items":{}}},"required":["id","placement","content"],"additionalProperties":true}}]},"pendingInput":{"type":"array","items":{"type":"string","enum":["approval","question","other"]},"description":"Pending Remote requests sampled when this state was read. A pending change alone does not trigger `observeState`; `wait` refreshes on its own interval."}},"required":["cursor","active","running","queue","pendingInput"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":587,"column":3},
-    },
-    'session/openWorkspacePath': {
-      service: 'sessionController',
-      description: 'Verify one path through the composed filesystem and open it on the Host desktop.',
-      invocation: { kind: 'direct' },
-      parameters: [
-        {
-          name: 'request',
-          description: 'path after best-effort Session workspace resolution.',
-          source: 'json',
-          codec: {
-            mode: 'strict',
-            typeSymbol: '@deepseek-ai/dsh-api-session-controller/types#SessionOpenWorkspacePathRequest',
-            create: _deepseek_ai_dsh_api_session_controller_session_openWorkspacePath_parameter_0$schema,
-            jsonSchema: {"type":"object","properties":{"action":{"type":"string","const":"reveal","description":"File-manager navigation when requested; omission uses the default application."},"application":{"type":"string","description":"Registered application identifier; ignored for reveal. Omission preserves the operating system default."},"path":{"type":"string","description":"Path after best-effort Session workspace resolution, in Host filesystem syntax."}},"required":["path"],"additionalProperties":true},
-          },
-          strictCodec: {
-            mode: 'strict',
-            typeSymbol: '@deepseek-ai/dsh-api-session-controller/types#SessionOpenWorkspacePathRequest',
-            create: _deepseek_ai_dsh_api_session_controller_session_openWorkspacePath_parameter_0_strict$schema,
-            jsonSchema: {"type":"object","properties":{"action":{"type":"string","const":"reveal","description":"File-manager navigation when requested; omission uses the default application."},"application":{"type":"string","description":"Registered application identifier; ignored for reveal. Omission preserves the operating system default."},"path":{"type":"string","description":"Path after best-effort Session workspace resolution, in Host filesystem syntax."}},"required":["path"],"additionalProperties":false},
-          },
-        },
-      ],
-      cancellation: { parameter: 'signal' },
-      result: {
-        mode: 'strict',
-        typeSymbol: '@deepseek-ai/dsh-api-session-controller/types#SessionOpenWorkspacePathValue',
-        create: _deepseek_ai_dsh_api_session_controller_session_openWorkspacePath_result$schema,
-        description: 'confirmation after the native opener accepts the path.',
-        jsonSchema: {"type":"object","properties":{"opened":{"type":"boolean","const":true}},"required":["opened"],"additionalProperties":true},
-      },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":374,"column":9},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":401,"column":3},
     },
     'session/page': {
       service: 'sessionController',
@@ -2361,13 +2635,13 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
             mode: 'strict',
             typeSymbol: '@deepseek-ai/dsh-api-session-controller/types#SessionPageRequest',
             create: _deepseek_ai_dsh_api_session_controller_session_page_parameter_0$schema,
-            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":true},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["one-shot","continuable","unknown"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":true}]},"throughSeq":{"type":"number","description":"Inclusive log cut; omission selects the observed log end. A follow opening reports the cut it covered so a caller can pin the same point."},"beforeSeq":{"type":"number"},"maxMessages":{"type":"number"},"turnWindow":{"type":"object","properties":{"minMessages":{"type":"number","description":"Minimum append-origin user/assistant messages; must not exceed maxMessages."},"minTurns":{"type":"number","description":"Minimum Turn starts crossed, including the partial Turn at beforeSeq."}},"required":["minMessages","minTurns"],"additionalProperties":true,"description":"Stop at a Turn start after both minima, unless maxMessages or history exhaustion wins."}},"required":["address"],"additionalProperties":true},
+            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":true},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["unknown","one-shot","continuable"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":true}]},"throughSeq":{"type":"number","description":"Inclusive log cut; omission selects the observed log end. A follow opening reports the cut it covered so a caller can pin the same point."},"beforeSeq":{"type":"number"},"maxMessages":{"type":"number"},"turnWindow":{"type":"object","properties":{"minMessages":{"type":"number","description":"Minimum append-origin user/assistant messages; must not exceed maxMessages."},"minTurns":{"type":"number","description":"Minimum Turn starts crossed, including the partial Turn at beforeSeq."}},"required":["minMessages","minTurns"],"additionalProperties":true,"description":"Stop at a Turn start after both minima, unless maxMessages or history exhaustion wins."}},"required":["address"],"additionalProperties":true},
           },
           strictCodec: {
             mode: 'strict',
             typeSymbol: '@deepseek-ai/dsh-api-session-controller/types#SessionPageRequest',
             create: _deepseek_ai_dsh_api_session_controller_session_page_parameter_0_strict$schema,
-            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":false},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["one-shot","continuable","unknown"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":false}]},"throughSeq":{"type":"number","description":"Inclusive log cut; omission selects the observed log end. A follow opening reports the cut it covered so a caller can pin the same point."},"beforeSeq":{"type":"number"},"maxMessages":{"type":"number"},"turnWindow":{"type":"object","properties":{"minMessages":{"type":"number","description":"Minimum append-origin user/assistant messages; must not exceed maxMessages."},"minTurns":{"type":"number","description":"Minimum Turn starts crossed, including the partial Turn at beforeSeq."}},"required":["minMessages","minTurns"],"additionalProperties":false,"description":"Stop at a Turn start after both minima, unless maxMessages or history exhaustion wins."}},"required":["address"],"additionalProperties":false},
+            jsonSchema: {"type":"object","properties":{"address":{"oneOf":[{"type":"object","properties":{"kind":{"type":"string","const":"session"},"sessionId":{"type":"string"}},"required":["kind","sessionId"],"additionalProperties":false},{"type":"object","properties":{"kind":{"type":"string","const":"subagent"},"parentSessionId":{"type":"string"},"childSessionId":{"type":"string"},"mode":{"type":"string","enum":["unknown","one-shot","continuable"]}},"required":["kind","parentSessionId","childSessionId","mode"],"additionalProperties":false}]},"throughSeq":{"type":"number","description":"Inclusive log cut; omission selects the observed log end. A follow opening reports the cut it covered so a caller can pin the same point."},"beforeSeq":{"type":"number"},"maxMessages":{"type":"number"},"turnWindow":{"type":"object","properties":{"minMessages":{"type":"number","description":"Minimum append-origin user/assistant messages; must not exceed maxMessages."},"minTurns":{"type":"number","description":"Minimum Turn starts crossed, including the partial Turn at beforeSeq."}},"required":["minMessages","minTurns"],"additionalProperties":false,"description":"Stop at a Turn start after both minima, unless maxMessages or history exhaustion wins."}},"required":["address"],"additionalProperties":false},
           },
         },
       ],
@@ -2379,7 +2653,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'one chronological page with its inclusive cursor; an omitted `throughSeq` selects the observed log end.',
         jsonSchema: {"type":"object","properties":{"cursor":{"type":"number"},"records":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","const":"event"},"event":{"type":"object","properties":{"type":{"type":"string"},"seq":{"type":"number"},"time":{"type":"number"},"data":{},"ignorable":{"type":"boolean","const":true},"sourceEventSeqs":{"description":"Earlier sources on current surface events; opaque JSON on unknown ignorable events."},"surfaceOp":{"description":"Canonical placement on current surface events; opaque JSON on unknown ignorable events."}},"required":["type","seq","time","data"],"additionalProperties":true}},"required":["type","event"],"additionalProperties":true}},"hasMore":{"type":"boolean"}},"required":["cursor","records","hasMore"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":532,"column":3},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":346,"column":3},
     },
     'session/projections': {
       service: 'sessionController',
@@ -2412,7 +2686,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'a sequenced baseline, cached hints when migration is deferred, or null when absent.',
         jsonSchemaError: 'typert tool schema: selected dictionaries require string keys and unconstrained JSON values',
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":621,"column":3},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":435,"column":3},
     },
     'session/prompt': {
       service: 'sessionController',
@@ -2445,7 +2719,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'acknowledgement that the Agent accepted the prompt.',
         jsonSchema: {"type":"object","properties":{"accepted":{"type":"boolean","const":true}},"required":["accepted"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":468,"column":9},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":282,"column":9},
     },
     'session/rename': {
       service: 'sessionController',
@@ -2477,7 +2751,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'the accepted title and durable event sequence.',
         jsonSchema: {"type":"object","properties":{"title":{"type":"string"},"seq":{"type":"number"}},"required":["title","seq"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":437,"column":3},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":259,"column":3},
     },
     'session/search': {
       service: 'sessionController',
@@ -2510,7 +2784,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'authorized bounded Session search results.',
         jsonSchema: {"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"sessionId":{"type":"string"},"snippet":{"type":"string"}},"required":["sessionId","snippet"],"additionalProperties":true}},"hasMore":{"type":"boolean"}},"required":["items","hasMore"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":296,"column":9},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":228,"column":9},
     },
     'session/selectModel': {
       service: 'sessionController',
@@ -2542,7 +2816,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'the normalized selection installed for the Session, without waiting for default persistence.',
         jsonSchema: {"type":"object","properties":{"selected":{"type":"object","properties":{"provider":{"type":"string"},"model":{"type":"string"},"reasoningEffort":{"type":"string"}},"required":["provider","model"],"additionalProperties":true}},"required":["selected"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":317,"column":3},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":249,"column":3},
     },
     'session/state': {
       service: 'sessionController',
@@ -2575,7 +2849,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'current passive state.',
         jsonSchema: {"type":"object","properties":{"cursor":{"type":"number"},"active":{"type":"boolean"},"running":{"type":"boolean"},"queue":{"oneOf":[{"type":"null","const":null},{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"placement":{"type":"string","enum":["queued","steering","context"]},"rpcId":{"type":"string"},"content":{"type":"array","items":{}}},"required":["id","placement","content"],"additionalProperties":true}}]},"pendingInput":{"type":"array","items":{"type":"string","enum":["approval","question","other"]},"description":"Pending Remote requests sampled when this state was read. A pending change alone does not trigger `observeState`; `wait` refreshes on its own interval."}},"required":["cursor","active","running","queue","pendingInput"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":576,"column":3},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":390,"column":3},
     },
     'session/updateQueue': {
       service: 'sessionController',
@@ -2607,7 +2881,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'acknowledgement that the queue mutation was applied.',
         jsonSchema: {"type":"object","properties":{"accepted":{"type":"boolean","const":true}},"required":["accepted"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":510,"column":3},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":324,"column":3},
     },
     'session/wait': {
       service: 'sessionController',
@@ -2640,40 +2914,7 @@ export const TYPERT_REMOTE = createTypertRemoteInfo({
         description: 'stopping state and bounded assistant output.',
         jsonSchema: {"type":"object","properties":{"reason":{"type":"string","enum":["idle","input-required","timeout"]},"state":{"type":"object","properties":{"cursor":{"type":"number"},"active":{"type":"boolean"},"running":{"type":"boolean"},"queue":{"oneOf":[{"type":"null","const":null},{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"placement":{"type":"string","enum":["queued","steering","context"]},"rpcId":{"type":"string"},"content":{"type":"array","items":{}}},"required":["id","placement","content"],"additionalProperties":true}}]},"pendingInput":{"type":"array","items":{"type":"string","enum":["approval","question","other"]},"description":"Pending Remote requests sampled when this state was read. A pending change alone does not trigger `observeState`; `wait` refreshes on its own interval."}},"required":["cursor","active","running","queue","pendingInput"],"additionalProperties":true},"output":{"type":"object","properties":{"records":{"type":"array","items":{"type":"object","properties":{"type":{"type":"string","const":"event"},"event":{"type":"object","properties":{"type":{"type":"string"},"seq":{"type":"number"},"time":{"type":"number"},"data":{},"ignorable":{"type":"boolean","const":true},"sourceEventSeqs":{"description":"Earlier sources on current surface events; opaque JSON on unknown ignorable events."},"surfaceOp":{"description":"Canonical placement on current surface events; opaque JSON on unknown ignorable events."}},"required":["type","seq","time","data"],"additionalProperties":true}},"required":["type","event"],"additionalProperties":true}},"truncated":{"type":"boolean","description":"More eligible assistant messages exist in the selected interval."}},"required":["records","truncated"],"additionalProperties":true}},"required":["reason","state","output"],"additionalProperties":true},
       },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":598,"column":3},
-    },
-    'session/workspacePathApplications': {
-      service: 'sessionController',
-      description: 'Query current file handlers on the serving desktop without activating an Agent.',
-      invocation: { kind: 'direct' },
-      parameters: [
-        {
-          name: 'request',
-          description: 'file path in Host filesystem syntax.',
-          source: 'json',
-          codec: {
-            mode: 'strict',
-            typeSymbol: '@deepseek-ai/dsh-api-session-controller#session/workspacePathApplications:request',
-            create: _deepseek_ai_dsh_api_session_controller_session_workspacePathApplications_parameter_0$schema,
-            jsonSchema: {"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":true},
-          },
-          strictCodec: {
-            mode: 'strict',
-            typeSymbol: '@deepseek-ai/dsh-api-session-controller#session/workspacePathApplications:request',
-            create: _deepseek_ai_dsh_api_session_controller_session_workspacePathApplications_parameter_0_strict$schema,
-            jsonSchema: {"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false},
-          },
-        },
-      ],
-      cancellation: { parameter: 'signal' },
-      result: {
-        mode: 'strict',
-        typeSymbol: '@deepseek-ai/dsh-api-session-controller#session/workspacePathApplications:result',
-        create: _deepseek_ai_dsh_api_session_controller_session_workspacePathApplications_result$schema,
-        description: 'OS application names, icons, and default selection; empty when desktop opening is unavailable.',
-        jsonSchema: {"type":"array","items":{"type":"object","properties":{"id":{"type":"string","description":"OS application identifier; callers must revalidate it against the file's current handlers before opening."},"name":{"type":"string"},"default":{"type":"boolean"},"icon":{"oneOf":[{"type":"null","const":null},{"type":"string"}],"description":"PNG or SVG data URL, or null when the desktop supplies no icon."}},"required":["id","name","default","icon"],"additionalProperties":true}},
-      },
-      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":404,"column":9},
+      sourceLocation: {"file":"packages/api/session-controller/src/index.ts","line":412,"column":3},
     },
     'skills/list': {
       service: 'sessionSkillCatalog',

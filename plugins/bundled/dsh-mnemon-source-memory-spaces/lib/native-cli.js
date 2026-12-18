@@ -1,3 +1,4 @@
+import { r as configuredWindowsBins } from "./process-sJKtjE73.js";
 import { createRequire } from "node:module";
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -29,7 +30,6 @@ function verifiedLauncher(path) {
 		return;
 	}
 }
-/** Execute JavaScript with the Host binary even when it is Electron's GUI executable. */
 function nodeLauncherEnvironment(environment = process.env) {
 	return {
 		...Object.fromEntries(Object.entries(environment).filter(([key]) => key.toUpperCase() !== "ELECTRON_RUN_AS_NODE")),
@@ -57,7 +57,12 @@ function mnemonNpmLauncher(command) {
 		if (launchers.size === 1) return [...launchers][0];
 	} catch {}
 }
-/** Resolve only the platform package pinned by the recognized official launcher. */
+function mnemonNpmPackageVersion(command) {
+	const launcher = mnemonNpmLauncher(command);
+	if (launcher === void 0) return void 0;
+	const version = manifest(join(dirname(dirname(launcher)), "package.json"))?.version;
+	return typeof version === "string" ? version : void 0;
+}
 function npmNativeBinary(launcher) {
 	const pkg = manifest(join(dirname(dirname(launcher)), "package.json"));
 	const target = `${process.platform}-${process.arch}`;
@@ -75,7 +80,6 @@ function npmNativeBinary(launcher) {
 		return;
 	}
 }
-/** Keep CLI subprocesses under our windowsHide, timeout and cancellation policy. */
 function resolveMnemonInvocation(command, args, env) {
 	const launcher = mnemonNpmLauncher(command);
 	if (launcher !== void 0) {
@@ -121,7 +125,7 @@ function isMnemonExecutable(path, platform = process.platform) {
 	}
 }
 function windowsCommonCliPaths(env, home) {
-	const candidates = [];
+	const candidates = configuredWindowsBins(env, home).flatMap((bin) => [win32.join(bin, "mnemon.exe"), win32.join(bin, "mnemon.cmd")]);
 	const goBin = envValue(env, "GOBIN", "win32")?.trim();
 	if (goBin !== void 0 && win32.isAbsolute(goBin)) candidates.push(win32.join(goBin, "mnemon.exe"));
 	const goInstallRoot = (envValue(env, "GOPATH", "win32")?.trim())?.split(win32.delimiter).map((candidate) => candidate.trim()).find((candidate) => candidate !== "" && win32.isAbsolute(candidate)) ?? win32.join(home, "go");
@@ -152,38 +156,87 @@ function commonCliPaths(platform, env, home) {
 	if (platform === "win32") return windowsCommonCliPaths(env, home);
 	return UNIX_COMMON_CLI_PATHS.map((candidate) => expandHome(candidate, home, platform));
 }
-/** Locate the local Mnemon binary without invoking a shell. */
+const MNEMON_COMMAND_CACHE_TTL_MS = 5e3;
+const WINDOWS_CACHE_ENV_KEYS = [
+	"GOBIN",
+	"GOPATH",
+	"LOCALAPPDATA",
+	"ProgramFiles",
+	"PNPM_HOME",
+	"APPDATA",
+	"NVM_SYMLINK",
+	...[
+		"PNPM_CONFIG_GLOBAL_BIN_DIR",
+		"NPM_CONFIG_GLOBAL_BIN_DIR",
+		"NPM_CONFIG_PREFIX",
+		"NPM_CONFIG_USERCONFIG",
+		"NPM_CONFIG_GLOBALCONFIG",
+		"PNPM_CONFIG_HOME",
+		"XDG_CONFIG_HOME"
+	]
+];
+const mnemonCommandCache = /* @__PURE__ */ new Map();
+function invalidateMnemonCommandCache() {
+	mnemonCommandCache.clear();
+}
+function commandCacheKey(cliPath, platform, env, home) {
+	const pathValue = envValue(env, "PATH", platform) ?? "";
+	const envCliPath = envValue(env, "MNEMON_CLI_PATH", platform)?.trim() ?? "";
+	const winExtras = platform === "win32" ? WINDOWS_CACHE_ENV_KEYS.map((name) => envValue(env, name, "win32") ?? "").join("\0") : "";
+	return `${platform}\u0000${home}\u0000${cliPath ?? ""}\u0000${envCliPath}\u0000${pathValue}\u0000${winExtras}`;
+}
 function findMnemonCommand(config, options = {}) {
 	const platform = options.platform ?? process.platform;
 	const env = options.env ?? process.env;
 	const home = options.home ?? homedir();
+	const customCheck = options.isExecutable !== void 0;
 	const isExecutable = options.isExecutable ?? ((path) => isMnemonExecutable(path, platform));
 	const paths = pathApi(platform);
+	const pathEntries = (envValue(env, "PATH", platform) ?? "").split(paths.delimiter).filter((directory) => directory !== "");
+	const envPath = envValue(env, "MNEMON_CLI_PATH", platform)?.trim();
+	const cacheKey = customCheck ? void 0 : commandCacheKey(config.cliPath, platform, env, home);
+	const now = Date.now();
+	if (cacheKey !== void 0) {
+		const cached = mnemonCommandCache.get(cacheKey);
+		if (cached !== void 0 && now < cached.expiresAt) {
+			if (cached.found !== void 0) {
+				if (config.cliPath !== void 0 && (config.cliPath.includes("/") || config.cliPath.includes("\\")) || isMnemonExecutable(cached.found, platform)) return cached.found;
+				mnemonCommandCache.delete(cacheKey);
+			} else if ((envPath === void 0 || envPath === "") && pathEntries.length > 2) return;
+		}
+	}
 	const resolveCommand = (command) => {
 		const expanded = expandHome(command, home, platform);
 		if (expanded.includes("/") || expanded.includes("\\")) return expanded;
 		const names = platform === "win32" && paths.extname(expanded) === "" ? [`${expanded}.exe`, `${expanded}.cmd`] : [expanded];
-		for (const directory of (envValue(env, "PATH", platform) ?? "").split(paths.delimiter)) {
-			if (directory === "") continue;
-			for (const name of names) {
-				const path = paths.join(platform === "win32" ? directory.replace(/^"(.*)"$/, "$1") : directory, name);
-				if (/\.cmd$/i.test(name) && mnemonNpmLauncher(path) === void 0) continue;
-				if (isExecutable(path)) return path;
-			}
+		for (const directory of pathEntries) for (const name of names) {
+			const path = paths.join(platform === "win32" ? directory.replace(/^"(.*)"$/, "$1") : directory, name);
+			if (/\.cmd$/i.test(name) && mnemonNpmLauncher(path) === void 0) continue;
+			if (isExecutable(path)) return path;
 		}
 	};
-	if (config.cliPath !== void 0) return resolveCommand(config.cliPath);
-	const envPath = envValue(env, "MNEMON_CLI_PATH", platform)?.trim();
+	const remember = (found) => {
+		if (cacheKey !== void 0) {
+			if (mnemonCommandCache.size >= 64) mnemonCommandCache.clear();
+			mnemonCommandCache.set(cacheKey, {
+				found,
+				expiresAt: now + MNEMON_COMMAND_CACHE_TTL_MS
+			});
+		}
+		return found;
+	};
+	if (config.cliPath !== void 0) return remember(resolveCommand(config.cliPath));
 	if (envPath !== void 0 && envPath !== "") {
 		const path = resolveCommand(envPath);
-		if (path !== void 0 && isExecutable(path)) return path;
+		if (path !== void 0 && isExecutable(path)) return remember(path);
 	}
 	const fromPath = resolveCommand("mnemon");
-	if (fromPath !== void 0) return fromPath;
+	if (fromPath !== void 0) return remember(fromPath);
 	for (const path of commonCliPaths(platform, env, home)) {
 		if (/\.cmd$/i.test(path) && mnemonNpmLauncher(path) === void 0) continue;
-		if (isExecutable(path)) return path;
+		if (isExecutable(path)) return remember(path);
 	}
+	return remember(void 0);
 }
 //#endregion
-export { findMnemonCommand, isMnemonExecutable, mnemonNpmLauncher, nodeLauncherEnvironment, resolveMnemonInvocation };
+export { findMnemonCommand, invalidateMnemonCommandCache, isMnemonExecutable, mnemonNpmLauncher, mnemonNpmPackageVersion, nodeLauncherEnvironment, resolveMnemonInvocation };

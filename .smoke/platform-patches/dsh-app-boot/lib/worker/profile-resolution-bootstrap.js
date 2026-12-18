@@ -92,6 +92,7 @@ function compileResolution(resolution) {
 			...entry,
 			realDir: canonicalPath(entry.packageDir)
 		}])),
+		bundlePlugins: new Map((resolution.bundlePlugins ?? []).map((plugin) => [plugin.name, plugin.bundleDir])),
 		profilesDir: resolution.profilesDir,
 		profileDir: resolution.profileDir,
 		profilePaths: prefixes(resolution.profilesDir),
@@ -520,12 +521,34 @@ var ResolutionRouter = class {
 		parentRoutes.requests.set(request, state);
 		return state;
 	}
+	/**
+	* Route a plugin row that the config tree requests to the bundle plugin of that name. The config tree's importer is
+	* the active profile directory itself; a module file inside the profile, such as a package in its node_modules, is
+	* another importer and keeps its own lookup.
+	*/
+	routeBundlePlugin(request, parentRoutes, resolution) {
+		const name = barePackageName(request);
+		const { layer, parent } = parentRoutes;
+		if (name === void 0 || layer.kind !== "profile" || !resolution.profile.includes(parent)) return void 0;
+		const bundleDir = resolution.bundlePlugins.get(name);
+		if (bundleDir === void 0) return void 0;
+		const bundle = join(canonicalPath(bundleDir), "package.json");
+		const imported = this.routeUrl(request, pathToFileURL(bundle).href);
+		const state = imported === void 0 || imported.route.kind === "native" ? { route: {
+			kind: "native-after-interception",
+			parent: bundle
+		} } : imported;
+		parentRoutes.requests.set(request, state);
+		return state;
+	}
 	routeUrl(request, parentURL) {
 		const resolution = this.current;
 		const parentRoutes = this.getOrCreateParentRoutesForUrl(parentURL);
 		if (parentRoutes === false) return void 0;
 		const cached = parentRoutes.requests.get(request);
 		if (cached !== void 0) return cached;
+		const plugin = this.routeBundlePlugin(request, parentRoutes, resolution);
+		if (plugin !== void 0) return plugin;
 		const local = this.routeLocalPackage(request, parentRoutes, resolution);
 		if (local !== void 0) return local;
 		return this.routeScoped(request, parentRoutes, resolution, "esm");
@@ -561,21 +584,11 @@ var ResolutionRouter = class {
 	}
 };
 /**
-* dsh-vscode LOCAL PATCH: resolve a Node internal module the way the rest of
-* this platform does -- cordis-plugin-loader and dsh-hmr both try the native
-* `--expose-internals` path first and only then the builtin addon.
-*
-* WHY. `node-addon-require-builtin` identifies the embedder by fingerprint and
-* accepts only an exact allowlist of Electron builds (0.2.2: 43.0.0, 44.0.0,
-* 44.7.0, 45.0.0-alpha.6). The VS Code deployment runs the host on VS Code own
-* binary (ELECTRON_RUN_AS_NODE=1, Electron 43.8.3 as of VS Code 1.144.1), which
-* is not on that list, so the addon answers `Unsupported/no-context` and the
-* host dies before serving anything:
-*   dsh: host preparation failed: node-addon-require-builtin unsupported
-* A plain node.exe runtime never hits it, which is why only the installed
-* extension failed. The same internals are reachable natively whenever the host
-* was launched with --expose-internals (the extension always does), and Node
-* reports a clear error when both paths fail.
+* dsh-vscode LOCAL PATCH: resolve a Node internal module via `--expose-internals`
+* first and only then the builtin addon. The VS Code deployment runs the host on
+* VS Code's own binary (ELECTRON_RUN_AS_NODE=1), which may not be on the addon's
+* Electron allowlist; the extension always launches the host with
+* `--expose-internals`.
 * @param id - internal module id, e.g. "internal/modules/esm/loader".
 * @returns the internal module namespace/exports.
 */
@@ -738,7 +751,7 @@ function installRuntimeInterception(resolution) {
 		};
 	};
 	let restoreEsm;
-	/* v8 ignore else -- CI coverage runs Node 24 v2; the Node 24.0 matrix exercises the v1 adapter */
+	/* v8 ignore else -- supported Node releases use v2; the v1 adapter serves Node before 24.12, below the supported floor */
 	if (modern) {
 		const loader = esm;
 		const original = Reflect.get(loader, "resolveSync");

@@ -9,7 +9,9 @@ interface ByteRoverProviderOptions {
 declare class ByteRoverProvider implements MemoryProviderAdapter {
   private readonly memorySpaces;
   readonly id: "byterover";
-  readonly scoreSemantics: any;
+  readonly scoreSemantics: Readonly<{
+    kind: "provider-native";
+  }>;
   private readonly process;
   private readonly queryTimeoutMs;
   private readonly curateTimeoutMs;
@@ -29,7 +31,7 @@ declare class ByteRoverProvider implements MemoryProviderAdapter {
 }
 //#endregion
 //#region src/index.d.ts
-declare const definition: any;
-declare const _default: any;
+declare const definition: import("dsh-mnemon-source-memory-spaces/provider-sdk").MemorySpaceProviderDefinition;
+declare const _default: import("dsh-mnemon-source-memory-spaces/provider-sdk").MemorySpaceProviderModule<undefined>;
 //#endregion
 export { ByteRoverProvider, _default as default, definition, descriptor };

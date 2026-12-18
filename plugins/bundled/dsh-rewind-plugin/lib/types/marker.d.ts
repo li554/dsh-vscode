@@ -1,3 +1,4 @@
+import type { ContentBlock } from '@deepseek-ai/dsh-llm';
 /**
  * The rewind marker's message-source identity.
  *
@@ -15,6 +16,12 @@ declare module '@deepseek-ai/dsh-llm' {
         };
     }
 }
+/**
+ * The marker's constant content. It must stay provider-independent: the log is
+ * append-only while the model serving a session may change, and a strict
+ * OpenAI-compatible gateway rejects an empty user message (HTTP 400, Issue #21).
+ */
+export declare const REWIND_MARKER_CONTENT: readonly ContentBlock[];
 /** The marker's source: one producer-owned kind, no private fields. */
 export declare const REWIND_MARKER_SOURCE: Readonly<{
     readonly kind: "dsh-rewind";

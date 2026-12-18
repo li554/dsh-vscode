@@ -1,13 +1,16 @@
-/** Execution-period records, capacity slots, child serialization, and local output capture.
+/** Execution-period records, capacity slots, child serialization, and local result capture.
  * @module @deepseek-ai/dsh-subagent/activation
  */
-import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent';
-import type { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session';
+import type { Agent, AgentHandle, ConsumedWorkFoldState } from '@deepseek-ai/dsh-agent';
+import type { SessionEvent, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session';
+import type { AssistantOutputFold } from './assistant-output.ts';
 import type { StructuredAttachment } from './structured.ts';
 import type { SubagentResult, SubagentRun, SubagentRunId } from './types.ts';
 /** Process-local capacity shared by every member of a subagent tree. */
 export declare class ActivationPool {
     private readonly slots;
+    /** Slots reserved by starting, resident, or stopping children. */
+    get size(): number;
     /**
      * Reserve before reconstruction; release also tolerates unpublished rollback.
      * @param capacity - the maximum simultaneous activations in this pool.
@@ -44,12 +47,28 @@ interface ActivationBase {
      * settlement notice, even if this epoch's start event was already published.
      */
     accepted: boolean;
+    /**
+     * Whether this local epoch was restored only to record durable child state.
+     * It holds no capacity slot, publishes no lifecycle events, admits no input,
+     * and closes before its child lock is released.
+     */
+    readonly maintenance: boolean;
 }
 /** Resources retained only for the selected execution kind. */
 export type ActivationResource = {
     readonly kind: 'local';
     readonly handle: AgentHandle;
-    readonly outputStart: SessionLogOffset;
+    /** Fold of every child event committed since this epoch began. */
+    readonly output: AssistantOutputFold;
+    /** {@link foldConsumedWorkForEvent} state over the same events; `undefined` before the first. */
+    work: ConsumedWorkFoldState | undefined;
+    /** The first error each fold threw; {@link captureLocalResult} rethrows it. */
+    outputFailure: {
+        error: unknown;
+    } | undefined;
+    workFailure: {
+        error: unknown;
+    } | undefined;
     readonly structured: StructuredAttachment | undefined;
     /** Latest live failure not superseded by a later committed turn ending. */
     failureAt: SessionLogOffset | undefined;
@@ -92,9 +111,20 @@ export declare function requireLocalActivation(activation: Activation): LocalAct
  */
 export declare function observeLocalFailure(activation: LocalActivation, wake: () => void): void;
 /**
+ * Fold one committed child event into the result its epoch settles with.
+ * `session/event` dispatch discards a listener exception, so each fold keeps
+ * its first one and stops; {@link captureLocalResult} rethrows it.
+ * @param activation - the resident local execution that owns the child.
+ * @param event - the child Session event just committed.
+ */
+export declare function foldLocalResult(activation: LocalActivation, event: SessionEvent): void;
+/**
  * Capture local output and retain failures without a later committed turn ending.
  * @param activation - the settled local execution and any structured result.
- * @returns final output, stop reason, and committed structured value.
+ * @returns final output, stop reason, committed structured value, and, when the
+ *   accounting turn failed or the user stopped it, a diagnostic saying so.
+ * @throws the first error a fold of this epoch's events threw; the stop-reason
+ *   fold is not consulted after a retained live failure.
  */
 export declare function captureLocalResult(activation: LocalActivation): SubagentResult;
 /** Serialize each durable child's delivery, release, and disposal. */

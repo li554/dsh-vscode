@@ -1,12 +1,9 @@
 import type { SshApi } from '../api.ts';
-import type { SshHostSummary } from '../../protocol.ts';
-/** Host form dialog props. */
+import type { SshPanelHostSummary } from '../../protocol.ts';
 export interface HostFormDialogProps {
     api: SshApi;
-    /** The host being edited; null/undefined means create. */
-    editing?: SshHostSummary | null;
+    editing?: SshPanelHostSummary | null;
     onClose: () => void;
-    onSaved: (host: SshHostSummary) => void;
+    onSaved: (host: SshPanelHostSummary) => void;
 }
-/** The create/edit host modal. */
 export declare function HostFormDialog({ api, editing, onClose, onSaved }: HostFormDialogProps): import("react").JSX.Element;

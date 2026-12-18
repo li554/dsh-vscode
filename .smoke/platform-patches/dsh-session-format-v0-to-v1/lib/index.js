@@ -264,61 +264,19 @@ function assertReleasedV0Keys(record, required, optional = [], label) {
 /**
  * LOCAL PATCH for dsh-vscode — tolerate v0 data written by third-party plugins.
  *
- * WHY. The released-v0 validators are exact, and the v0->v1 migration REFUSES a
- * Session carrying anything outside the released shape. That is the right default
- * for the released format, but this deployment bakes third-party plugins, and
- * plugins wrote into sessions in ways the released spec never sanctioned. The
- * refusal is total: one offending event makes the whole session unobservable, so
- * a user upgrading from a plugin-augmented build loses access to that history:
- *
- *   @deepseek-ai/dsh-session-format-v0-to-v1 refuses this format v0 Session:
- *   tool/result 29150 message content[0] content[1] has unexpected member
- *   "dshFileReview"
- *
- * Measured on one real 30-session history against 0.1.5, the strict validators
- * refused 1251 events across 21 sessions, in three shapes (a fourth shape, a
- * `subagent/descriptor` at version 2, is now accepted natively by 0.2.2 — see
- * SUBAGENT_DESCRIPTOR_VERSIONS):
- *   1. a content block carrying a plugin annotation (dsh-file-review's
- *      `dshFileReview`, on an empty text block appended to a tool result);
- *   2. a `kind:"plugin"` message source carrying an extra member
- *      (dsh-web-review's `snapshotId` on a snapshot source);
- *   3. a `kind:"plugin"` source pairing `summary` with a form other than
- *      `notice` (dsh-mnemon's `instructions` + summary).
- *
- * WHAT IS NOT RELAXED. Required members are still enforced, missing members and
- * unknown block/source KINDS still refuse, and every relaxation is logged once
- * per distinct shape so it is visible rather than silent. Only data whose author
- * is a plugin, and which the v1 target could not carry verbatim, is dropped:
- *   - unknown members are DROPPED (the annotation belongs to a plugin with no v1
- *     rendering path, and the v1 target validator would reject it anyway);
- *   - a `summary` on a non-notice plugin form is DROPPED (it is a one-line UI
- *     label; keeping it would violate the v1 contract).
- *
- * The source v0 artifact is never modified, so nothing here is destructive.
+ * The released-v0 validators are exact, and the v0->v1 migration REFUSES a
+ * Session carrying anything outside the released shape. This deployment bakes
+ * third-party plugins that wrote into sessions freely, so one offending event
+ * would make the whole session unobservable. The source v0 artifact is never
+ * modified: only data whose author is a plugin and which v1 cannot carry is
+ * dropped, each shape logged once.
  */
-/** Tolerances already reported, so each shape is logged once rather than per event. */
 const reportedPluginTolerances = /* @__PURE__ */ new Set();
-/**
- * Record one tolerated shape.
- * @param what - short description of the tolerance.
- * @param label - diagnostic subject where it was first seen.
- */
 function reportPluginTolerance(what, label) {
 	if (reportedPluginTolerances.has(what)) return;
 	reportedPluginTolerances.add(what);
-	// console.log, deliberately not console.warn: stderr is surfaced by the
-	// embedding shell as an ERROR line, and these are informational — the
-	// session loaded fine, the migration simply dropped data a plugin had added.
-	// One line per distinct shape, never per event.
 	console.log(`[dsh-session-format-v0-to-v1] note: tolerated plugin-authored v0 data: ${what} (first seen on ${label})`);
 }
-/**
- * Drop members outside `allowed`, reporting each dropped name once.
- * @param record - object to prune in place.
- * @param allowed - member names the released shape admits.
- * @param label - diagnostic subject.
- */
 function dropUnreleasedMembers(record, allowed, label) {
 	for (const key of Object.keys(record)) {
 		if (allowed.includes(key)) continue;
@@ -1032,9 +990,8 @@ function pluginSourceValue(source, label) {
 	if (form === "notice") stringValue(source["summary"], `${label} summary`);
 	else if (source["summary"] !== void 0) {
 		// Plugin tolerance: the released rule is `summary` only under the notice
-		// form, but dsh-mnemon paired it with `instructions`. `summary` is a
-		// one-line UI label the v1 target would reject on a non-notice form, so it
-		// is dropped instead of failing the session.
+		// form, but older plugins paired it with other forms. Drop it rather than
+		// failing the session.
 		delete source["summary"];
 		reportPluginTolerance(`dropped "${"summary"}" on a plugin source whose form is ${JSON.stringify(form)}`, label);
 	}

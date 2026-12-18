@@ -7,36 +7,15 @@ import { LAUNCHER_BIN, LAUNCHER_FAILURE_EXIT, grantArgs, launcherPath, probe } f
 import z from "@deepseek-ai/schemastery";
 import { SandboxPreparationError, SandboxProvider, SandboxUnavailableError, canonicalPath, workspaceWritableRoots, writableRoots } from "@deepseek-ai/dsh-sandbox";
 import { AclWriteGrant, isTempRootInsideWorkspace, registerAclDiagnosisSkill, tempWriteSid, workspaceWriteSid } from "@deepseek-ai/dsh-sandbox-windows-acl";
+import { BWRAP_DENIAL_SIGNATURES, BWRAP_RUNNER_FAILURE_RULES, bwrapProfileArgs, bwrapRunnerArgv } from "@deepseek-ai/dsh-util-bwrap";
 import { assertNever } from "@deepseek-ai/dsh-util-values";
 //#region lib/types/profiles.js
 /**
-* Internal platform-profile builders for the local sandbox provider.
+* Internal Landlock and Seatbelt profile builders for the local sandbox
+* provider; `@deepseek-ai/dsh-util-bwrap` builds the bwrap profile.
 *
 * @module @deepseek-ai/dsh-sandbox-local/profiles
 */
-/**
-* Build the bwrap profile arguments for one file-effect policy.
-* @param policy - file-effect policy to express as bwrap mounts.
-* @returns profile arguments before the trailing separator and command argv.
-*/
-function bwrapProfileArgs(policy) {
-	const args = [
-		"--ro-bind",
-		"/",
-		"/",
-		"--dev",
-		"/dev",
-		"--unshare-pid",
-		"--proc",
-		"/proc",
-		"--die-with-parent"
-	];
-	if (policy.mode === "workspace-write") {
-		args.push("--tmpfs", "/tmp");
-		for (const root of workspaceWritableRoots(policy)) args.push("--bind", root, root);
-	}
-	return args;
-}
 /**
 * Build the Landlock launcher grants for one file-effect policy.
 * @param policy - file-effect policy to express as Landlock allow-list grants.
@@ -122,7 +101,8 @@ function defaultProbeBwrap(timeoutMs) {
 		"true"
 	], {
 		timeout: timeoutMs,
-		stdio: "ignore"
+		stdio: "ignore",
+		windowsHide: true
 	}).status === 0;
 }
 /**
@@ -172,13 +152,7 @@ function defaultProbeWindowsAcl(runnerInvocation, timeoutMs) {
 		"0"
 	], {
 		timeout: timeoutMs,
-		stdio: "ignore",
-		// LOCAL PATCH for dsh-vscode. This one-time windows-acl capability probe
-		// spawns the confinement runner around `cmd /c exit 0`; without windowsHide
-		// Windows gives that runner a console, so the first host start can flash a
-		// terminal window exactly like the per-command spawns did. Same omission,
-		// same fix: ignored off Windows.
-		windowsHide: true
+		stdio: "ignore"
 	}).status === 0;
 }
 /**
@@ -224,7 +198,7 @@ function assertPositiveFinite(name, value) {
 * `ConfinedArgv.denialSignatures`).
 */
 const DENIAL_SIGNATURES = {
-	bwrap: ["read-only file system"],
+	bwrap: BWRAP_DENIAL_SIGNATURES,
 	landlock: ["permission denied"],
 	seatbelt: ["operation not permitted"],
 	"windows-acl": [
@@ -249,7 +223,7 @@ const DENIAL_SIGNATURES = {
 * `packages/test-support/session-snapshot/tests/fixtures/partial-landlock-sandbox.ts`.
 */
 const RUNNER_FAILURE_RULES = {
-	bwrap: [{ fatalSignatures: ["bwrap: "] }],
+	bwrap: BWRAP_RUNNER_FAILURE_RULES,
 	landlock: [{
 		allowedExitCodes: [LAUNCHER_FAILURE_EXIT],
 		fatalSignatures: [`${LAUNCHER_BIN}: `],
@@ -352,10 +326,36 @@ var LocalSandboxProvider = class extends SandboxProvider {
 			runnerFailureRules: RUNNER_FAILURE_RULES[selected.runner]
 		});
 	}
+	/**
+	* Report the platform chain's selected runner without wrapping any argv or
+	* materializing a Windows grant. Multi-rung chains stay undescribed until a
+	* confinement request selects a rung; an operator-supplied runner has no
+	* built-in runner identity, so it reports no description.
+	* @param signal - cancellation before reporting the current selection.
+	* @returns the selected runner and enforcement, or `undefined` while unknown, unavailable, or operator-configured.
+	*/
+	describe(signal) {
+		return Promise.resolve().then(() => {
+			signal?.throwIfAborted();
+			if (this.runnerCommand !== void 0) return void 0;
+			if (this.selectedRunner === "unavailable") return void 0;
+			if (this.selectedRunner !== void 0) return {
+				runner: this.selectedRunner.runner,
+				enforcement: this.selectedRunner.enforcement
+			};
+			const chain = this.internals.chain ?? PLATFORM_CHAINS[this.internals.platform ?? process.platform] ?? [];
+			if (chain.length !== 1) return void 0;
+			const runner = chain[0];
+			return {
+				runner,
+				enforcement: STATIC_ENFORCEMENT[runner]
+			};
+		});
+	}
 	/** The selected rung's runner invocation (program + profile arguments) for one policy. */
 	runnerArgv(runner, policy) {
 		switch (runner) {
-			case "bwrap": return ["bwrap", ...bwrapProfileArgs(policy)];
+			case "bwrap": return bwrapRunnerArgv(policy);
 			case "landlock": return [this.landlockLauncher(), ...landlockProfileArgs(policy)];
 			case "seatbelt": return [this.seatbeltExec(), ...seatbeltProfileArgs(policy)];
 			case "windows-acl": return this.windowsAclRunnerArgv(policy);

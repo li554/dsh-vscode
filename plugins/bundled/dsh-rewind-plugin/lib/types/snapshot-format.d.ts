@@ -92,11 +92,6 @@ export interface FileImpact {
     readonly path: string;
     readonly action: 'restore' | 'delete';
 }
-/** A tracked path whose current size is over the per-file cap. */
-export interface UncoveredPath {
-    readonly path: string;
-    readonly size?: number;
-}
 /** Result of one restore pass; `noCheckpoint` means no file operation ran. */
 export interface RestoreOutcome {
     readonly restored: string[];
@@ -116,15 +111,6 @@ export interface PruneStaleReport {
     readonly kept: number;
     readonly remainingBytes: number;
     readonly skippedActive: number;
-    readonly dryRun: boolean;
-}
-/** Result of a whole-session clear. */
-export interface ClearSessionReport {
-    readonly sessionId: string;
-    /** Snapshot count in the whole session directory (manifests + legacy entries). */
-    readonly entries: number;
-    /** Bytes occupied by the session directory. */
-    readonly bytes: number;
     readonly dryRun: boolean;
 }
 /** Sanitize a message id into a safe path segment. */

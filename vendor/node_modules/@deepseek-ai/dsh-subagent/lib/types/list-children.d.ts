@@ -1,6 +1,6 @@
 /**
  * Direct-child and recursive descendant discovery from parent-owned catalogs.
- * Each catalog read releases its Session observation before the next branch.
+ * Listing treats the stored catalog, including an empty one, as the parent's complete membership.
  * @module @deepseek-ai/dsh-subagent
  */
 import type { Context } from '@deepseek-ai/cordis';
@@ -18,10 +18,10 @@ export type SubagentDescendantListEntry = SubagentListEntry & {
     readonly path?: string;
 };
 /**
- * Read one parent's durable catalog through a live-preferred Session observation.
- * @param ctx - context carrying the Session query service.
+ * Read the parent's live or cached catalog, observing the Session on a miss.
+ * @param ctx - context carrying the Session store, projections, and optional persistence and query services.
  * @param parentSessionId - parent whose direct children are requested.
- * @param signal - cancellation forwarded to the Session observation.
+ * @param signal - cancellation for stored reads.
  * @returns direct-child rows in parent catalog event order.
  * @throws {@link SubagentError} when query or catalog projection is unavailable.
  */

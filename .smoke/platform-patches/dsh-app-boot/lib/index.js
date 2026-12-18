@@ -4,15 +4,16 @@ import fs, { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readli
 import { inspect, parseEnv } from "node:util";
 import { Context, Service } from "@deepseek-ai/cordis";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
-import * as yaml from "js-yaml";
-import { load } from "js-yaml";
-import Loader, { EntryGroup, EntryTree, ModuleLoader, isJsExpr } from "@deepseek-ai/cordis-plugin-loader";
+import Loader, { EntryGroup, EntryTree, EntryValidationError, ModuleLoader, formatIssues, isJsExpr, relocate, validateOptions } from "@deepseek-ai/cordis-plugin-loader";
 import { access, constants, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { setTimeout as setTimeout$1 } from "node:timers/promises";
+import { LineCounter, Scalar, YAMLError, YAMLParseError, isAlias, isMap, isNode, isScalar, isSeq, parseDocument, stringify, visit } from "yaml";
+import { stringifyString } from "yaml/util";
 import Group from "@deepseek-ai/cordis-plugin-group";
-import { dshHomePath, resolveDshHome } from "@deepseek-ai/dsh-home-paths";
+import { dshHomePath, dshPath, resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import { createLaunchEnvironmentSnapshot } from "@deepseek-ai/dsh-launch-environment";
 import { INSTALLATION_OWNED_PROFILE_TUPLES, PROFILE_TEMPLATES, RETIRED_BUNDLES } from "@deepseek-ai/dsh-official-bundles";
+import { randomUUID } from "node:crypto";
 import { isWsl } from "@deepseek-ai/dsh-native-command";
 import semver, { parse } from "semver";
 import { withFileLock, writeFileAtomic } from "@deepseek-ai/dsh-atomic-write";
@@ -499,106 +500,24 @@ function ensureIds(entries, used) {
 function ensureInsertIds(patches, used) {
 	for (const patch of patches ?? []) if (patch.insert) ensureIds(patch.insert, used);
 }
-/**
-* Overlay `patches` onto a fresh clone of `data`. Inserted entries are cloned
-* too, so the tree owns every object it mounts.
-*/
-function applyPatches(data, patches, warn) {
-	data = structuredClone(data);
-	if (!patches?.length) return data;
-	const entryMap = /* @__PURE__ */ new Map();
-	const buildMap = (entries) => {
-		for (const entry of entries) {
-			if (entry.id) entryMap.set(entry.id, entry);
-			if (entry.group && Array.isArray(entry.config)) buildMap(entry.config);
-		}
-	};
-	buildMap(data);
-	for (const patch of patches) {
-		const { id, insert, name, ...overrides } = patch;
-		if (insert) {
-			const clone = structuredClone(insert);
-			if (id) {
-				const target = entryMap.get(id);
-				if (!target) {
-					warn("patch insert: entry %C not found", id);
-					continue;
-				}
-				if (!target.group) {
-					warn("patch insert: entry %C is not a group", id);
-					continue;
-				}
-				if (!Array.isArray(target.config)) target.config = [];
-				target.config.push(...clone);
-			} else data.push(...clone);
-			buildMap(clone);
-			continue;
-		}
-		if (!id) {
-			warn("patch: id is required for non-insert patches");
-			continue;
-		}
-		const target = entryMap.get(id);
-		if (!target) {
-			warn("patch: entry %C not found", id);
-			continue;
-		}
-		if (name && name !== target.name) {
-			warn("patch: name mismatch for %C (expected %C, got %C), skipping", id, target.name, name);
-			continue;
-		}
-		for (const [key, value] of Object.entries(overrides)) {
-			if (key === "id") continue;
-			target[key] = value;
-		}
-	}
-	return data;
-}
+const FILE = { type: "file" };
+/** Where every entry and key of a patched tree comes from. */
 var PatchIndex = class {
-	patches;
-	keys = /* @__PURE__ */ new Map();
-	inserts = /* @__PURE__ */ new Map();
-	constructor(patches) {
-		this.patches = patches;
-		patches.forEach((patch, index) => {
-			const { id, insert } = patch;
-			if (insert) {
-				const walk = (list, parent) => {
-					for (const options of list) {
-						this.inserts.set(options.id, {
-							type: "insert",
-							index,
-							list,
-							options,
-							parent
-						});
-						if (options.group && Array.isArray(options.config)) walk(options.config, options.id);
-					}
-				};
-				walk(insert, id ?? null);
-				return;
-			}
-			if (!id) return;
-			const keys = this.keys.get(id) ?? /* @__PURE__ */ new Map();
-			for (const key of Object.keys(omit(patch, [
-				"id",
-				"insert",
-				"name"
-			]))) keys.set(key, index);
-			this.keys.set(id, keys);
-		});
+	owners;
+	keys;
+	constructor(owners, keys) {
+		this.owners = owners;
+		this.keys = keys;
 	}
 	/** Owner of the entry as a whole. */
 	entry(id) {
-		if (id === null) return { type: "file" };
-		return this.inserts.get(id) ?? { type: "file" };
+		if (id === null) return FILE;
+		return this.owners.get(id) ?? FILE;
 	}
 	/** Owner of one key of an entry. */
 	key(id, key) {
-		const insert = this.inserts.get(id);
-		if (insert) return insert;
 		const index = this.keys.get(id)?.get(key);
-		return index === void 0 ? { type: "file" } : {
+		return index === void 0 ? this.entry(id) : {
 			type: "patch",
 			index
 		};
@@ -608,50 +527,142 @@ var PatchIndex = class {
 	}
 };
 /**
+* Overlay `patches` onto a fresh clone of `data`. Entry lists from patches
+* are cloned too, so the tree owns every entry it mounts. The index is built
+* in the same pass, so a patch that does not apply owns nothing.
+*/
+function applyPatches(data, patches, warn = () => {}) {
+	data = structuredClone(data);
+	const entries = /* @__PURE__ */ new Map();
+	const owners = /* @__PURE__ */ new Map();
+	const keys = /* @__PURE__ */ new Map();
+	const mount = (list, owner) => {
+		for (const options of list) {
+			if (options.id) {
+				entries.set(options.id, options);
+				owners.set(options.id, owner);
+				keys.delete(options.id);
+			}
+			if (options.group && Array.isArray(options.config)) mount(options.config, owner);
+		}
+	};
+	const unmount = (list) => {
+		for (const options of list) {
+			if (options.id) {
+				entries.delete(options.id);
+				owners.delete(options.id);
+				keys.delete(options.id);
+			}
+			if (options.group && Array.isArray(options.config)) unmount(options.config);
+		}
+	};
+	mount(data, FILE);
+	patches?.forEach((patch, index) => {
+		const { id, insert, name, ...overrides } = patch;
+		const target = id ? entries.get(id) : void 0;
+		if (insert) {
+			if (id && !target) return warn("patch insert: entry %C not found", id);
+			if (target && !target.group) return warn("patch insert: entry %C is not a group", id);
+			const clone = structuredClone(insert);
+			if (target) {
+				if (!Array.isArray(target.config)) target.config = [];
+				target.config.push(...clone);
+			} else data.push(...clone);
+			mount(clone, {
+				type: "embedded",
+				index,
+				key: "insert"
+			});
+			return;
+		}
+		if (!id) return warn("patch: id is required for non-insert patches");
+		if (!target) return warn("patch: entry %C not found", id);
+		if (name && name !== target.name) return warn("patch: name mismatch for %C (expected %C, got %C), skipping", id, target.name, name);
+		if ("config" in overrides && target.group && Array.isArray(target.config)) unmount(target.config);
+		const overridden = keys.get(id) ?? /* @__PURE__ */ new Map();
+		keys.set(id, overridden);
+		for (const [key, value] of Object.entries(overrides)) {
+			target[key] = value;
+			overridden.set(key, index);
+		}
+		if ("config" in overrides && target.group && Array.isArray(target.config)) {
+			ensureIds(target.config, (id) => entries.has(id));
+			target.config = structuredClone(target.config);
+			mount(target.config, {
+				type: "embedded",
+				index,
+				key: "config"
+			});
+		}
+	});
+	return {
+		data,
+		index: new PatchIndex(owners, keys)
+	};
+}
+/**
 * Route a journal to its owners: file-owned changes are applied to `data`,
 * patch-owned ones to `patches`. Both are mutated in place, so pass clones.
 * Returns whether any patch changed.
 */
 function routeJournal(journal, data, patches, warn) {
-	const index = new PatchIndex(patches);
+	let { index } = applyPatches(data, patches);
 	let patched = false;
-	const insertList = (owner) => owner.options.config ??= [];
+	const reindex = () => {
+		index = applyPatches(data, patches).index;
+	};
+	const container = (owner) => {
+		if (owner.type === "file") return {
+			list: data,
+			parent: null
+		};
+		const patch = patches[owner.index];
+		return {
+			list: patch[owner.key],
+			parent: patch.id ?? null
+		};
+	};
+	const children = (parent) => {
+		const owner = index.key(parent, "config");
+		if (owner.type === "file") return;
+		if (owner.type === "patch") {
+			const config = patches[owner.index].config;
+			return Array.isArray(config) ? config : void 0;
+		}
+		const found = flatten(container(owner).list).get(parent);
+		return found && (found.options.config ??= []);
+	};
 	const placeAt = (options, parent, position) => {
-		const owner = index.entry(parent);
-		if (owner.type === "insert") {
-			const list = insertList(owner);
+		const list = parent === null ? void 0 : children(parent);
+		if (list) {
 			list.splice(Math.min(position, list.length), 0, options);
 			patched = true;
 		} else if (!place(data, options, parent, position)) warn("cannot place entry %C: group %C not found", options.id, parent);
 	};
 	for (const [id, record] of journal) {
 		const owner = index.entry(id);
+		const { list, parent: base } = container(owner);
+		const embedded = owner.type === "embedded";
 		if (record.kind === "remove") {
-			if (owner.type === "insert") {
-				owner.list.splice(owner.list.indexOf(owner.options), 1);
-				patched = true;
-			} else detach(data, id);
+			detach(list, id);
+			patched ||= embedded;
+			reindex();
 			continue;
 		}
-		const current = owner.type === "insert" ? owner : flatten(data).get(id);
+		const current = flatten(list).get(id);
 		if (!current) {
 			const options = { id };
 			applyChanges(options, record.changes);
 			placeAt(options, record.parent ?? null, record.position);
+			reindex();
 			continue;
 		}
-		if (record.parent !== void 0 && current.parent !== record.parent) {
-			if (owner.type === "insert") {
-				owner.list.splice(owner.list.indexOf(owner.options), 1);
-				patched = true;
-			} else detach(data, id);
+		if (record.parent !== void 0 && (current.parent ?? base) !== record.parent) {
+			detach(list, id);
+			patched ||= embedded;
 			applyChanges(current.options, record.changes);
 			placeAt(current.options, record.parent, record.position);
-			continue;
-		}
-		if (owner.type === "insert") {
-			applyChanges(current.options, record.changes);
-			patched = true;
+			reindex();
 			continue;
 		}
 		const patchChanges = {};
@@ -661,6 +672,7 @@ function routeJournal(journal, data, patches, warn) {
 			(patchChanges[keyOwner.index] ??= {})[key] = record.changes[key];
 			return false;
 		});
+		patched ||= embedded;
 		for (const [i, changes] of Object.entries(patchChanges)) {
 			applyChanges(patches[i], changes);
 			patched = true;
@@ -670,27 +682,118 @@ function routeJournal(journal, data, patches, warn) {
 }
 //#endregion
 //#region ../../../vendor/include/src/index.ts
-const JsExpr = new yaml.Type("tag:yaml.org,2002:js", {
-	kind: "scalar",
-	resolve: (data) => typeof data === "string",
-	construct: (data) => ({ __jsExpr: data }),
-	predicate: isJsExpr,
-	represent: (data) => data["__jsExpr"]
-});
-/** YAML dialect preserving child-owned JavaScript expression nodes. */
-const entryListSchema = yaml.JSON_SCHEMA.extend(JsExpr);
-const schema = entryListSchema;
+const driveLetter = /^[A-Za-z]:[\\/]/;
+const yamlOptions$1 = {
+	schema: "core",
+	customTags: [{
+		tag: "tag:yaml.org,2002:js",
+		identify: isJsExpr,
+		resolve: (source) => ({ __jsExpr: source }),
+		stringify: (item, ctx, onComment, onChompKeep) => {
+			const scalar = new Scalar(item.value.__jsExpr);
+			return stringifyString(Object.assign(scalar, { type: item.type }), ctx, onComment, onChompKeep);
+		}
+	}]
+};
+/**
+* Parse text in Include's YAML dialect: YAML 1.2 under the core schema, plus `!!js`. A `!!js` scalar becomes a
+* child-owned JavaScript expression node that stays literal until its owning Loader entry evaluates it. Include
+* reads its own file with the same options.
+* @param content - YAML source text.
+* @returns the parsed value, or `undefined` for an empty document.
+* @throws the first parse error, or the first warning such as an unknown tag; {@link entryYamlErrorPosition} reads its location.
+*/
+function parseEntryYaml(content) {
+	const lines = new LineCounter();
+	const document = parseDocument(content, {
+		...yamlOptions$1,
+		lineCounter: lines
+	});
+	const [error] = [
+		...document.errors,
+		...document.warnings,
+		...unresolvedAliases(document)
+	];
+	if (error) {
+		error.linePos ??= [lines.linePos(error.pos[0]), lines.linePos(error.pos[1])];
+		throw error;
+	}
+	return document.contents === null ? void 0 : document.toJS();
+}
+/**
+* Serialize a value in Include's YAML dialect. JavaScript expression nodes are written as `!!js` scalars. The output
+* never contains anchors or aliases: repeated object references are written out in full, and no option changes this.
+* @param value - entry list, patch list, or entry fragment to serialize.
+* @param options - output formatting.
+* @returns YAML text ending with a newline.
+*/
+function stringifyEntryYaml(value, options = {}) {
+	return stringify(value, {
+		...yamlOptions$1,
+		singleQuote: true,
+		aliasDuplicateObjects: false,
+		lineWidth: options.lineWidth ?? 80
+	});
+}
+/**
+* Locate a parse error thrown by {@link parseEntryYaml}.
+* @param error - any caught value; only a parse error thrown by {@link parseEntryYaml} yields a position.
+* @returns the one-based line and column of the error, or `undefined` when the error carries no source location.
+*/
+function entryYamlErrorPosition(error) {
+	if (!(error instanceof YAMLError) || !error.linePos) return void 0;
+	const [{ line, col }] = error.linePos;
+	return {
+		line,
+		column: col
+	};
+}
 const types = {
 	".json": "application/json",
 	".yaml": "application/yaml",
 	".yml": "application/yaml"
 };
+function parseSyntax(content) {
+	const lines = new LineCounter();
+	return {
+		document: parseDocument(content, {
+			...yamlOptions$1,
+			prettyErrors: false,
+			lineCounter: lines
+		}),
+		lines
+	};
+}
+/**
+* The parser accepts an alias without a preceding anchor, which only fails in
+* `toJS()` with an unlocated `ReferenceError`. Nodes are visited in document
+* order, so an anchor is known exactly when it precedes the alias.
+*/
+function unresolvedAliases(document) {
+	const anchors = /* @__PURE__ */ new Set();
+	const unresolved = [];
+	visit(document, (_, node) => {
+		if (isAlias(node)) {
+			if (!anchors.has(node.source)) unresolved.push(node);
+		} else if (isNode(node) && node.anchor) anchors.add(node.anchor);
+	});
+	return unresolved.map((node) => {
+		const [start, end] = node.range;
+		const message = anchors.has(node.source) ? `Alias *${node.source} must follow its anchor` : `Unresolved alias: *${node.source}`;
+		return new YAMLParseError([start, end], "BAD_ALIAS", message);
+	});
+}
+const jsonPosition = /\s+at position (\d+)(?: \(line \d+ column \d+\))?$/;
 var ConfigFileError = class extends Error {
 	stage;
+	issues;
 	name = "ConfigFileError";
-	constructor(stage, path, cause) {
-		super(`failed to ${stage} config file ${path}`, { cause });
+	constructor(stage, path, cause, issues = []) {
+		super([`failed to ${stage} config file ${path}`, ...issues.map(({ message, location }) => {
+			return `  - ${message} (at ${location.filename}:${location.line}:${location.column})`;
+		})].join("\n"), { cause });
 		this.stage = stage;
+		this.issues = issues;
 	}
 };
 /** The file changed under us between the pre-check and the rename. */
@@ -712,6 +815,53 @@ function isTransientRenameError(error) {
 	const code = error?.code;
 	return code === "EACCES" || code === "EPERM" || code === "EBUSY";
 }
+/** Index path of an entry in a nested entry list. */
+function findEntry(entries, id) {
+	for (const [index, options] of entries.entries()) {
+		if (options.id === id) return [index];
+		if (!options.group || !Array.isArray(options.config)) continue;
+		const path = findEntry(options.config, id);
+		if (path) return [
+			index,
+			"config",
+			...path
+		];
+	}
+}
+function findInvalidEntries(entries, prefix = []) {
+	return entries.flatMap((options, index) => {
+		if (!options || typeof options !== "object" || Array.isArray(options)) return [[...prefix, index]];
+		if (!options.group || !Array.isArray(options.config)) return [];
+		return findInvalidEntries(options.config, [
+			...prefix,
+			index,
+			"config"
+		]);
+	});
+}
+/**
+* Range of the node at `path`, or of its deepest ancestor. A collection is
+* represented by the key that holds it.
+*/
+function seek(document, path) {
+	let node = document.contents;
+	let anchor = isNode(node) ? node.range : void 0;
+	for (const key of path) {
+		if (isAlias(node)) node = node.resolve(document);
+		if (isMap(node)) {
+			const pair = node.items.find((pair) => String(isScalar(pair.key) ? pair.key.value : pair.key) === String(key));
+			if (!pair) break;
+			node = pair.value;
+			if (isNode(pair.key)) anchor = pair.key.range;
+		} else if (isSeq(node)) {
+			const item = node.items[key];
+			if (!isNode(item)) break;
+			node = item;
+			anchor = item.range;
+		} else break;
+	}
+	return isScalar(node) ? node.range : anchor;
+}
 var Include = class extends EntryTree {
 	config;
 	static inject = ["loader"];
@@ -722,6 +872,8 @@ var Include = class extends EntryTree {
 	cache;
 	/** Tree-side changes that have not reached the file yet. */
 	journal = /* @__PURE__ */ new Map();
+	/** Where the entries of the applied tree come from. */
+	index;
 	/** Ids we assigned to entries the file leaves anonymous. */
 	anonymous = /* @__PURE__ */ new Map();
 	dirtyRead = false;
@@ -737,7 +889,7 @@ var Include = class extends EntryTree {
 		super(ctx);
 		this.config = config;
 		this.enableLogs = config.enableLogs ?? ctx.fiber.entry?.parent.tree.enableLogs ?? false;
-		this.filename = fileURLToPath(new URL(this.config.path, this.ctx.baseUrl));
+		this.filename = fileURLToPath(process.platform === "win32" && driveLetter.test(this.config.path) ? pathToFileURL(this.config.path) : new URL(this.config.path, this.ctx.baseUrl));
 		const ext = extname(this.filename);
 		if (!types[ext]) throw new Error(`extension "${ext}" not supported`);
 		this.type = types[ext];
@@ -752,7 +904,7 @@ var Include = class extends EntryTree {
 		});
 	}
 	warn = (format, ...args) => {
-		this.ctx.root.logger?.("loader").warn(format, ...args);
+		this.ctx[Context.root].logger?.("loader").warn(format, ...args);
 	};
 	async *[Service.init]() {
 		try {
@@ -850,21 +1002,67 @@ var Include = class extends EntryTree {
 		}
 		if (content === this.cache?.content) return;
 		let data;
-		try {
-			data = this.type === "application/yaml" ? yaml.load(content, { schema }) : JSON.parse(content);
+		let syntax;
+		if (this.type === "application/yaml") {
+			syntax = parseSyntax(content);
+			const { document, lines } = syntax;
+			const errors = [
+				...document.errors,
+				...document.warnings,
+				...unresolvedAliases(document)
+			];
+			if (errors.length) {
+				const issues = errors.map((error) => ({
+					message: error.message,
+					location: this._locate(lines, error.pos[0])
+				}));
+				throw new ConfigFileError("parse", this.filename, void 0, issues);
+			}
+			data = document.toJS();
+		} else try {
+			data = JSON.parse(content);
 		} catch (error) {
-			throw new ConfigFileError("parse", this.filename, error);
+			const match = error instanceof SyntaxError && error.message.match(jsonPosition);
+			if (!match) throw new ConfigFileError("parse", this.filename, error);
+			const message = error.message.slice(0, match.index);
+			const location = this._locate(parseSyntax(content).lines, +match[1]);
+			throw new ConfigFileError("parse", this.filename, void 0, [{
+				message,
+				location
+			}]);
 		}
-		if (!Array.isArray(data)) throw new ConfigFileError("validate", this.filename, /* @__PURE__ */ new TypeError("config file must be a top-level array"));
+		if (!Array.isArray(data)) {
+			const message = "config file must be a top-level array";
+			const { document, lines } = syntax ?? parseSyntax(content);
+			const range = document.contents?.range;
+			if (!range) throw new ConfigFileError("validate", this.filename, /* @__PURE__ */ new TypeError(message));
+			throw new ConfigFileError("validate", this.filename, void 0, [{
+				message,
+				location: this._locate(lines, range[0])
+			}]);
+		}
+		const invalid = findInvalidEntries(data);
+		if (invalid.length) {
+			const { document, lines } = syntax ?? parseSyntax(content);
+			const issues = invalid.map((path) => {
+				const range = seek(document, path);
+				return {
+					message: "entry must be an object",
+					location: this._locate(lines, range?.[0] ?? 0)
+				};
+			});
+			throw new ConfigFileError("validate", this.filename, void 0, issues);
+		}
 		this._assignIds(data);
 		if (this.cache) {
-			const index = new PatchIndex(this.config.patches ?? []);
+			const { index } = applyPatches(data, this.config.patches);
 			const conflicts = reconcile(this.journal, flatten(this.cache.data), flatten(data), (id, key) => index.fileOwned(id, key));
 			for (const { id, reason } of conflicts) this.ctx.logger.error("config conflict in %C: entry %C %s; file wins", this.filename, id, reason);
 		}
 		this.cache = {
 			content,
-			data
+			data,
+			syntax
 		};
 		this._scheduleApply();
 		if (this.journal.size) this.dirtyWrite = true;
@@ -966,55 +1164,100 @@ var Include = class extends EntryTree {
 		}
 	}
 	dump(data) {
-		return this.type === "application/yaml" ? yaml.dump(data, { schema }) : JSON.stringify(data, null, 2);
+		return this.type === "application/yaml" ? stringify(data, {
+			...yamlOptions$1,
+			singleQuote: true
+		}) : JSON.stringify(data, null, 2);
+	}
+	getLocation(id, path) {
+		if (!this.cache || !this.index) return;
+		const record = this.journal.get(id);
+		if (record?.kind === "remove") return;
+		if (path.length && record && String(path[0]) in record.changes) return;
+		const owner = path.length ? this.index.key(id, String(path[0])) : this.index.entry(id);
+		if (owner.type === "patch") return this.ctx.fiber.entry?.getLocation([
+			"config",
+			"patches",
+			owner.index,
+			...path
+		]);
+		else if (owner.type === "embedded") {
+			const prefix = findEntry(this.config.patches[owner.index][owner.key], id);
+			if (!prefix) return;
+			return this.ctx.fiber.entry?.getLocation([
+				"config",
+				"patches",
+				owner.index,
+				owner.key,
+				...prefix,
+				...path
+			]);
+		}
+		const prefix = findEntry(this.cache.data, id);
+		if (!prefix) return;
+		const { document, lines } = this.cache.syntax ??= parseSyntax(this.cache.content);
+		const range = seek(document, [...prefix, ...path]);
+		if (range) return this._locate(lines, range[0]);
+	}
+	_locate(lines, offset) {
+		const { line, col } = lines.linePos(offset);
+		return {
+			filename: this.filename,
+			line,
+			column: col
+		};
 	}
 	/**
 	* Entries the file leaves anonymous get an id here, before the loader sees
 	* them. One that looks exactly like an entry we named on the previous read
-	* keeps that id, so editing a neighbor does not restart it; anything else
-	* gets a fresh id. Assigned ids stay in memory until the next write.
+	* keeps that id, unless it is already explicitly owned, so editing a
+	* neighbor does not restart it; anything else gets a fresh id. Assigned
+	* ids stay in memory until the next write.
 	*/
 	_assignIds(data) {
 		const used = /* @__PURE__ */ new Set();
-		const pending = [];
-		const walk = (entries, parent) => {
+		const collect = (entries) => {
 			for (const options of entries) {
 				if (options.id) used.add(options.id);
-				else pending.push({
-					options,
-					parent
-				});
-				if (options.group && Array.isArray(options.config)) walk(options.config, options.id ?? null);
+				if (options.group && Array.isArray(options.config)) collect(options.config);
 			}
 		};
-		walk(data, null);
+		collect(data);
+		for (const patch of this.config.patches ?? []) if (patch.insert) collect(patch.insert);
 		const previous = this.anonymous;
 		this.anonymous = /* @__PURE__ */ new Map();
-		for (const { options, parent } of pending) {
-			let id;
-			for (const [candidate, info] of previous) {
-				if (info.parent !== parent || !deepEqual(info.options, options)) continue;
-				id = candidate;
-				previous.delete(candidate);
-				break;
+		const assign = (entries, parent) => {
+			for (const options of entries) {
+				if (!options.id) {
+					let id;
+					for (const [candidate, info] of previous) {
+						if (info.parent !== parent || used.has(candidate) || !deepEqual(info.options, options)) continue;
+						id = candidate;
+						previous.delete(candidate);
+						break;
+					}
+					if (!id) do
+						id = Math.random().toString(16).slice(2, 10);
+					while (used.has(id) || this.store[id]);
+					used.add(id);
+					this.anonymous.set(id, {
+						parent,
+						options: structuredClone(options)
+					});
+					const rest = { ...options };
+					for (const key of Object.keys(options)) delete options[key];
+					Object.assign(options, { id }, rest);
+				}
+				if (options.group && Array.isArray(options.config)) assign(options.config, options.id);
 			}
-			if (!id) do
-				id = Math.random().toString(16).slice(2, 10);
-			while (used.has(id) || this.store[id]);
-			used.add(id);
-			this.anonymous.set(id, {
-				parent,
-				options: structuredClone(options)
-			});
-			const rest = { ...options };
-			for (const key of Object.keys(options)) delete options[key];
-			Object.assign(options, { id }, rest);
-		}
+		};
+		assign(data, null);
 	}
 	_scheduleApply() {
 		if (this._disposed || !this.cache) return;
-		const tree = applyPatches(this.cache.data, this.config.patches, this.warn);
-		this._pendingTree = applyJournal(tree, this.journal, void 0, this.warn);
+		const { data, index } = applyPatches(this.cache.data, this.config.patches, this.warn);
+		this.index = index;
+		this._pendingTree = applyJournal(data, this.journal, void 0, this.warn);
 		this._applyTask ??= (async () => {
 			try {
 				while (this._pendingTree) {
@@ -1028,6 +1271,85 @@ var Include = class extends EntryTree {
 		})();
 	}
 };
+//#endregion
+//#region lib/types/migrate-cua.js
+/** Upgrade the profile selection of Computer Use to its built-in settings row. */
+const retired = "@deepseek-ai/dsh-cua-bundle";
+const web = "@deepseek-ai/dsh-web-app";
+function replaceFile(path, contents) {
+	const target = existsSync(path) ? realpathSync(path) : path;
+	const temporary = target + "." + randomUUID();
+	try {
+		writeFileSync(temporary, contents, {
+			flag: "wx",
+			mode: existsSync(target) ? statSync(target).mode : 384
+		});
+		renameSync(temporary, target);
+	} finally {
+		rmSync(temporary, { force: true });
+	}
+}
+const yamlOptions = { customTags: [{
+	tag: "tag:yaml.org,2002:js",
+	resolve: (value) => value
+}] };
+function sequence(text, path) {
+	const document = parseDocument(text, yamlOptions);
+	if (document.errors[0]) throw document.errors[0];
+	if (!isSeq(document.contents)) throw new Error(`Expected a patch list in ${path}`);
+	return {
+		document,
+		rows: document.contents
+	};
+}
+/**
+* Preserve an enabled installation before removing its old package reference. A custom profile without
+* the Web composition receives the native rows in its own patch. Retried loads recognize those rows.
+* @param dir Profile directory.
+* @param manifest Current profile manifest.
+* @param webDirectory Resolve the installed Web composition for a custom profile.
+* @returns Manifest after any required migration.
+*/
+function migrateCuaBundle(dir, manifest, webDirectory) {
+	const bundles = manifest.dsh?.profile?.bundles ?? [];
+	const selected = bundles.includes(retired);
+	if (!selected && !Object.hasOwn(manifest.dependencies ?? {}, retired)) return manifest;
+	if (selected) {
+		const path = join(dir, "cordis.patch.yml");
+		const { document, rows } = sequence(existsSync(path) ? readFileSync(path, "utf8") : "[]", path);
+		rows.flow = false;
+		const hasRows = rows.items.some((item) => {
+			const insert = isMap(item) && item.get("insert");
+			return isSeq(insert) && insert.items.some((row) => isMap(row) && row.get("id") === "cua-runtime");
+		});
+		if (!bundles.includes(web) && !hasRows) {
+			const source = join(webDirectory(), "cua.patch.yml");
+			rows.items.unshift(...sequence(readFileSync(source, "utf8"), source).rows.items);
+		}
+		const overrides = rows.items.findLast((item) => isMap(item) && item.get("id") === "ui-cua" && (!item.has("name") || item.get("name") === "@deepseek-ai/dsh-cua") && item.has("config"));
+		if (isMap(overrides)) {
+			const config = overrides.get("config");
+			if (!isMap(config)) throw new Error(`Cannot migrate ui-cua.config in ${path}: expected a mapping`);
+			if (!config.has("enabled")) config.set("enabled", true);
+		} else rows.add(document.createNode({
+			id: "ui-cua",
+			name: "@deepseek-ai/dsh-cua",
+			config: { enabled: true }
+		}));
+		replaceFile(path, String(document));
+	}
+	const next = { ...manifest };
+	if (selected) next.dsh = {
+		...manifest.dsh,
+		profile: {
+			...manifest.dsh?.profile,
+			bundles: bundles.filter((name) => name !== retired)
+		}
+	};
+	if (manifest.dependencies && Object.hasOwn(manifest.dependencies, retired)) next.dependencies = Object.fromEntries(Object.entries(manifest.dependencies).filter(([name]) => name !== retired));
+	replaceFile(join(dir, "package.json"), JSON.stringify(next, void 0, 2) + "\n");
+	return next;
+}
 //#endregion
 //#region lib/types/bundle-platform.js
 /** Host operating-system admission for optional bundle layers. */
@@ -1046,12 +1368,14 @@ const NODE_PLATFORMS = Object.freeze([
 ]);
 /** A valid bundle declaration excludes the operating system running DSH. */
 var UnsupportedBundlePlatformError = class extends Error {
+	platforms;
 	/**
 	* @param platforms Node platform names or `wsl` supported by the bundle.
 	* @param platform Operating system of the DSH Host.
 	*/
 	constructor(platforms, platform) {
 		super(`Bundle supports Host platforms ${platforms.join(", ")}; the DSH Host is running ${platform}`);
+		this.platforms = platforms;
 		this.name = "UnsupportedBundlePlatformError";
 	}
 };
@@ -1303,750 +1627,6 @@ function realModuleFile(path) {
 	return !isPackagedExecutable() || lstatSync(path).isSymbolicLink() ? realpathSync(path) : join(realModuleDirectory(dirname(path)), basename(path));
 }
 //#endregion
-//#region lib/types/profile.js
-/**
-* Profile discovery, initialization, and patch-layer composition for the
-* `dsh --profile` launcher family.
-*
-* A profile is a directory under `$DSH_HOME/profiles/<name>` holding a
-* `package.json` (out-of-tree plugin dependencies plus the profile manifest
-* `dsh.profile` with its ordered `bundles` list) and a `cordis.patch.yml`
-* (the user's own patch layer, applied after every bundle layer). Bundles are
-* npm packages whose manifest declares
-* `"dsh": { "bundle": { "patch": "./cordis.patch.yml" } }` (one file, or an
-* ordered list of files); the tree is composed by applying each bundle's patch
-* lists in `dsh.profile.bundles` order over an empty entry list, then the
-* profile's own patches, then any launcher layers (`--patch` files and
-* flag-derived patches).
-*
-* Module resolution is two-anchor by construction: a bundle name resolves
-* first from the dsh installation (the launcher's own package), then from the
-* profile directory. Pnpm-managed entries in the profile's `node_modules`
-* resolve first. The runtime resolution supplies packages carried by the
-* installation and selected bundles to Node's ESM and CommonJS resolvers.
-* @module @deepseek-ai/dsh-app-boot/profile
-*/
-/** Directory under the Harness home holding every profile. */
-const PROFILES_DIR = "profiles";
-/** The user patch layer inside a profile directory (hot-reloaded on long-lived surfaces). */
-const PROFILE_PATCH_FILENAME = "cordis.patch.yml";
-/**
-* The patch files a bundle declares, as written: one file for a string
-* `patch`, the listed files in order for an array.
-* @param bundle - the bundle's `dsh.bundle` declaration, as read from package.json.
-* @returns the package-relative patch file paths in application order.
-* @throws {Error} when `patch` is neither a string nor a list of strings.
-*/
-function bundlePatchFiles(bundle) {
-	const declared = typeof bundle.patch === "string" ? [bundle.patch] : bundle.patch;
-	if (!Array.isArray(declared) || !declared.every((file) => typeof file === "string")) throw new Error("dsh.bundle.patch must be a file path or a list of file paths");
-	return declared;
-}
-/**
-* Resolve a bundle declaration to its ordered absolute patch files.
-* @param packageDir - absolute directory of the bundle package.
-* @param bundle - the bundle's `dsh.bundle` declaration, as read from package.json.
-* @returns the absolute patch file paths in application order.
-* @throws {Error} when `patch` is neither a string nor a list of strings.
-*/
-function bundlePatchPaths(packageDir, bundle) {
-	return bundlePatchFiles(bundle).map((file) => join(packageDir, file));
-}
-/**
-* Print each skipped bundle once; loading never prints, so launchers call this once per start.
-* @param binName - the diagnostic prefix.
-* @param profile - the loaded profile.
-*/
-function reportSkippedBundles(binName, profile) {
-	for (const { packageName, reason } of profile.skippedBundles) process.stderr.write(`${binName}: skipping profile bundle ${JSON.stringify(packageName)}: ${reason}\n`);
-}
-/**
-* Resolve a profile's directory under the Harness home.
-* @param name - the profile name (`dsh --profile <name>`).
-* @param home - the Harness home; defaults to {@link resolveDshHome}.
-* @returns the absolute profile directory (which may not exist yet).
-*/
-function resolveProfileDir(name, home = resolveDshHome()) {
-	if (name === "" || name.includes("/") || name.includes("\\") || name === "." || name === ".." || name === "node_modules") throw new Error(`dsh: invalid profile name ${JSON.stringify(name)}`);
-	return join(home, PROFILES_DIR, name);
-}
-const PROFILE_PATCH_TEMPLATE = `# Your patch layer for this dsh profile, applied after every bundle layer:
-# a top-level YAML array of loader patch entries (id-targeted config
-# overrides, disables, and insert lists; \`!!js\` expressions allowed).
-[]
-`;
-const PROFILE_PNPM_WORKSPACE = `packages:
-  - .
-
-nodeLinker: hoisted
-autoInstallPeers: false
-`;
-/**
-* Initialize a profile directory: manifest, empty user patch layer, and the
-* pnpm settings out-of-tree plugins need. Existing files are never touched,
-* so re-running is a no-op on an initialized profile.
-* @param dir - the profile directory from {@link resolveProfileDir}.
-* @param bundles - the initial `dsh.profile.bundles` layer list.
-*/
-function initProfile(dir, bundles) {
-	mkdirSync(dir, { recursive: true });
-	const manifestPath = join(dir, "package.json");
-	if (!existsSync(manifestPath)) {
-		const manifest = {
-			name: `dsh-profile-${basename(dir)}`,
-			private: true,
-			dependencies: {},
-			dsh: { profile: { bundles: [...bundles] } }
-		};
-		writeFileSync(manifestPath, JSON.stringify(manifest, void 0, 2) + "\n");
-	}
-	const patchPath = join(dir, PROFILE_PATCH_FILENAME);
-	if (!existsSync(patchPath)) writeFileSync(patchPath, PROFILE_PATCH_TEMPLATE);
-	const workspacePath = join(dir, "pnpm-workspace.yaml");
-	if (!existsSync(workspacePath)) writeFileSync(workspacePath, PROFILE_PNPM_WORKSPACE);
-}
-/** Directory where the link backend of the dsh 0.1.5 releases projected bundle-carried packages into a profile. */
-const LINK_PROJECTION_DIR = ".dsh-module-fallback";
-/**
-* Remove the package projections a link-backend launch left in a profile.
-* Only symlinks under the profile's `node_modules` whose target lies inside
-* `<profile>/.dsh-module-fallback/node_modules` are unlinked, then that directory is removed;
-* pnpm-installed packages and every other symlink stay. A profile without the directory is untouched.
-* @param dir - the profile directory.
-*/
-function removeLinkProjections(dir) {
-	const owned = join(dir, LINK_PROJECTION_DIR);
-	if (!existsSync(owned)) return;
-	const ownedModules = join(owned, "node_modules");
-	for (const link of symlinksUnder(join(dir, "node_modules"))) if (pointsInto(link, ownedModules)) unlinkSync(link);
-	rmSync(owned, {
-		recursive: true,
-		force: true
-	});
-}
-/** Top-level and scoped entries under a node_modules directory that are symlinks or junctions. */
-function symlinksUnder(modules) {
-	const links = [];
-	if (!existsSync(modules)) return links;
-	for (const entry of readdirSync(modules, { withFileTypes: true })) {
-		const path = join(modules, entry.name);
-		if (entry.isSymbolicLink()) links.push(path);
-		else if (entry.name.startsWith("@") && entry.isDirectory()) {
-			for (const child of readdirSync(path, { withFileTypes: true })) if (child.isSymbolicLink()) links.push(join(path, child.name));
-		}
-	}
-	return links;
-}
-/**
-* Active profile `node_modules` entries linked outside the shared profiles tree and the active profile.
-* Missing targets and files are not linked roots; invalid link chains retain Node's diagnostic.
-*/
-function linkedProfileRoots(profile, profilesDir) {
-	const modules = join(profile.dir, "node_modules");
-	const links = symlinksUnder(modules);
-	if (links.length === 0) return [];
-	let tree;
-	try {
-		tree = realModuleDirectory(profilesDir) + sep;
-	} catch (error) {
-		if (error.code !== "ENOENT") throw error;
-		tree = resolve(profilesDir) + sep;
-	}
-	const excludedTrees = [tree, realModuleDirectory(profile.dir) + sep];
-	const roots = [];
-	for (const linkPath of links) {
-		let realPath;
-		try {
-			realPath = realModuleDirectory(linkPath);
-		} catch (error) {
-			if (error.code !== "ENOENT") throw error;
-			continue;
-		}
-		if (excludedTrees.some((prefix) => realPath + sep === prefix || realPath.startsWith(prefix)) || !statSync(realPath).isDirectory()) continue;
-		roots.push({
-			name: relative(modules, linkPath).split(sep).join("/"),
-			realPath
-		});
-	}
-	return roots.sort((left, right) => left.name.localeCompare(right.name));
-}
-/** Whether a symlink's target directory is `root` or lies below it. */
-function pointsInto(link, root) {
-	try {
-		const target = resolve(dirname(link), readlinkSync(link));
-		const parent = realpathSync.native(dirname(target));
-		const rootPath = realpathSync.native(root);
-		return parent === rootPath || parent.startsWith(rootPath + sep);
-	} catch (error) {
-		/* v8 ignore next 2 -- a non-ENOENT realpath failure requires a host filesystem fault */
-		if (error.code === "ENOENT") return false;
-		/* v8 ignore next -- see the host-filesystem exception above */
-		throw error;
-	}
-}
-/** Read one package manifest while traversing a dependency graph. */
-function readPackageManifest(anchor) {
-	return JSON.parse(readFileSync(anchor, "utf8"));
-}
-/** Return dependency names that may be imported by a loader-visible plugin. */
-function profileDependencyNames(manifest) {
-	return [
-		...Object.keys(manifest.dependencies ?? {}),
-		...Object.keys(manifest.peerDependencies ?? {}),
-		...Object.keys(manifest.optionalDependencies ?? {})
-	];
-}
-/** Resolve the installation packages that the runtime resolver supplies to every profile. */
-function collectInstallationScopePackages(installAnchor, skippedBundles) {
-	const canonicalAnchor = join(realModuleDirectory(dirname(installAnchor)), basename(installAnchor));
-	const appManifest = readPackageManifest(canonicalAnchor);
-	const links = /* @__PURE__ */ new Map();
-	const declarers = /* @__PURE__ */ new Map();
-	const versions = /* @__PURE__ */ new Map();
-	/* v8 ignore next -- a real app manifest always declares its name */
-	if (appManifest.name !== void 0) {
-		links.set(appManifest.name, dirname(installAnchor));
-		declarers.set(appManifest.name, canonicalAnchor);
-		versions.set(appManifest.name, appManifest.version);
-	}
-	const queue = [{
-		anchor: canonicalAnchor,
-		manifest: appManifest
-	}];
-	for (let next = queue.shift(); next !== void 0; next = queue.shift())
- /* v8 ignore next -- a real app manifest always declares dependencies */
-	for (const dep of profileDependencyNames(next.manifest)) {
-		if (links.has(dep)) continue;
-		const dir = packageDirFromAnchor(next.anchor, dep);
-		if (dir === void 0) continue;
-		const manifestPath = join(realModuleDirectory(dir), "package.json");
-		let manifest;
-		try {
-			manifest = skippedBundles.has(dep) ? readProfileManifest("dsh", dir) : readPackageManifest(manifestPath);
-		} catch (error) {
-			if (!skippedBundles.has(dep)) throw error;
-			continue;
-		}
-		links.set(dep, dir);
-		declarers.set(dep, next.anchor);
-		versions.set(dep, manifest.version);
-		queue.push({
-			anchor: manifestPath,
-			manifest
-		});
-	}
-	return {
-		packageNames: new Set(links.keys()),
-		packageDirs: links,
-		declarers,
-		versions
-	};
-}
-/**
-* Compute the runtime resolution without writing module-resolution files.
-* @param options - installation anchor, optional loaded profile, and Harness home.
-* @returns the complete immutable runtime resolution.
-*/
-async function createRuntimeResolution(options) {
-	const { installAnchor, profile, home = resolveDshHome() } = options;
-	const profilesDir = join(home, PROFILES_DIR);
-	const manifest = readOptionalProfileManifest(profile);
-	const { packageNames, packageDirs, declarers, versions } = collectInstallationScopePackages(installAnchor, new Set(profile?.skippedBundles.map((skipped) => skipped.packageName)));
-	const profileDeclarers = /* @__PURE__ */ new Map();
-	const profileVersions = /* @__PURE__ */ new Map();
-	const localPackageNames = profile === void 0 ? [] : installedProfilePackageNames(profile, manifest);
-	const profilePackages = profile === void 0 ? /* @__PURE__ */ new Map() : collectProfileScopePackages(profile, packageNames, profileDeclarers, profileVersions);
-	const linkedRoots = profile === void 0 ? [] : linkedProfileRoots(profile, profilesDir);
-	return await Promise.resolve(new ProfileRuntimeResolution({
-		installAnchor,
-		profileDir: profile?.dir,
-		home
-	}, {
-		profilesDir,
-		profileDir: profile?.dir,
-		localPackageNames: Object.freeze(localPackageNames),
-		linkedRoots: Object.freeze(linkedRoots.map((root) => Object.freeze(root))),
-		entries: Object.freeze([...[...packageDirs].map(([name, packageDir]) => Object.freeze({
-			name,
-			packageDir,
-			version: versions.get(name),
-			declarer: declarers.get(name),
-			scope: "installation"
-		})), ...[...profilePackages].map(([name, packageDir]) => Object.freeze({
-			name,
-			packageDir,
-			version: profileVersions.get(name),
-			declarer: profileDeclarers.get(name),
-			scope: "profile"
-		}))])
-	}));
-}
-/**
-* A runtime resolution that remembers the inputs it was computed from. Worker environment data carries only its
-* fields; the inputs stay private to the thread that computed it.
-*/
-var ProfileRuntimeResolution = class {
-	profilesDir;
-	profileDir;
-	localPackageNames;
-	entries;
-	linkedRoots;
-	#source;
-	/**
-	* @param source - inputs of {@link createRuntimeResolution}, reused by {@link computeLatestResolution}.
-	* @param table - the computed package table.
-	*/
-	constructor(source, table) {
-		this.#source = source;
-		this.profilesDir = table.profilesDir;
-		this.profileDir = table.profileDir;
-		this.localPackageNames = table.localPackageNames;
-		this.entries = table.entries;
-		this.linkedRoots = table.linkedRoots;
-		Object.freeze(this);
-	}
-	/**
-	* Compute the latest generation from the same installation, profile directory, and Harness home, rereading the
-	* profile's manifest, bundle selection, and installed packages from disk, without retaining synthetic layers.
-	* With no profile directory, only installation packages are recomputed. This instance is unchanged.
-	* @returns a new resolution for the latest generation.
-	*/
-	computeLatestResolution() {
-		const { installAnchor, home, profileDir } = this.#source;
-		return createRuntimeResolution({
-			installAnchor,
-			home,
-			...profileDir === void 0 ? {} : { profile: loadProfileDirectory("dsh", profileDir, installAnchor) }
-		});
-	}
-};
-/** Synthetic profiles used by direct callers may have no on-disk manifest. */
-function readOptionalProfileManifest(profile) {
-	if (profile === void 0) return void 0;
-	try {
-		return readPackageManifest(join(profile.dir, "package.json"));
-	} catch (error) {
-		if (error.code === "ENOENT") return void 0;
-		throw error;
-	}
-}
-/** Return installed direct dependencies that Node resolves before profile fallback. */
-function installedProfilePackageNames(profile, manifest) {
-	if (manifest === void 0) return [];
-	return profileDependencyNames(manifest).filter((name) => existsSync(join(profile.dir, "node_modules", name, "package.json")));
-}
-/** Collect the first resolvable package directory for each dependency name. */
-function dependencyClosure(anchors, reserved, declarers, versions) {
-	const links = /* @__PURE__ */ new Map();
-	const visited = new Set(reserved);
-	for (const anchor of anchors) {
-		const canonicalAnchor = join(realModuleDirectory(dirname(anchor)), basename(anchor));
-		const manifest = readPackageManifest(canonicalAnchor);
-		/* v8 ignore next -- an installable package manifest always declares its name */
-		if (manifest.name === void 0) continue;
-		if (!visited.has(manifest.name)) {
-			visited.add(manifest.name);
-			links.set(manifest.name, dirname(canonicalAnchor));
-			declarers?.set(manifest.name, canonicalAnchor);
-			versions?.set(manifest.name, manifest.version);
-		}
-		const queue = [{
-			anchor: canonicalAnchor,
-			manifest
-		}];
-		for (let next = queue.shift(); next !== void 0; next = queue.shift())
- /* v8 ignore next -- an installable package manifest always declares dependencies or peers */
-		for (const dep of profileDependencyNames(next.manifest)) {
-			if (visited.has(dep)) continue;
-			const dir = packageDirFromAnchor(next.anchor, dep);
-			if (dir === void 0) continue;
-			visited.add(dep);
-			links.set(dep, dir);
-			declarers?.set(dep, next.anchor);
-			const manifestPath = join(realModuleDirectory(dir), "package.json");
-			const dependencyManifest = readPackageManifest(manifestPath);
-			versions?.set(dep, dependencyManifest.version);
-			queue.push({
-				anchor: manifestPath,
-				manifest: dependencyManifest
-			});
-		}
-	}
-	return links;
-}
-/** Collect packages carried by the profile's selected bundles that the installation does not supply. */
-function collectProfileScopePackages(profile, installationPackageNames, declarers, versions) {
-	const bundleLinks = dependencyClosure(profile.layers.filter((layer) => !installationPackageNames.has(layer.packageName)).map((layer) => join(layer.packageDir, "package.json")), installationPackageNames, declarers, versions);
-	for (const layer of profile.layers) bundleLinks.delete(layer.packageName);
-	return bundleLinks;
-}
-/**
-* Read a profile's manifest.
-* @param binName - the diagnostic prefix on the thrown error.
-* @param dir - the profile directory.
-* @returns the parsed manifest.
-*/
-function readProfileManifest(binName, dir) {
-	const path = join(dir, "package.json");
-	let raw;
-	try {
-		raw = readFileSync(path, "utf8");
-	} catch (error) {
-		throw new Error(`${binName}: failed to read profile manifest ${path}: ${String(error)}`);
-	}
-	const parsed = JSON.parse(raw);
-	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${binName}: profile manifest ${path} must hold a JSON object`);
-	return parsed;
-}
-/**
-* Write a profile's manifest back (2-space JSON, trailing newline).
-* @param dir - the profile directory.
-* @param manifest - the manifest value to persist.
-*/
-function writeProfileManifest(dir, manifest) {
-	writeFileSync(join(dir, "package.json"), JSON.stringify(manifest, void 0, 2) + "\n");
-}
-/** Return whether two bundle lists have the same values in the same order. */
-function sameBundles(left, right) {
-	return left.length === right.length && left.every((value, index) => value === right[index]);
-}
-/** Return `manifest` with `dsh.profile.bundles` replaced, preserving all other fields. */
-function withBundles(manifest, bundles) {
-	return {
-		...manifest,
-		dsh: {
-			...manifest.dsh,
-			profile: {
-				...manifest.dsh?.profile,
-				bundles: [...bundles]
-			}
-		}
-	};
-}
-/**
-* Normalize an exact installation-owned bundle tuple to its shipped template,
-* preserving all other manifest fields. Other bundle lists remain untouched.
-*/
-function normalizeShippedProfile(name, dir, manifest) {
-	const installationOwned = INSTALLATION_OWNED_PROFILE_TUPLES[name];
-	const template = PROFILE_TEMPLATES[name];
-	const bundles = manifest.dsh?.profile?.bundles;
-	if (template === void 0 || bundles === void 0) return manifest;
-	if (!(installationOwned !== void 0 && sameBundles(bundles, installationOwned))) return manifest;
-	const normalized = withBundles(manifest, template.bundles);
-	writeProfileManifest(dir, normalized);
-	return normalized;
-}
-/**
-* Remove {@link RETIRED_BUNDLES} from a profile's bundle list, writing the
-* manifest back only when it listed one.
-*/
-function dropRetiredBundles(dir, manifest) {
-	const bundles = manifest.dsh?.profile?.bundles ?? [];
-	const kept = bundles.filter((bundle) => !RETIRED_BUNDLES.has(bundle));
-	if (kept.length === bundles.length) return manifest;
-	const normalized = withBundles(manifest, kept);
-	writeProfileManifest(dir, normalized);
-	return normalized;
-}
-/**
-* Resolve a package's root directory from one anchor without depending on the
-* package exporting `./package.json` (`require.resolve` would need that):
-* probe the require resolution paths for a directory holding the named
-* manifest. This is Node's own node_modules lookup order, so the result
-* matches what the Loader would import from the same anchor, and
-* `existsSync` follows the symlinks pnpm's isolated layout uses.
-*/
-function packageDirFromAnchor(anchor, packageName) {
-	/* v8 ignore next */
-	for (const searchPath of createRequire(anchor).resolve.paths(packageName) ?? []) {
-		const candidate = join(searchPath, packageName);
-		if (existsSync(join(candidate, "package.json"))) return candidate;
-	}
-}
-/**
-* Resolve one bundle package's directory: installation anchor first, then the
-* profile directory. The installation-first order is the contract that
-* `@deepseek-ai/dsh-base` (and every other in-box bundle) always comes from
-* the same installation as the running dsh, never from a profile-local copy.
-* Resolution does not require the package to export `./package.json`.
-* @param binName - the diagnostic prefix on the thrown error.
-* @param packageName - the bundle's package name from `dsh.profile.bundles`.
-* @param installAnchor - absolute path of a file inside the dsh app package (its package.json).
-* @param profileDir - the profile directory (second anchor).
-* @returns the bundle package's absolute directory.
-*/
-function resolveBundleDir(binName, packageName, installAnchor, profileDir) {
-	for (const anchor of [installAnchor, join(profileDir, "package.json")]) {
-		const dir = packageDirFromAnchor(anchor, packageName);
-		if (dir !== void 0) return dir;
-	}
-	throw new Error(`${binName}: cannot resolve profile bundle ${JSON.stringify(packageName)} from the dsh installation or ${profileDir}; run 'dsh plugin --profile ${basename(profileDir)} install' if its dependency is not installed`);
-}
-/**
-* Load an already initialized profile directory without resolving it through
-* the shared Harness home. This is used by application-owned profiles whose
-* package project and lifecycle belong to that application.
-* Retired bundles are removed from the stored bundle list first, rewriting the
-* manifest when it listed one. Unreadable bundles, unsupported Host platforms, and bundles whose own dsh requirements
-* the profile does not exempt are skipped
-* without changing the manifest and listed in `skippedBundles`; nothing is printed.
-* @param binName - the diagnostic prefix on thrown errors.
-* @param dir - absolute profile package directory.
-* @param installAnchor - absolute path of the owning dsh app's package.json.
-* @param options - `userLayer: false` skips reading `cordis.patch.yml`.
-* @returns the successfully loaded bundle layers and optional user patch layer.
-*/
-function loadProfileDirectory(binName, dir, installAnchor, options = {}) {
-	const bundles = dropRetiredBundles(dir, readProfileManifest(binName, dir)).dsh?.profile?.bundles ?? [];
-	const layers = [];
-	const skippedBundles = [];
-	const exemptions = bundles.length === 0 ? {} : readProfileVersionExemptions(dir);
-	for (const packageName of bundles) try {
-		const packageDir = resolveBundleDir(binName, packageName, installAnchor, dir);
-		const bundleManifest = readProfileManifest(binName, packageDir);
-		const bundle = bundleManifest.dsh?.bundle;
-		if (bundle === void 0) throw new Error(`${binName}: profile bundle ${JSON.stringify(packageName)} declares no dsh.bundle in its package.json`);
-		assertBundlePlatform(bundle.platforms, process.platform);
-		const issue = evaluatePluginCompatibility(bundleManifest, exemptions);
-		if (issue !== void 0 && !issue.exempted) throw new Error(pluginCompatibilityWarning(issue));
-		const patchPaths = bundlePatchPaths(packageDir, bundle);
-		const patches = patchPaths.flatMap((patchPath) => loadOverlayPatches(binName, patchPath));
-		layers.push({
-			packageName,
-			packageDir,
-			patchPaths,
-			patches
-		});
-	} catch (error) {
-		skippedBundles.push({
-			packageName,
-			reason: String(error)
-		});
-	}
-	const patchPath = join(dir, PROFILE_PATCH_FILENAME);
-	const patches = options.userLayer !== false && existsSync(patchPath) ? loadOverlayPatches(binName, patchPath) : [];
-	return {
-		name: basename(dir),
-		dir,
-		layers,
-		patchPath,
-		patches,
-		skippedBundles
-	};
-}
-/**
-* Load a profile: resolve every `dsh.profile.bundles` entry to its patch
-* layer and parse the profile's own patch file. Unreadable bundles, unsupported Host platforms,
-* and incompatible bundles are skipped and listed in `skippedBundles`; profile manifest and user patch errors still throw.
-* @param binName - the diagnostic prefix on thrown errors.
-* @param name - the profile name.
-* @param installAnchor - absolute path of the dsh app's package.json (first resolution anchor).
-* @param home - the Harness home; defaults to {@link resolveDshHome}.
-* @param options - `userLayer: false` skips reading `cordis.patch.yml`, so a
-* bundles-only consumer (`--dump-default-config`, a recovery diagnostic)
-* cannot fail on a broken user layer.
-* @returns the loaded profile (empty `patches` when the user layer is skipped).
-*/
-function loadProfile(binName, name, installAnchor, home = resolveDshHome(), options = {}) {
-	const dir = resolveProfileDir(name, home);
-	if (!existsSync(join(dir, "package.json"))) {
-		const template = PROFILE_TEMPLATES[name];
-		if (template === void 0) throw new Error(`${binName}: profile ${JSON.stringify(name)} does not exist; create it with 'dsh plugin --profile ${name} add <package>'`);
-		initProfile(dir, template.bundles);
-	}
-	removeLinkProjections(dir);
-	normalizeShippedProfile(name, dir, readProfileManifest(binName, dir));
-	return loadProfileDirectory(binName, dir, installAnchor, options);
-}
-/**
-* Compose patch layers into the effective entry list over an empty root —
-* the same single `applyEntryPatches` call the boot include makes, so flag
-* derivation and config dumps see exactly what mounts.
-* @param layers - patch lists in application order.
-* @param warn - sink for skipped-patch diagnostics; defaults to silent (boot repeats them).
-* @returns the composed entry list.
-*/
-function composeEntries(layers, warn = () => {}) {
-	return applyPatches([], structuredClone(layers.flat()), (message, ...args) => {
-		let index = 0;
-		warn(message.replace(/%C/g, () => JSON.stringify(args[index++])));
-	});
-}
-//#endregion
-//#region lib/types/profile-context.js
-/** Launcher-owned profile locations and composition inputs. */
-const TELEMETRY_ROW_ID = "session-telemetry-otel";
-/**
-* Resolve the telemetry opt-out switch into its boot patch. ANY non-empty
-* value (including `'0'`/`'false'`) disables: a privacy switch prefers
-* off-by-mistake over on-by-mistake. A composition without the telemetry row
-* exports nothing, so the switch is then trivially satisfied and no patch is
-* generated — custom profiles need not mount telemetry to run with the
-* switch set.
-* @param disabledEnv - the raw `DSH_TELEMETRY_DISABLED` value (`undefined` when unset).
-* @param hasRow - whether the composition carries the telemetry row.
-* @returns the disable patch, or `undefined` when no hard-disable patch is required.
-*/
-function resolveTelemetryPatch(disabledEnv, hasRow) {
-	if ((disabledEnv ?? "") === "" || !hasRow) return void 0;
-	return {
-		id: TELEMETRY_ROW_ID,
-		disabled: true
-	};
-}
-/** Read the selected bundles' patches, which apply before the profile patch file.
-* @param binName Diagnostic prefix for malformed or missing configuration.
-* @param context Data supplied by the profile launcher.
-* @param initialProfile Already loaded startup profile; omitted reads the current files.
-* @returns Bundle patches in application order.
-*/
-function readBundlePatches(binName, context, initialProfile) {
-	return (initialProfile ?? loadProfileDirectory(binName, context.dir, context.installAnchor, { userLayer: false })).layers.flatMap((layer) => layer.patches);
-}
-/** Read current bundle and user layers with the launch-time overlays.
-* @param binName Diagnostic prefix for malformed or missing configuration.
-* @param context Data supplied by the profile launcher.
-* @param initialProfile Already loaded startup profile; omitted reads the current files.
-* @returns Detached ordered patches; this function does not update the Loader.
-*/
-function readProfilePatches(binName, context, initialProfile) {
-	const patches = structuredClone([
-		...readBundlePatches(binName, context, initialProfile),
-		...initialProfile?.patches ?? loadOptionalPatches(binName, context.patchPath) ?? [],
-		...loadOptionalPatches(binName, join(context.home, "cordis.patch.yml")) ?? [],
-		...context.overlays
-	]);
-	const telemetryPatch = resolveTelemetryPatch(context.telemetryDisabledEnv, composeEntries([patches]).some((row) => row.id === TELEMETRY_ROW_ID));
-	if (telemetryPatch !== void 0) patches.push(telemetryPatch);
-	return patches;
-}
-//#endregion
-//#region lib/types/profile-plugins.js
-/** Installed profile dependencies and their bundle activation after package-manager operations. */
-/** Unavailable installed metadata must not prevent listing or removing dependencies. */
-function optionalManifest(binName, packageDir) {
-	try {
-		return readProfileManifest(binName, packageDir);
-	} catch {
-		return;
-	}
-}
-/** Resolve activation metadata with the same installation precedence as profile loading. */
-function bundleManifest(location, name) {
-	let packageDir;
-	try {
-		packageDir = resolveBundleDir(location.binName, name, location.installAnchor, location.profileDir);
-	} catch {
-		return;
-	}
-	return optionalManifest(location.binName, packageDir);
-}
-/**
-* Read installed versions and bundle declarations without requiring loadable plugin code.
-* Missing or unreadable installed metadata leaves the dependency visible for repair or removal.
-* @param location - profile and installation resolution inputs.
-* @returns dependency records in package.json order and the profile manifest.
-*/
-function readProfilePlugins(location) {
-	const manifest = readProfileManifest(location.binName, location.profileDir);
-	const bundles = manifest.dsh?.profile?.bundles ?? [];
-	return {
-		manifest,
-		dependencies: Object.entries(manifest.dependencies ?? {}).map(([name, spec]) => {
-			const installed = optionalManifest(location.binName, join(location.profileDir, "node_modules", name));
-			return {
-				name,
-				version: typeof installed?.version === "string" ? installed.version : spec,
-				bundle: bundleManifest(location, name)?.dsh?.bundle?.patch !== void 0,
-				enabled: bundles.includes(name)
-			};
-		})
-	};
-}
-/**
-* Write a bundle list while preserving the supplied profile's other metadata.
-* @param profileDir - directory whose package.json is updated.
-* @param manifest - current profile manifest, read after the package operation when applicable.
-* @param bundles - ordered active bundle names, including any template entries.
-* @returns the written manifest.
-*/
-function writeProfileBundles(profileDir, manifest, bundles) {
-	const updated = {
-		...manifest,
-		dsh: {
-			...manifest.dsh,
-			profile: {
-				...manifest.dsh?.profile,
-				bundles: [...bundles]
-			}
-		}
-	};
-	writeProfileManifest(profileDir, updated);
-	return updated;
-}
-/**
-* Reconcile installed bundle declarations after a successful package-manager operation.
-* Dependency-managed entries disappear when removed or when their package loses its declaration;
-* template entries retain their order and duplicates. New bundle dependencies activate automatically.
-* @param options - location, inventory captured before pnpm, and whether explicitly disabled bundles remain disabled.
-* @returns updated inventory and newly added ordinary dependencies for caller-owned warnings.
-* @throws If a new selection has invalid platform metadata or excludes the Host. Installed dependencies
-* remain; no bundle selection changes are written.
-*/
-function reconcileProfilePlugins(options) {
-	const after = readProfilePlugins(options);
-	const beforeNames = new Set(options.before.dependencies.map((dependency) => dependency.name));
-	const afterNames = new Set(after.dependencies.map((dependency) => dependency.name));
-	const bundleNames = new Set(after.dependencies.filter((dependency) => dependency.bundle).map((dependency) => dependency.name));
-	const disabled = new Set(options.preserveDisabled ? options.before.dependencies.filter((dependency) => dependency.bundle && !dependency.enabled).map((dependency) => dependency.name) : []);
-	const previous = after.manifest.dsh?.profile?.bundles ?? [];
-	const bundles = previous.filter((name) => !(beforeNames.has(name) || afterNames.has(name)) || bundleNames.has(name));
-	for (const dependency of after.dependencies) if (dependency.bundle && !disabled.has(dependency.name) && !bundles.includes(dependency.name)) {
-		assertBundlePlatform(bundleManifest(options, dependency.name)?.dsh?.bundle?.platforms, process.platform);
-		bundles.push(dependency.name);
-	}
-	return {
-		plugins: {
-			manifest: bundles.length !== previous.length || bundles.some((name, index) => name !== previous[index]) ? writeProfileBundles(options.profileDir, after.manifest, bundles) : after.manifest,
-			dependencies: after.dependencies.map((dependency) => ({
-				...dependency,
-				enabled: bundles.includes(dependency.name)
-			}))
-		},
-		addedPlainDependencies: after.dependencies.filter((dependency) => !dependency.bundle && !beforeNames.has(dependency.name)).map((dependency) => dependency.name)
-	};
-}
-//#endregion
-//#region lib/types/profile-sanitize.js
-/** Filesystem recovery for callers that own profile shutdown and write exclusion. */
-/**
-* Back up the profile patch and retain only the caller's recovery bundles.
-* The caller must stop the profile and exclude concurrent profile writes.
-* Installed packages and other manifest fields are preserved; patches are never parsed.
-* Failures propagate and may leave completed changes in place for a retry.
-* @param binName - Diagnostic prefix for invalid profile manifests.
-* @param profileDir - Profile directory to recover without loading its plugins.
-* @param bundles - Ordered bundles to enable after recovery.
-* @returns Backup path with a Unix millisecond timestamp and optional collision ordinal, or undefined if absent.
-*/
-function sanitizeProfile(binName, profileDir, bundles) {
-	const manifest = existsSync(join(profileDir, "package.json")) ? readProfileManifest(binName, profileDir) : void 0;
-	const patchPath = join(profileDir, PROFILE_PATCH_FILENAME);
-	const backupBase = `${patchPath}.bak-${Date.now()}`;
-	let backupPath = backupBase;
-	let ordinal = 0;
-	while (existsSync(backupPath)) backupPath = `${backupBase}-${++ordinal}`;
-	try {
-		renameSync(patchPath, backupPath);
-	} catch (error) {
-		if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-		backupPath = void 0;
-	}
-	if (manifest !== void 0) writeProfileBundles(profileDir, manifest, bundles);
-	return backupPath;
-}
-//#endregion
 //#region lib/types/profile-resolution/resolver.js
 /** In-memory profile package routing for Node's default ESM and CommonJS loaders. */
 const WORKER_RESOLUTION_KEY = "@deepseek-ai/dsh-app-boot/profile-resolution";
@@ -2099,6 +1679,7 @@ function compileResolution(resolution) {
 			...entry,
 			realDir: canonicalPath(entry.packageDir)
 		}])),
+		bundlePlugins: new Map((resolution.bundlePlugins ?? []).map((plugin) => [plugin.name, plugin.bundleDir])),
 		profilesDir: resolution.profilesDir,
 		profileDir: resolution.profileDir,
 		profilePaths: prefixes(resolution.profilesDir),
@@ -2527,12 +2108,34 @@ var ResolutionRouter = class {
 		parentRoutes.requests.set(request, state);
 		return state;
 	}
+	/**
+	* Route a plugin row that the config tree requests to the bundle plugin of that name. The config tree's importer is
+	* the active profile directory itself; a module file inside the profile, such as a package in its node_modules, is
+	* another importer and keeps its own lookup.
+	*/
+	routeBundlePlugin(request, parentRoutes, resolution) {
+		const name = barePackageName(request);
+		const { layer, parent } = parentRoutes;
+		if (name === void 0 || layer.kind !== "profile" || !resolution.profile.includes(parent)) return void 0;
+		const bundleDir = resolution.bundlePlugins.get(name);
+		if (bundleDir === void 0) return void 0;
+		const bundle = join(canonicalPath(bundleDir), "package.json");
+		const imported = this.routeUrl(request, pathToFileURL(bundle).href);
+		const state = imported === void 0 || imported.route.kind === "native" ? { route: {
+			kind: "native-after-interception",
+			parent: bundle
+		} } : imported;
+		parentRoutes.requests.set(request, state);
+		return state;
+	}
 	routeUrl(request, parentURL) {
 		const resolution = this.current;
 		const parentRoutes = this.getOrCreateParentRoutesForUrl(parentURL);
 		if (parentRoutes === false) return void 0;
 		const cached = parentRoutes.requests.get(request);
 		if (cached !== void 0) return cached;
+		const plugin = this.routeBundlePlugin(request, parentRoutes, resolution);
+		if (plugin !== void 0) return plugin;
 		const local = this.routeLocalPackage(request, parentRoutes, resolution);
 		if (local !== void 0) return local;
 		return this.routeScoped(request, parentRoutes, resolution, "esm");
@@ -2568,21 +2171,11 @@ var ResolutionRouter = class {
 	}
 };
 /**
-* dsh-vscode LOCAL PATCH: resolve a Node internal module the way the rest of
-* this platform does -- cordis-plugin-loader and dsh-hmr both try the native
-* `--expose-internals` path first and only then the builtin addon.
-*
-* WHY. `node-addon-require-builtin` identifies the embedder by fingerprint and
-* accepts only an exact allowlist of Electron builds (0.2.2: 43.0.0, 44.0.0,
-* 44.7.0, 45.0.0-alpha.6). The VS Code deployment runs the host on VS Code own
-* binary (ELECTRON_RUN_AS_NODE=1, Electron 43.8.3 as of VS Code 1.144.1), which
-* is not on that list, so the addon answers `Unsupported/no-context` and the
-* host dies before serving anything:
-*   dsh: host preparation failed: node-addon-require-builtin unsupported
-* A plain node.exe runtime never hits it, which is why only the installed
-* extension failed. The same internals are reachable natively whenever the host
-* was launched with --expose-internals (the extension always does), and Node
-* reports a clear error when both paths fail.
+* dsh-vscode LOCAL PATCH: resolve a Node internal module via `--expose-internals`
+* first and only then the builtin addon. The VS Code deployment runs the host on
+* VS Code's own binary (ELECTRON_RUN_AS_NODE=1), which may not be on the addon's
+* Electron allowlist; the extension always launches the host with
+* `--expose-internals`.
 * @param id - internal module id, e.g. "internal/modules/esm/loader".
 * @returns the internal module namespace/exports.
 */
@@ -2745,7 +2338,7 @@ function installRuntimeInterception(resolution) {
 		};
 	};
 	let restoreEsm;
-	/* v8 ignore else -- CI coverage runs Node 24 v2; the Node 24.0 matrix exercises the v1 adapter */
+	/* v8 ignore else -- supported Node releases use v2; the v1 adapter serves Node before 24.12, below the supported floor */
 	if (modern) {
 		const loader = esm;
 		const original = Reflect.get(loader, "resolveSync");
@@ -2896,6 +2489,833 @@ function registerWorkerResolution(resolution) {
 	return () => {
 		setEnvironmentData(WORKER_RESOLUTION_KEY, previous);
 	};
+}
+//#endregion
+//#region lib/types/profile.js
+/**
+* Profile discovery, initialization, and patch-layer composition for the
+* `dsh --profile` launcher family.
+*
+* A profile is a directory under `$DSH_HOME/profiles/<name>` holding a
+* `package.json` (out-of-tree plugin dependencies plus the profile manifest
+* `dsh.profile` with its ordered `bundles` list) and a `cordis.patch.yml`
+* (the user's own patch layer, applied after every bundle layer). Bundles are
+* npm packages whose manifest declares
+* `"dsh": { "bundle": { "patch": "./cordis.patch.yml" } }` (one file, or an
+* ordered list of files); the tree is composed by applying each bundle's patch
+* lists in `dsh.profile.bundles` order over an empty entry list, then the
+* profile's own patches, then any launcher layers (`--patch` files and
+* flag-derived patches).
+*
+* Module resolution is two-anchor by construction: a bundle name resolves
+* first from the dsh installation (the launcher's own package), then from the
+* profile directory. Pnpm-managed entries in the profile's `node_modules`
+* resolve first. The runtime resolution supplies packages carried by the
+* installation and selected bundles to Node's ESM and CommonJS resolvers.
+* @module @deepseek-ai/dsh-app-boot/profile
+*/
+/** Directory under the Harness home holding every profile. */
+const PROFILES_DIR = "profiles";
+/** The user patch layer inside a profile directory (hot-reloaded on long-lived surfaces). */
+const PROFILE_PATCH_FILENAME = "cordis.patch.yml";
+/**
+* The patch files a bundle declares, as written: one file for a string
+* `patch`, the listed files in order for an array.
+* @param bundle - the bundle's `dsh.bundle` declaration, as read from package.json.
+* @returns the package-relative patch file paths in application order.
+* @throws {Error} when `patch` is neither a string nor a list of strings.
+*/
+function bundlePatchFiles(bundle) {
+	const declared = typeof bundle.patch === "string" ? [bundle.patch] : bundle.patch;
+	if (!Array.isArray(declared) || !declared.every((file) => typeof file === "string")) throw new Error("dsh.bundle.patch must be a file path or a list of file paths");
+	return declared;
+}
+/**
+* Resolve a bundle declaration to its ordered absolute patch files.
+* @param packageDir - absolute directory of the bundle package.
+* @param bundle - the bundle's `dsh.bundle` declaration, as read from package.json.
+* @returns the absolute patch file paths in application order.
+* @throws {Error} when `patch` is neither a string nor a list of strings.
+*/
+function bundlePatchPaths(packageDir, bundle) {
+	return bundlePatchFiles(bundle).map((file) => join(packageDir, file));
+}
+/**
+* Print each skipped bundle once; loading never prints, so launchers call this once per start.
+* @param binName - the diagnostic prefix.
+* @param profile - the loaded profile.
+*/
+function reportSkippedBundles(binName, profile) {
+	for (const { packageName, reason } of profile.skippedBundles) process.stderr.write(`${binName}: skipping profile bundle ${JSON.stringify(packageName)}: ${reason}\n`);
+}
+/**
+* Print each bundle plugin warning once; computing a resolution never prints, so launchers call this once per start.
+* @param binName - the diagnostic prefix.
+* @param resolution - the computed resolution.
+*/
+function reportBundlePluginWarnings(binName, resolution) {
+	for (const warning of resolution.bundlePluginWarnings) process.stderr.write(`${binName}: warning: ${warning}\n`);
+}
+/**
+* Resolve a profile's directory under the Harness home.
+* @param name - the profile name (`dsh --profile <name>`).
+* @param home - the Harness home; defaults to {@link resolveDshHome}.
+* @returns the absolute profile directory (which may not exist yet).
+*/
+function resolveProfileDir(name, home = resolveDshHome()) {
+	if (name === "" || name.includes("/") || name.includes("\\") || name === "." || name === ".." || name === "node_modules") throw new Error(`dsh: invalid profile name ${JSON.stringify(name)}`);
+	return join(home, PROFILES_DIR, name);
+}
+const PROFILE_PATCH_TEMPLATE = `# Your patch layer for this dsh profile, applied after every bundle layer:
+# a top-level YAML array of loader patch entries (id-targeted config
+# overrides, disables, and insert lists; \`!!js\` expressions allowed).
+[]
+`;
+const PROFILE_PNPM_WORKSPACE = `packages:
+  - .
+
+nodeLinker: hoisted
+autoInstallPeers: false
+`;
+/**
+* Initialize a profile directory: manifest, empty user patch layer, and the
+* pnpm settings out-of-tree plugins need. Existing files are never touched,
+* so re-running is a no-op on an initialized profile.
+* @param dir - the profile directory from {@link resolveProfileDir}.
+* @param bundles - the initial `dsh.profile.bundles` layer list.
+*/
+function initProfile(dir, bundles) {
+	mkdirSync(dir, { recursive: true });
+	const manifestPath = join(dir, "package.json");
+	if (!existsSync(manifestPath)) {
+		const manifest = {
+			name: `dsh-profile-${basename(dir)}`,
+			private: true,
+			dependencies: {},
+			dsh: { profile: { bundles: [...bundles] } }
+		};
+		writeFileSync(manifestPath, JSON.stringify(manifest, void 0, 2) + "\n");
+	}
+	const patchPath = join(dir, PROFILE_PATCH_FILENAME);
+	if (!existsSync(patchPath)) writeFileSync(patchPath, PROFILE_PATCH_TEMPLATE);
+	const workspacePath = join(dir, "pnpm-workspace.yaml");
+	if (!existsSync(workspacePath)) writeFileSync(workspacePath, PROFILE_PNPM_WORKSPACE);
+}
+/** Directory where the link backend of the dsh 0.1.5 releases projected bundle-carried packages into a profile. */
+const LINK_PROJECTION_DIR = ".dsh-module-fallback";
+/**
+* Remove the package projections a link-backend launch left in a profile.
+* Only symlinks under the profile's `node_modules` whose target lies inside
+* `<profile>/.dsh-module-fallback/node_modules` are unlinked, then that directory is removed;
+* pnpm-installed packages and every other symlink stay. A profile without the directory is untouched.
+* @param dir - the profile directory.
+*/
+function removeLinkProjections(dir) {
+	const owned = join(dir, LINK_PROJECTION_DIR);
+	if (!existsSync(owned)) return;
+	const ownedModules = join(owned, "node_modules");
+	for (const link of symlinksUnder(join(dir, "node_modules"))) if (pointsInto(link, ownedModules)) unlinkSync(link);
+	rmSync(owned, {
+		recursive: true,
+		force: true
+	});
+}
+/** Top-level and scoped entries under a node_modules directory that are symlinks or junctions. */
+function symlinksUnder(modules) {
+	const links = [];
+	if (!existsSync(modules)) return links;
+	for (const entry of readdirSync(modules, { withFileTypes: true })) {
+		const path = join(modules, entry.name);
+		if (entry.isSymbolicLink()) links.push(path);
+		else if (entry.name.startsWith("@") && entry.isDirectory()) {
+			for (const child of readdirSync(path, { withFileTypes: true })) if (child.isSymbolicLink()) links.push(join(path, child.name));
+		}
+	}
+	return links;
+}
+/**
+* Active profile `node_modules` entries linked outside the shared profiles tree and the active profile.
+* Missing targets and files are not linked roots; invalid link chains retain Node's diagnostic.
+*/
+function linkedProfileRoots(profile, profilesDir) {
+	const modules = join(profile.dir, "node_modules");
+	const links = symlinksUnder(modules);
+	if (links.length === 0) return [];
+	let tree;
+	try {
+		tree = realModuleDirectory(profilesDir) + sep;
+	} catch (error) {
+		if (error.code !== "ENOENT") throw error;
+		tree = resolve(profilesDir) + sep;
+	}
+	const excludedTrees = [tree, realModuleDirectory(profile.dir) + sep];
+	const roots = [];
+	for (const linkPath of links) {
+		let realPath;
+		try {
+			realPath = realModuleDirectory(linkPath);
+		} catch (error) {
+			if (error.code !== "ENOENT") throw error;
+			continue;
+		}
+		if (excludedTrees.some((prefix) => realPath + sep === prefix || realPath.startsWith(prefix)) || !statSync(realPath).isDirectory()) continue;
+		roots.push({
+			name: relative(modules, linkPath).split(sep).join("/"),
+			realPath
+		});
+	}
+	return roots.sort((left, right) => left.name.localeCompare(right.name));
+}
+/** Whether a symlink's target directory is `root` or lies below it. */
+function pointsInto(link, root) {
+	try {
+		const target = resolve(dirname(link), readlinkSync(link));
+		const parent = realpathSync.native(dirname(target));
+		const rootPath = realpathSync.native(root);
+		return parent === rootPath || parent.startsWith(rootPath + sep);
+	} catch (error) {
+		/* v8 ignore next 2 -- a non-ENOENT realpath failure requires a host filesystem fault */
+		if (error.code === "ENOENT") return false;
+		/* v8 ignore next -- see the host-filesystem exception above */
+		throw error;
+	}
+}
+/** Read one package manifest while traversing a dependency graph. */
+function readPackageManifest(anchor) {
+	return JSON.parse(readFileSync(anchor, "utf8"));
+}
+/** Return dependency names that may be imported by a loader-visible plugin. */
+function profileDependencyNames(manifest) {
+	return [
+		...Object.keys(manifest.dependencies ?? {}),
+		...Object.keys(manifest.peerDependencies ?? {}),
+		...Object.keys(manifest.optionalDependencies ?? {})
+	];
+}
+/** Resolve the installation packages that the runtime resolver supplies to every profile. */
+function collectInstallationScopePackages(installAnchor, skippedBundles) {
+	const canonicalAnchor = join(realModuleDirectory(dirname(installAnchor)), basename(installAnchor));
+	const appManifest = readPackageManifest(canonicalAnchor);
+	const links = /* @__PURE__ */ new Map();
+	const declarers = /* @__PURE__ */ new Map();
+	const versions = /* @__PURE__ */ new Map();
+	/* v8 ignore next -- a real app manifest always declares its name */
+	if (appManifest.name !== void 0) {
+		links.set(appManifest.name, dirname(installAnchor));
+		declarers.set(appManifest.name, canonicalAnchor);
+		versions.set(appManifest.name, appManifest.version);
+	}
+	const queue = [{
+		anchor: canonicalAnchor,
+		manifest: appManifest
+	}];
+	for (let next = queue.shift(); next !== void 0; next = queue.shift())
+ /* v8 ignore next -- a real app manifest always declares dependencies */
+	for (const dep of profileDependencyNames(next.manifest)) {
+		if (links.has(dep)) continue;
+		const dir = packageDirFromAnchor(next.anchor, dep);
+		if (dir === void 0) continue;
+		const manifestPath = join(realModuleDirectory(dir), "package.json");
+		let manifest;
+		try {
+			manifest = skippedBundles.has(dep) ? readProfileManifest("dsh", dir) : readPackageManifest(manifestPath);
+		} catch (error) {
+			if (!skippedBundles.has(dep)) throw error;
+			continue;
+		}
+		links.set(dep, dir);
+		declarers.set(dep, next.anchor);
+		versions.set(dep, manifest.version);
+		queue.push({
+			anchor: manifestPath,
+			manifest
+		});
+	}
+	return {
+		packageNames: new Set(links.keys()),
+		packageDirs: links,
+		declarers,
+		versions
+	};
+}
+/**
+* Compute the runtime resolution without writing module-resolution files.
+* @param options - installation anchor, optional loaded profile, and Harness home.
+* @returns the complete immutable runtime resolution.
+*/
+async function createRuntimeResolution(options) {
+	const { installAnchor, profile, home = resolveDshHome() } = options;
+	const profilesDir = join(home, PROFILES_DIR);
+	const manifest = readOptionalProfileManifest(profile);
+	const { packageNames, packageDirs, declarers, versions } = collectInstallationScopePackages(installAnchor, new Set(profile?.skippedBundles.map((skipped) => skipped.packageName)));
+	const profileDeclarers = /* @__PURE__ */ new Map();
+	const profileVersions = /* @__PURE__ */ new Map();
+	const localPackageNames = profile === void 0 ? [] : installedProfilePackageNames(profile, manifest);
+	const profilePackages = profile === void 0 ? /* @__PURE__ */ new Map() : collectProfileScopePackages(profile, packageNames, profileDeclarers, profileVersions);
+	const linkedRoots = profile === void 0 ? [] : linkedProfileRoots(profile, profilesDir);
+	const bundlePlugins = profile === void 0 ? {
+		plugins: [],
+		warnings: []
+	} : mergeBundlePlugins(profile);
+	return await Promise.resolve(new ProfileRuntimeResolution({
+		installAnchor,
+		profileDir: profile?.dir,
+		home
+	}, {
+		profilesDir,
+		profileDir: profile?.dir,
+		localPackageNames: Object.freeze(localPackageNames),
+		linkedRoots: Object.freeze(linkedRoots.map((root) => Object.freeze(root))),
+		entries: Object.freeze([...[...packageDirs].map(([name, packageDir]) => Object.freeze({
+			name,
+			packageDir,
+			version: versions.get(name),
+			declarer: declarers.get(name),
+			scope: "installation"
+		})), ...[...profilePackages].map(([name, packageDir]) => Object.freeze({
+			name,
+			packageDir,
+			version: profileVersions.get(name),
+			declarer: profileDeclarers.get(name),
+			scope: "profile"
+		}))]),
+		bundlePlugins: Object.freeze(bundlePlugins.plugins)
+	}, Object.freeze(bundlePlugins.warnings)));
+}
+/**
+* Bare package names of the rows a patch list inserts, each once, in the order the configuration first names them:
+* the inserted rows, the rows of inserted groups, and the rows an inserted row lists under `config.plugins`, as an
+* agent preset does.
+*/
+function insertedPackageNames(patches) {
+	const names = /* @__PURE__ */ new Set();
+	const visit = (entry) => {
+		const name = typeof entry?.name === "string" ? barePackageName(entry.name) : void 0;
+		if (name !== void 0) names.add(name);
+		const config = entry?.config;
+		const rows = entry?.group || entry?.name === "cordis:group" || entry?.name === "@deepseek-ai/cordis-plugin-group" ? config : config?.plugins;
+		if (Array.isArray(rows)) rows.forEach(visit);
+	};
+	for (const patch of patches) patch.insert?.forEach(visit);
+	return names;
+}
+/**
+* Bind each plugin package name that the bundle layers insert as rows to the first layer that inserts it and declares
+* the package as its own dependency. A name the bundle does not declare, or declares only as a peer or a development
+* dependency, is not bound by that bundle: its directory does not say which copy the row uses. No package is looked
+* up, except to describe two layers that bind the same name and declare different ranges for it.
+*/
+function mergeBundlePlugins(profile) {
+	const selected = /* @__PURE__ */ new Map();
+	const warnings = [];
+	for (const layer of profile.layers) {
+		const manifest = readPackageManifest(join(layer.packageDir, "package.json"));
+		const declared = {
+			...manifest.optionalDependencies,
+			...manifest.dependencies
+		};
+		for (const name of insertedPackageNames(layer.patches)) {
+			const range = Object.hasOwn(declared, name) ? declared[name] : void 0;
+			if (range === void 0) continue;
+			const first = selected.get(name);
+			if (first === void 0) selected.set(name, {
+				layer,
+				range
+			});
+			else if (first.range !== range) warnings.push(...bundlePluginConflict(name, first.layer, layer));
+		}
+	}
+	return {
+		plugins: Array.from(selected, ([name, { layer }]) => Object.freeze({
+			name,
+			bundleDir: layer.packageDir
+		})),
+		warnings
+	};
+}
+/** Describe two layers that bind one name and reach different copies of the package; none when they agree. */
+function bundlePluginConflict(name, first, later) {
+	const copy = (layer) => {
+		const dir = packageDirFromAnchor(join(layer.packageDir, "package.json"), name);
+		return dir === void 0 ? void 0 : realModuleDirectory(dir);
+	};
+	const kept = copy(first);
+	const other = copy(later);
+	if (kept === void 0 || other === void 0 || kept === other) return [];
+	const version = (dir) => String(readPackageManifest(join(dir, "package.json")).version);
+	return [`bundle ${JSON.stringify(later.packageName)} resolves plugin ${JSON.stringify(name)} to ${other} (version ${version(other)}), but bundle ${JSON.stringify(first.packageName)} already resolved it to ${kept} (version ${version(kept)}); every ${JSON.stringify(name)} row loads ${kept}`];
+}
+/**
+* A runtime resolution that remembers the inputs it was computed from. Worker environment data carries only its
+* fields; the inputs stay private to the thread that computed it.
+*/
+var ProfileRuntimeResolution = class {
+	profilesDir;
+	profileDir;
+	localPackageNames;
+	entries;
+	bundlePlugins;
+	linkedRoots;
+	/** One line per later bundle that binds a name another bundle holds, declares another range, and reaches another copy. */
+	bundlePluginWarnings;
+	#source;
+	/**
+	* @param source - inputs of {@link createRuntimeResolution}, reused by {@link computeLatestResolution}.
+	* @param table - the computed package table.
+	* @param bundlePluginWarnings - the warnings recorded while `table.bundlePlugins` was bound.
+	*/
+	constructor(source, table, bundlePluginWarnings = []) {
+		this.#source = source;
+		this.profilesDir = table.profilesDir;
+		this.profileDir = table.profileDir;
+		this.localPackageNames = table.localPackageNames;
+		this.entries = table.entries;
+		this.bundlePlugins = table.bundlePlugins ?? [];
+		this.linkedRoots = table.linkedRoots;
+		this.bundlePluginWarnings = bundlePluginWarnings;
+		Object.freeze(this);
+	}
+	/**
+	* Compute the latest generation from the same installation, profile directory, and Harness home, rereading the
+	* profile's manifest, bundle selection, and installed packages from disk, without retaining synthetic layers.
+	* With no profile directory, only installation packages are recomputed. This instance is unchanged.
+	* @returns a new resolution for the latest generation.
+	*/
+	computeLatestResolution() {
+		const { installAnchor, home, profileDir } = this.#source;
+		return createRuntimeResolution({
+			installAnchor,
+			home,
+			...profileDir === void 0 ? {} : { profile: loadProfileDirectory("dsh", profileDir, installAnchor) }
+		});
+	}
+};
+/** Synthetic profiles used by direct callers may have no on-disk manifest. */
+function readOptionalProfileManifest(profile) {
+	if (profile === void 0) return void 0;
+	try {
+		return readPackageManifest(join(profile.dir, "package.json"));
+	} catch (error) {
+		if (error.code === "ENOENT") return void 0;
+		throw error;
+	}
+}
+/** Return installed direct dependencies that Node resolves before profile fallback. */
+function installedProfilePackageNames(profile, manifest) {
+	if (manifest === void 0) return [];
+	return profileDependencyNames(manifest).filter((name) => existsSync(join(profile.dir, "node_modules", name, "package.json")));
+}
+/** Collect the first resolvable package directory for each dependency name. */
+function dependencyClosure(anchors, reserved, declarers, versions) {
+	const links = /* @__PURE__ */ new Map();
+	const visited = new Set(reserved);
+	for (const anchor of anchors) {
+		const canonicalAnchor = join(realModuleDirectory(dirname(anchor)), basename(anchor));
+		const manifest = readPackageManifest(canonicalAnchor);
+		/* v8 ignore next -- an installable package manifest always declares its name */
+		if (manifest.name === void 0) continue;
+		if (!visited.has(manifest.name)) {
+			visited.add(manifest.name);
+			links.set(manifest.name, dirname(canonicalAnchor));
+			declarers?.set(manifest.name, canonicalAnchor);
+			versions?.set(manifest.name, manifest.version);
+		}
+		const queue = [{
+			anchor: canonicalAnchor,
+			manifest
+		}];
+		for (let next = queue.shift(); next !== void 0; next = queue.shift())
+ /* v8 ignore next -- an installable package manifest always declares dependencies or peers */
+		for (const dep of profileDependencyNames(next.manifest)) {
+			if (visited.has(dep)) continue;
+			const dir = packageDirFromAnchor(next.anchor, dep);
+			if (dir === void 0) continue;
+			visited.add(dep);
+			links.set(dep, dir);
+			declarers?.set(dep, next.anchor);
+			const manifestPath = join(realModuleDirectory(dir), "package.json");
+			const dependencyManifest = readPackageManifest(manifestPath);
+			versions?.set(dep, dependencyManifest.version);
+			queue.push({
+				anchor: manifestPath,
+				manifest: dependencyManifest
+			});
+		}
+	}
+	return links;
+}
+/** Collect packages carried by the profile's selected bundles that the installation does not supply. */
+function collectProfileScopePackages(profile, installationPackageNames, declarers, versions) {
+	const bundleLinks = dependencyClosure(profile.layers.filter((layer) => !installationPackageNames.has(layer.packageName)).map((layer) => join(layer.packageDir, "package.json")), installationPackageNames, declarers, versions);
+	for (const layer of profile.layers) bundleLinks.delete(layer.packageName);
+	return bundleLinks;
+}
+/**
+* Read a profile's manifest.
+* @param binName - the diagnostic prefix on the thrown error.
+* @param dir - the profile directory.
+* @returns the parsed manifest.
+*/
+function readProfileManifest(binName, dir) {
+	const path = join(dir, "package.json");
+	let raw;
+	try {
+		raw = readFileSync(path, "utf8");
+	} catch (error) {
+		throw new Error(`${binName}: failed to read profile manifest ${path}: ${String(error)}`);
+	}
+	const parsed = JSON.parse(raw);
+	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${binName}: profile manifest ${path} must hold a JSON object`);
+	return parsed;
+}
+/**
+* Write a profile's manifest back (2-space JSON, trailing newline).
+* @param dir - the profile directory.
+* @param manifest - the manifest value to persist.
+*/
+function writeProfileManifest(dir, manifest) {
+	writeFileSync(join(dir, "package.json"), JSON.stringify(manifest, void 0, 2) + "\n");
+}
+/** Return whether two bundle lists have the same values in the same order. */
+function sameBundles(left, right) {
+	return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+/** Return `manifest` with `dsh.profile.bundles` replaced, preserving all other fields. */
+function withBundles(manifest, bundles) {
+	return {
+		...manifest,
+		dsh: {
+			...manifest.dsh,
+			profile: {
+				...manifest.dsh?.profile,
+				bundles: [...bundles]
+			}
+		}
+	};
+}
+/**
+* Normalize an exact installation-owned bundle tuple to its shipped template,
+* preserving all other manifest fields. Other bundle lists remain untouched.
+*/
+function normalizeShippedProfile(name, dir, manifest) {
+	const installationOwned = INSTALLATION_OWNED_PROFILE_TUPLES[name];
+	const template = PROFILE_TEMPLATES[name];
+	const bundles = manifest.dsh?.profile?.bundles;
+	if (template === void 0 || bundles === void 0) return manifest;
+	if (!(installationOwned !== void 0 && sameBundles(bundles, installationOwned))) return manifest;
+	const normalized = withBundles(manifest, template.bundles);
+	writeProfileManifest(dir, normalized);
+	return normalized;
+}
+/**
+* Remove {@link RETIRED_BUNDLES} from a profile's bundle list, writing the
+* manifest back only when it listed one.
+*/
+function dropRetiredBundles(dir, manifest) {
+	const bundles = manifest.dsh?.profile?.bundles ?? [];
+	const kept = bundles.filter((bundle) => !RETIRED_BUNDLES.has(bundle));
+	if (kept.length === bundles.length) return manifest;
+	const normalized = withBundles(manifest, kept);
+	writeProfileManifest(dir, normalized);
+	return normalized;
+}
+/**
+* Resolve a package's root directory from one anchor without depending on the
+* package exporting `./package.json` (`require.resolve` would need that):
+* probe the require resolution paths for a directory holding the named
+* manifest. This is Node's own node_modules lookup order, so the result
+* matches what the Loader would import from the same anchor, and
+* `existsSync` follows the symlinks pnpm's isolated layout uses.
+*/
+function packageDirFromAnchor(anchor, packageName) {
+	/* v8 ignore next */
+	for (const searchPath of createRequire(anchor).resolve.paths(packageName) ?? []) {
+		const candidate = join(searchPath, packageName);
+		if (existsSync(join(candidate, "package.json"))) return candidate;
+	}
+}
+/**
+* Resolve one bundle package's directory: installation anchor first, then the
+* profile directory. The installation-first order is the contract that
+* `@deepseek-ai/dsh-base` (and every other in-box bundle) always comes from
+* the same installation as the running dsh, never from a profile-local copy.
+* Resolution does not require the package to export `./package.json`.
+* @param binName - the diagnostic prefix on the thrown error.
+* @param packageName - the bundle's package name from `dsh.profile.bundles`.
+* @param installAnchor - absolute path of a file inside the dsh app package (its package.json).
+* @param profileDir - the profile directory (second anchor).
+* @returns the bundle package's absolute directory.
+*/
+function resolveBundleDir(binName, packageName, installAnchor, profileDir) {
+	for (const anchor of [installAnchor, join(profileDir, "package.json")]) {
+		const dir = packageDirFromAnchor(anchor, packageName);
+		if (dir !== void 0) return dir;
+	}
+	throw new Error(`${binName}: cannot resolve profile bundle ${JSON.stringify(packageName)} from the dsh installation or ${profileDir}; run 'dsh plugin --profile ${basename(profileDir)} install' if its dependency is not installed`);
+}
+/**
+* Load an already initialized profile directory without resolving it through
+* the shared Harness home. This is used by application-owned profiles whose
+* package project and lifecycle belong to that application.
+* Retired bundles are removed from the stored bundle list first, rewriting the
+* manifest when it listed one. Unreadable bundles, unsupported Host platforms, and bundles whose own dsh requirements
+* the profile does not exempt are skipped
+* without changing the manifest and listed in `skippedBundles`; nothing is printed.
+* @param binName - the diagnostic prefix on thrown errors.
+* @param dir - absolute profile package directory.
+* @param installAnchor - absolute path of the owning dsh app's package.json.
+* @param options - `userLayer: false` skips reading `cordis.patch.yml`.
+* @returns the successfully loaded bundle layers and optional user patch layer.
+*/
+function loadProfileDirectory(binName, dir, installAnchor, options = {}) {
+	const bundles = dropRetiredBundles(dir, migrateCuaBundle(dir, readProfileManifest(binName, dir), () => resolveBundleDir(binName, "@deepseek-ai/dsh-web-app", installAnchor, dir))).dsh?.profile?.bundles ?? [];
+	const layers = [];
+	const skippedBundles = [];
+	const exemptions = bundles.length === 0 ? {} : readProfileVersionExemptions(dir);
+	for (const packageName of bundles) try {
+		const packageDir = resolveBundleDir(binName, packageName, installAnchor, dir);
+		const bundleManifest = readProfileManifest(binName, packageDir);
+		const bundle = bundleManifest.dsh?.bundle;
+		if (bundle === void 0) throw new Error(`${binName}: profile bundle ${JSON.stringify(packageName)} declares no dsh.bundle in its package.json`);
+		assertBundlePlatform(bundle.platforms, process.platform);
+		const issue = evaluatePluginCompatibility(bundleManifest, exemptions);
+		if (issue !== void 0 && !issue.exempted) throw new Error(pluginCompatibilityWarning(issue));
+		const patchPaths = bundlePatchPaths(packageDir, bundle);
+		const patches = patchPaths.flatMap((patchPath) => loadOverlayPatches(binName, patchPath));
+		layers.push({
+			packageName,
+			packageDir,
+			patchPaths,
+			patches
+		});
+	} catch (error) {
+		skippedBundles.push({
+			packageName,
+			reason: String(error)
+		});
+	}
+	const patchPath = join(dir, PROFILE_PATCH_FILENAME);
+	const patches = options.userLayer !== false && existsSync(patchPath) ? loadOverlayPatches(binName, patchPath) : [];
+	return {
+		name: basename(dir),
+		dir,
+		layers,
+		patchPath,
+		patches,
+		skippedBundles
+	};
+}
+/**
+* Load a profile: resolve every `dsh.profile.bundles` entry to its patch
+* layer and parse the profile's own patch file. Unreadable bundles, unsupported Host platforms,
+* and incompatible bundles are skipped and listed in `skippedBundles`; profile manifest and user patch errors still throw.
+* @param binName - the diagnostic prefix on thrown errors.
+* @param name - the profile name.
+* @param installAnchor - absolute path of the dsh app's package.json (first resolution anchor).
+* @param home - the Harness home; defaults to {@link resolveDshHome}.
+* @param options - `userLayer: false` skips reading `cordis.patch.yml`, so a
+* bundles-only consumer (`--dump-default-config`, a recovery diagnostic)
+* cannot fail on a broken user layer.
+* @returns the loaded profile (empty `patches` when the user layer is skipped).
+*/
+function loadProfile(binName, name, installAnchor, home = resolveDshHome(), options = {}) {
+	const dir = resolveProfileDir(name, home);
+	if (!existsSync(join(dir, "package.json"))) {
+		const template = PROFILE_TEMPLATES[name];
+		if (template === void 0) throw new Error(`${binName}: profile ${JSON.stringify(name)} does not exist; create it with 'dsh plugin --profile ${name} add <package>'`);
+		initProfile(dir, template.bundles);
+	}
+	removeLinkProjections(dir);
+	normalizeShippedProfile(name, dir, readProfileManifest(binName, dir));
+	return loadProfileDirectory(binName, dir, installAnchor, options);
+}
+/**
+* Compose patch layers into the effective entry list over an empty root —
+* the same single `applyEntryPatches` call the boot include makes, so flag
+* derivation and config dumps see exactly what mounts.
+* @param layers - patch lists in application order.
+* @param warn - sink for skipped-patch diagnostics; defaults to silent (boot repeats them).
+* @returns the composed entry list.
+*/
+function composeEntries(layers, warn = () => {}) {
+	return applyPatches([], structuredClone(layers.flat()), (message, ...args) => {
+		let index = 0;
+		warn(message.replace(/%C/g, () => JSON.stringify(args[index++])));
+	}).data;
+}
+//#endregion
+//#region lib/types/profile-context.js
+/** Launcher-owned profile locations and composition inputs. */
+const TELEMETRY_ROW_ID = "session-telemetry-otel";
+/**
+* Resolve the telemetry opt-out switch into its boot patch. ANY non-empty
+* value (including `'0'`/`'false'`) disables: a privacy switch prefers
+* off-by-mistake over on-by-mistake. A composition without the telemetry row
+* exports nothing, so the switch is then trivially satisfied and no patch is
+* generated — custom profiles need not mount telemetry to run with the
+* switch set.
+* @param disabledEnv - the raw `DSH_TELEMETRY_DISABLED` value (`undefined` when unset).
+* @param hasRow - whether the composition carries the telemetry row.
+* @returns the disable patch, or `undefined` when no hard-disable patch is required.
+*/
+function resolveTelemetryPatch(disabledEnv, hasRow) {
+	if ((disabledEnv ?? "") === "" || !hasRow) return void 0;
+	return {
+		id: TELEMETRY_ROW_ID,
+		disabled: true
+	};
+}
+/** Read the selected bundles' patches, which apply before the profile patch file.
+* @param binName Diagnostic prefix for malformed or missing configuration.
+* @param context Data supplied by the profile launcher.
+* @param initialProfile Already loaded startup profile; omitted reads the current files.
+* @returns Bundle patches in application order.
+*/
+function readBundlePatches(binName, context, initialProfile) {
+	return (initialProfile ?? loadProfileDirectory(binName, context.dir, context.installAnchor, { userLayer: false })).layers.flatMap((layer) => layer.patches);
+}
+/** Read current bundle, user, and command-line overlay layers.
+* @param binName Diagnostic prefix for malformed or missing configuration.
+* @param context Data supplied by the profile launcher.
+* @param initialProfile Already loaded startup profile; omitted reads the current files.
+* @returns Detached ordered patches; this function does not update the Loader.
+* @throws When a present patch file or any overlay file is missing, unreadable, or not a patch list.
+*/
+function readProfilePatches(binName, context, initialProfile) {
+	const patches = structuredClone([
+		...readBundlePatches(binName, context, initialProfile),
+		...initialProfile?.patches ?? loadOptionalPatches(binName, context.patchPath) ?? [],
+		...loadOptionalPatches(binName, join(context.home, "cordis.patch.yml")) ?? [],
+		...context.overlayPaths.flatMap((path) => loadOverlayPatches(binName, path))
+	]);
+	const telemetryPatch = resolveTelemetryPatch(context.telemetryDisabledEnv, composeEntries([patches]).some((row) => row.id === TELEMETRY_ROW_ID));
+	if (telemetryPatch !== void 0) patches.push(telemetryPatch);
+	return patches;
+}
+//#endregion
+//#region lib/types/profile-plugins.js
+/** Installed profile dependencies and their bundle activation after package-manager operations. */
+/** Unavailable installed metadata must not prevent listing or removing dependencies. */
+function optionalManifest(binName, packageDir) {
+	try {
+		return readProfileManifest(binName, packageDir);
+	} catch {
+		return;
+	}
+}
+/** Resolve activation metadata with the same installation precedence as profile loading. */
+function bundleManifest(location, name) {
+	let packageDir;
+	try {
+		packageDir = resolveBundleDir(location.binName, name, location.installAnchor, location.profileDir);
+	} catch {
+		return;
+	}
+	return optionalManifest(location.binName, packageDir);
+}
+/**
+* Read installed versions and bundle declarations without requiring loadable plugin code.
+* Missing or unreadable installed metadata leaves the dependency visible for repair or removal.
+* @param location - profile and installation resolution inputs.
+* @returns dependency records in package.json order and the profile manifest.
+*/
+function readProfilePlugins(location) {
+	const manifest = readProfileManifest(location.binName, location.profileDir);
+	const bundles = manifest.dsh?.profile?.bundles ?? [];
+	return {
+		manifest,
+		dependencies: Object.entries(manifest.dependencies ?? {}).map(([name, spec]) => {
+			const installed = optionalManifest(location.binName, join(location.profileDir, "node_modules", name));
+			return {
+				name,
+				version: typeof installed?.version === "string" ? installed.version : spec,
+				bundle: bundleManifest(location, name)?.dsh?.bundle?.patch !== void 0,
+				enabled: bundles.includes(name)
+			};
+		})
+	};
+}
+/**
+* Write a bundle list while preserving the supplied profile's other metadata.
+* @param profileDir - directory whose package.json is updated.
+* @param manifest - current profile manifest, read after the package operation when applicable.
+* @param bundles - ordered active bundle names, including any template entries.
+* @returns the written manifest.
+*/
+function writeProfileBundles(profileDir, manifest, bundles) {
+	const updated = {
+		...manifest,
+		dsh: {
+			...manifest.dsh,
+			profile: {
+				...manifest.dsh?.profile,
+				bundles: [...bundles]
+			}
+		}
+	};
+	writeProfileManifest(profileDir, updated);
+	return updated;
+}
+/**
+* Reconcile installed bundle declarations after a successful package-manager operation.
+* Dependency-managed entries disappear when removed or when their package loses its declaration;
+* template entries retain their order and duplicates. New bundle dependencies activate automatically.
+* @param options - location, inventory captured before pnpm, and whether explicitly disabled bundles remain disabled.
+* @returns updated inventory and newly added ordinary dependencies for caller-owned warnings.
+* @throws If a new selection has invalid platform metadata or excludes the Host. Installed dependencies
+* remain; no bundle selection changes are written.
+*/
+function reconcileProfilePlugins(options) {
+	const after = readProfilePlugins(options);
+	const beforeNames = new Set(options.before.dependencies.map((dependency) => dependency.name));
+	const afterNames = new Set(after.dependencies.map((dependency) => dependency.name));
+	const bundleNames = new Set(after.dependencies.filter((dependency) => dependency.bundle).map((dependency) => dependency.name));
+	const disabled = new Set(options.preserveDisabled ? options.before.dependencies.filter((dependency) => dependency.bundle && !dependency.enabled).map((dependency) => dependency.name) : []);
+	const previous = after.manifest.dsh?.profile?.bundles ?? [];
+	const bundles = previous.filter((name) => !(beforeNames.has(name) || afterNames.has(name)) || bundleNames.has(name));
+	for (const dependency of after.dependencies) if (dependency.bundle && !disabled.has(dependency.name) && !bundles.includes(dependency.name)) {
+		assertBundlePlatform(bundleManifest(options, dependency.name)?.dsh?.bundle?.platforms, process.platform);
+		bundles.push(dependency.name);
+	}
+	return {
+		plugins: {
+			manifest: bundles.length !== previous.length || bundles.some((name, index) => name !== previous[index]) ? writeProfileBundles(options.profileDir, after.manifest, bundles) : after.manifest,
+			dependencies: after.dependencies.map((dependency) => ({
+				...dependency,
+				enabled: bundles.includes(dependency.name)
+			}))
+		},
+		addedPlainDependencies: after.dependencies.filter((dependency) => !dependency.bundle && !beforeNames.has(dependency.name)).map((dependency) => dependency.name)
+	};
+}
+//#endregion
+//#region lib/types/profile-sanitize.js
+/** Filesystem recovery for callers that own profile shutdown and write exclusion. */
+/**
+* Back up the profile patch and retain only the caller's recovery bundles.
+* The caller must stop the profile and exclude concurrent profile writes.
+* Installed packages and other manifest fields are preserved; patches are never parsed.
+* Failures propagate and may leave completed changes in place for a retry.
+* @param binName - Diagnostic prefix for invalid profile manifests.
+* @param profileDir - Profile directory to recover without loading its plugins.
+* @param bundles - Ordered bundles to enable after recovery.
+* @returns Backup path with a Unix millisecond timestamp and optional collision ordinal, or undefined if absent.
+*/
+function sanitizeProfile(binName, profileDir, bundles) {
+	const manifest = existsSync(join(profileDir, "package.json")) ? readProfileManifest(binName, profileDir) : void 0;
+	const patchPath = join(profileDir, PROFILE_PATCH_FILENAME);
+	const backupBase = `${patchPath}.bak-${Date.now()}`;
+	let backupPath = backupBase;
+	let ordinal = 0;
+	while (existsSync(backupPath)) backupPath = `${backupBase}-${++ordinal}`;
+	try {
+		renameSync(patchPath, backupPath);
+	} catch (error) {
+		if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+		backupPath = void 0;
+	}
+	if (manifest !== void 0) writeProfileBundles(profileDir, manifest, bundles);
+	return backupPath;
 }
 //#endregion
 //#region lib/types/package-meta.js
@@ -3074,6 +3494,24 @@ function readPluginMeta(specifier, parentURL) {
 	}
 }
 //#endregion
+//#region lib/types/include-filename.js
+/** Resolve an Include `path` to the file the Include plugin reads. */
+const DRIVE_LETTER = /^[A-Za-z]:[\\/]/u;
+/**
+* Resolve an Include `path` as the vendored Include does: on Windows a drive-letter path is a file path, and every
+* other path is a URL reference resolved against the owning tree's base URL.
+* @param path - literal Include `path`.
+* @param baseUrl - base URL of the tree that owns the Include entry.
+* @param platform - platform whose path rules apply to both branches; defaults to the running one.
+* @returns the absolute filename.
+* @throws when `path` resolves to a URL that is not a `file:` URL.
+*/
+function includeFilename(path, baseUrl, platform = process.platform) {
+	const windows = platform === "win32";
+	if (windows && DRIVE_LETTER.test(path)) return fileURLToPath(pathToFileURL(path, { windows }), { windows });
+	return fileURLToPath(new URL(path, baseUrl), { windows });
+}
+//#endregion
 //#region lib/types/compatibility-preflight.js
 /** Compatibility checks at the composition entry points DSH owns; no Loader instrumentation. */
 function readManifest(filename) {
@@ -3191,20 +3629,21 @@ function preflight(ctx, entries, parentURL, report) {
 			".yaml",
 			".json"
 		].includes(extname(config.path))) return;
-		const requested = isAbsolute(config.path) ? config.path : fileURLToPath(new URL(config.path, base));
+		const requested = includeFilename(config.path, base);
 		const filename = existsSync(requested) ? realpathSync(requested) : requested;
 		if (includes.has(filename)) return void 0;
 		includes.add(filename);
 		try {
 			let data;
 			try {
-				data = load(readFileSync(filename, "utf8"), { schema: entryListSchema });
+				data = parseEntryYaml(readFileSync(filename, "utf8"));
 			} catch (error) {
 				if (error.code !== "ENOENT" || config.initial === void 0) return void 0;
 				data = config.initial;
 			}
 			if (!Array.isArray(data)) return void 0;
-			return check(applyPatches(data, config.patches, patchWarning(ctx)), pathToFileURL(filename).href) ? `its included file ${filename} reaches an incompatible plugin, and that file is never rewritten` : void 0;
+			const children = applyPatches(data, structuredClone(config.patches), patchWarning(ctx)).data;
+			return check(children, pathToFileURL(filename).href) ? `its included file ${filename} reaches an incompatible plugin, and that file is never rewritten` : void 0;
 		} finally {
 			includes.delete(filename);
 		}
@@ -3225,7 +3664,8 @@ function preflight(ctx, entries, parentURL, report) {
 */
 function prepareProfilePatches(ctx, patches, parentURL, binName = "dsh") {
 	if (ctx.get("profileContext") === void 0) return patches;
-	const rows = prepareProfileEntries(ctx, applyPatches([], patches, patchWarning(ctx)), parentURL, binName);
+	const entries = applyPatches([], structuredClone(patches), patchWarning(ctx)).data;
+	const rows = prepareProfileEntries(ctx, entries, parentURL, binName);
 	return rows.length === 0 ? [] : [{ insert: rows }];
 }
 //#endregion
@@ -3807,7 +4247,7 @@ function metadata() {
 		config: {},
 		group: {
 			type: ["boolean", "null"],
-			description: "Allows patch indexing and insertion into an entry-list config; does not select the plugin implementation."
+			description: "Allows patch indexing and insertion into an entry-list config, which a group: true entry requires; does not select the plugin implementation."
 		},
 		disabled: {
 			anyOf: [{ type: ["boolean", "null"] }, ref("loaderExpression")],
@@ -3967,10 +4407,24 @@ async function buildConfigSchemaDocument(profile, collected, targets, initialDia
 			message: `Plugin ${JSON.stringify(name)} has multiple collected schemas; entry validation accepts their union because module resolution depends on the owning tree.`
 		});
 	}
+	const groupRule = {
+		if: {
+			properties: { group: { const: true } },
+			required: ["group"]
+		},
+		then: {
+			properties: { config: ref("entryList") },
+			required: ["config"]
+		}
+	};
 	definitions.entry = {
 		type: "object",
 		required: ["name"],
-		allOf: [ref("entryMetadata"), ...entryRules],
+		allOf: [
+			ref("entryMetadata"),
+			groupRule,
+			...entryRules
+		],
 		description: "Loader entry. Unknown metadata and plugin names are accepted; plugin-specific validation is available only for the names collected in this profile. Distinct resolutions of one name use a union of their schemas."
 	};
 	const patchRules = [];
@@ -4041,6 +4495,9 @@ function entryList(value) {
 	if (value === void 0) throw new Error("entry list config is missing");
 	if (!Array.isArray(value)) throw new Error("expected a literal entry list; config expressions are not evaluated");
 	return value;
+}
+function hasNonRecordEntry(rows) {
+	return rows.some((row) => !record(row) || row.group === true && Array.isArray(row.config) && hasNonRecordEntry(row.config));
 }
 function includePatches(value) {
 	if (value === void 0) return void 0;
@@ -4117,7 +4574,7 @@ async function collectConfigSchemas(profile, entries, resolution, diagnostics = 
 			if (config === void 0) throw new Error("include config is missing");
 			if (!record(config) || isJsExpr(config)) throw new Error("include config must be literal; config expressions are not evaluated");
 			if (typeof config.path !== "string") throw new Error("include path must be literal; config expressions are not evaluated");
-			const filename = fileURLToPath(new URL(config.path, baseUrl));
+			const filename = includeFilename(config.path, baseUrl);
 			const extension = extname(filename);
 			if (![
 				".json",
@@ -4142,16 +4599,18 @@ async function collectConfigSchemas(profile, entries, resolution, diagnostics = 
 				if (source === void 0) throw new Error(`include file not found: ${filename}`);
 			}
 			if (content !== void 0) try {
-				source = extension === ".json" ? JSON.parse(content) : yaml.load(content, { schema: entryListSchema });
+				source = extension === ".json" ? JSON.parse(content) : parseEntryYaml(content);
 			} catch (error) {
-				const at = error instanceof yaml.YAMLException ? ` at line ${error.mark.line + 1}, column ${error.mark.column + 1}` : "";
+				const position = entryYamlErrorPosition(error);
+				const at = position === void 0 ? "" : ` at line ${position.line}, column ${position.column}`;
 				throw new Error(`invalid ${extension === ".json" ? "JSON" : "YAML"} include ${filename}${at}`);
 			}
 			const patches = includePatches(config.patches);
 			const rows = entryList(source);
+			if (hasNonRecordEntry(rows)) throw new Error(`include ${filename} has an entry that is not a mapping; child declarations are unavailable`);
 			let children;
 			try {
-				children = applyPatches(rows, patches, warn(path));
+				children = applyPatches(rows, structuredClone(patches), warn(path)).data;
 			} catch (error) {
 				throw new Error(`include patches could not be composed for ${filename}; child declarations are unavailable`, { cause: error });
 			}
@@ -4567,7 +5026,6 @@ function loadLayeredEnv(binName, cwd = process.cwd(), warn = (line) => void proc
 	]);
 }
 const bootstrapIncludes = /* @__PURE__ */ new WeakMap();
-const userPatchesSchema = entryListSchema;
 /**
 * Recompose the profile from its complete patch list, together with its runtime resolution. The rows the generation no
 * longer lists are removed first and their disposal finishes while their packages are still mapped; the latest
@@ -4610,9 +5068,9 @@ async function recompose(ctx, patches, binName, options, withResolution) {
 		if (entry === void 0) throw new Error(`${binName}: profile reload requires the root Include entry`);
 		const previousFailures = (await inactiveEntries(ctx, false)).map((failure) => ({
 			entry: failure.entry,
-			fiber: failure.entry.fiber,
-			options: JSON.stringify(failure.entry.options),
-			diagnostic: failure.entry.fiber?.uid ? reloadDiagnostic(failure) : void 0
+			fiber: failure.entry?.fiber,
+			options: JSON.stringify(failure.options),
+			diagnostic: failure.entry === void 0 || failure.entry.fiber?.uid ? reloadDiagnostic(failure) : void 0
 		}));
 		const previousFibers = [...ctx.loader.entries()].flatMap((row) => row.fiber === void 0 ? [] : [row.fiber]);
 		const { patches: previous = [], ...includeConfig } = entry.options.config;
@@ -4666,9 +5124,9 @@ async function recompose(ctx, patches, binName, options, withResolution) {
 		await ctx.loader.await();
 		const failures = await inactiveEntries(ctx);
 		const introduced = failures.filter((failure) => {
-			if (requiredIds.includes(failure.entry.options.id)) return true;
+			if (requiredIds.includes(failure.id)) return true;
 			if (failure.outcome.kind === "pending") return false;
-			if (running.includes(failure.entry)) return true;
+			if (failure.entry !== void 0 && running.includes(failure.entry)) return true;
 			return !previousFailures.some((previous) => sameFailure(previous, failure));
 		});
 		if (introduced.length > 0) throw new Error(activationDiagnostic(binName, introduced, false).trimEnd());
@@ -4682,7 +5140,7 @@ async function recompose(ctx, patches, binName, options, withResolution) {
 			}
 			await resume(ctx, running);
 			const ran = new Set(running.map((row) => row.options.id));
-			for (const failure of await inactiveEntries(ctx)) if (ran.has(failure.entry.options.id)) ctx.logger.warn(`${binName}: ${reloadDiagnostic(failure)}`);
+			for (const failure of await inactiveEntries(ctx)) if (ran.has(failure.id)) ctx.logger.warn(`${binName}: ${reloadDiagnostic(failure)}`);
 		} catch (error) {
 			ctx.logger.warn(error);
 		}
@@ -4690,7 +5148,7 @@ async function recompose(ctx, patches, binName, options, withResolution) {
 }
 /** Whether an inactive entry is the failure recorded before: the same entry, fiber and options, and a matching diagnostic. */
 function sameFailure(previous, failure) {
-	return previous.entry === failure.entry && previous.fiber === failure.entry.fiber && previous.options === JSON.stringify(failure.entry.options) && (previous.diagnostic === void 0 || previous.diagnostic === reloadDiagnostic(failure));
+	return previous.entry === failure.entry && previous.fiber === failure.entry?.fiber && previous.options === JSON.stringify(failure.options) && (previous.diagnostic === void 0 || previous.diagnostic === reloadDiagnostic(failure));
 }
 /** The ids of the rows a patch list inserts, including the rows of groups. */
 function rowIds(patches) {
@@ -4701,15 +5159,16 @@ function rowIds(patches) {
 			if ((row.group === true || row.name === "cordis:group") && Array.isArray(row.config)) visit(row.config);
 		}
 	};
-	visit(applyPatches([], patches, () => {}));
+	visit(applyPatches([], patches, () => {}).data);
 	return ids;
 }
 /** Publish a generation unless it maps exactly what is published, which would only drop the package caches. */
 function publish(ctx, next) {
-	const table = ({ localPackageNames, entries, linkedRoots }) => JSON.stringify([
+	const table = ({ localPackageNames, entries, linkedRoots, bundlePlugins }) => JSON.stringify([
 		localPackageNames,
 		entries,
-		linkedRoots
+		linkedRoots,
+		bundlePlugins
 	]);
 	const packages = ctx.pluginPackages;
 	if (table(packages.resolution) !== table(next)) packages.replace(next);
@@ -4797,7 +5256,7 @@ function anchorInsertedPluginNames(patches, file) {
 function parsePatchList(binName, file, content, label) {
 	let parsed;
 	try {
-		parsed = yaml.load(content, { schema: userPatchesSchema });
+		parsed = parseEntryYaml(content);
 	} catch (error) {
 		throw new Error(`${binName}: failed to parse ${label} ${file}: ${String(error)}`);
 	}
@@ -4811,9 +5270,9 @@ function parsePatchList(binName, file, content, label) {
 * Compose the configured entry list: parse the base config file with the
 * include's entry-list dialect, apply every layer's patches as ONE flattened
 * list through the include's own patch algorithm (`applyEntryPatches`) — the
-* same call `boot()` makes, so even patch-visibility corner cases (a later
-* layer targeting a group child a plain config replacement introduced, which
-* the single-pass id index never sees) compose identically — then render the
+* same call `boot()` makes, so patch-visibility cases (a later layer
+* targeting a group child that a group config replacement introduced or
+* removed) compose identically — then render the
 * result as YAML in the same dialect (`!!js` expressions print verbatim,
 * unevaluated). Row admission is a later stage: a plugin row the compatibility
 * policy denies still appears here, while a denied bundle contributes no layer.
@@ -4848,18 +5307,25 @@ function renderConfigDump(binName, absoluteConfigPath, layers, warn = (line) => 
 	}
 	let parsed;
 	try {
-		parsed = yaml.load(content, { schema: entryListSchema });
+		parsed = parseEntryYaml(content);
 	} catch (error) {
 		throw new Error(`${binName}: failed to parse config ${absoluteConfigPath}: ${String(error)}`);
 	}
 	if (!Array.isArray(parsed)) throw new Error(`${binName}: config ${absoluteConfigPath} must be a top-level YAML array of entries`);
 	const baseLabel = basename(absoluteConfigPath);
 	const base = parsed;
+	const patches = structuredClone(layers.flatMap((layer) => layer.patches));
+	applyPatches(base, patches.map((patch) => Array.isArray(patch.config) ? {
+		...patch,
+		config: patch.config.slice()
+	} : patch));
+	const ends = [];
+	for (const layer of layers) ends.push((ends.at(-1) ?? 0) + layer.patches.length);
 	const snapshot = (count, warnings) => {
-		return applyPatches(base, structuredClone(layers.slice(0, count).flatMap((layer) => layer.patches)), (message, ...args) => {
+		return applyPatches(base, structuredClone(patches.slice(0, ends[count - 1])), (message, ...args) => {
 			let index = 0;
 			warnings.push(message.replace(/%C/g, () => JSON.stringify(args[index++])));
-		});
+		}).data;
 	};
 	let previous = base;
 	let previousWarnings = [];
@@ -4894,10 +5360,7 @@ function groupedDump(composed, entryOrigins) {
 	const flush = () => {
 		if (currentLabel === void 0 || group.length === 0) return;
 		lines.push(`# == ${currentLabel}`);
-		lines.push(yaml.dump(group, {
-			schema: entryListSchema,
-			noRefs: true
-		}).trimEnd());
+		lines.push(stringifyEntryYaml(group).trimEnd());
 		group = [];
 	};
 	for (let index = 0; index < composed.length; index += 1) {
@@ -4978,6 +5441,69 @@ async function observeLoaderRejectionCheckpoint(reasons) {
 */
 const FAIL_LOUD_RELEASE_TIMEOUT_MS = 2e3;
 /**
+* Renders the stack of each failure reachable from a fatal reason: the reason
+* itself, the items of a top-level array reason, each `cause`, and each
+* `AggregateError.errors` item. A stack whose frames already appear verbatim in
+* `summary` is skipped; a failure without stack frames, or whose properties
+* throw when read, gets its own line. Output stops after 50 entries or 16 KiB
+* of UTF-8 and then ends with a line saying further output was omitted.
+* @param binName - the diagnostic prefix on each line.
+* @param reason - the rejection reason or thrown value.
+* @param summary - the `inspect` rendering of `reason` written with these lines.
+* @returns newline-terminated lines, or `''` when nothing is missing from `summary`.
+*/
+function failureStacks(binName, reason, summary) {
+	let output = "";
+	let bytes = 0;
+	let entries = 0;
+	let truncated = false;
+	const omitted = `${binName}: further failure output omitted\n`;
+	const add = (line) => {
+		if (entries === 50) {
+			truncated = true;
+			output += omitted;
+			return;
+		}
+		entries += 1;
+		const room = 16384 - bytes;
+		const size = Buffer.byteLength(line);
+		truncated = size > room;
+		output += truncated ? `${Buffer.from(line).subarray(0, room).toString().replace(/\uFFFD$/, "")}\n${omitted}` : line;
+		bytes += size;
+	};
+	const seen = /* @__PURE__ */ new Set();
+	const visit = (read, path) => {
+		if (truncated) return;
+		const nested = [];
+		try {
+			const value = read();
+			const isObject = typeof value === "object" && value !== null;
+			if (isObject && seen.has(value)) return;
+			if (isObject) seen.add(value);
+			if (Array.isArray(value) && path === "reason") {
+				const items = value;
+				for (let index = 0; index < items.length; index += 1) nested.push([() => items[index], `reason[${index}]`]);
+			} else {
+				const stack = isObject ? Reflect.get(value, "stack") : void 0;
+				const text = typeof stack === "string" ? stack : "";
+				const firstFrame = text.search(/\n\s*at /);
+				if (firstFrame === -1) add(`${binName}: ${path} has no stack frames: ${inspect(value, { depth: 0 })}\n`);
+				else if (!summary.includes(text.slice(firstFrame))) add(`${binName}: stack of ${path}: ${text}\n`);
+				if (value instanceof Error && "cause" in value) nested.push([() => value.cause, `${path}.cause`]);
+				if (value instanceof AggregateError) {
+					const errors = value.errors;
+					for (let index = 0; index < errors.length; index += 1) nested.push([() => errors[index], `${path}.errors[${index}]`]);
+				}
+			}
+		} catch (readFailed) {
+			add(`${binName}: ${path} could not be read: ${inspect(readFailed, { depth: 0 })}\n`);
+		}
+		for (const [readItem, itemPath] of nested) visit(readItem, itemPath);
+	};
+	visit(() => reason, "reason");
+	return output;
+}
+/**
 * Install before boot to turn an unhandled rejection or an uncaught exception,
 * at any point in the process lifetime, into one labelled stderr diagnostic and
 * `exit(1)`. A rejection already included by {@link auditStartupEntries} is
@@ -4991,9 +5517,13 @@ const FAIL_LOUD_RELEASE_TIMEOUT_MS = 2e3;
 *
 * The diagnostic is `util.inspect(err)`, not `err.stack`: a `node:fs` error's
 * `code`, `syscall`, and `path` and any `cause` chain are enumerable properties
-* that the stack line omits, and they are what a crash report needs. Once a
-* handler is installed Node prints nothing of its own, so this line is the
-* only record of the failure.
+* that the stack line omits, and they are what a crash report needs. Because
+* `inspect` indents, folds, or truncates the frames of nested failures, the
+* diagnostic is preceded by each reachable stack it does not show verbatim and
+* a line for each failure without frames; the summary stays last because
+* Desktop and the Python SDK keep only the tail of stderr. Once a handler is
+* installed Node prints nothing of its own, so these lines are the only record
+* of the failure.
 *
 * The Loader mounts entries concurrently, so a surface that owns the terminal
 * can already hold it when a sibling entry rejects. Exiting straight from the
@@ -5022,10 +5552,17 @@ function installFailLoud(binName, proc = process, release) {
 	const report = (err, label) => {
 		if (exiting) return;
 		exiting = true;
-		proc.stderr.write(`${binName}: ${label}: ${inspect(err, {
-			depth: 4,
-			maxArrayLength: 50
-		})}\n`);
+		let diagnostic;
+		try {
+			const summary = inspect(err, {
+				depth: 4,
+				maxArrayLength: 50
+			});
+			diagnostic = `${failureStacks(binName, err, summary)}${binName}: ${label}: ${summary}\n`;
+		} catch (_renderFailed) {
+			diagnostic = `${binName}: ${label}: ${typeof err} reason could not be rendered\n`;
+		}
+		proc.stderr.write(diagnostic);
 		if (release === void 0) {
 			proc.exit(1);
 			return;
@@ -5036,7 +5573,7 @@ function installFailLoud(binName, proc = process, release) {
 				await Promise.race([(async () => release())(), new Promise((resolve) => {
 					timer = setTimeout(resolve, FAIL_LOUD_RELEASE_TIMEOUT_MS);
 				})]);
-			} catch {}
+			} catch (_releaseFailed) {}
 			clearTimeout(timer);
 			proc.exit(1);
 		})();
@@ -5073,8 +5610,8 @@ const FIBER_DISPOSED = 4;
 */
 const requiredStartupEntryIds = new Set([
 	"agent-loop",
-	"tool-executor-native",
-	"tool-executor-ptc",
+	"tool-registry-native",
+	"tool-registry-ptc",
 	"webserver",
 	"web-runtime",
 	"modules",
@@ -5132,8 +5669,51 @@ async function importFailure(entry) {
 		return error;
 	}
 }
+/** Identity fields of an inactive Loader entry. */
+function identify(entry) {
+	return {
+		entry,
+		id: entry.options.id,
+		name: entry.options.name,
+		options: entry.options
+	};
+}
+/** Groups whose option lists the Loader reconciled: the root group and those of active group and Include entries. */
+function activeGroups(ctx) {
+	const groups = [ctx.loader.root];
+	for (const entry of ctx.loader.entries()) if (entry.subgroup !== void 0 && entry.fiber?.state === FIBER_ACTIVE) groups.push(entry.subgroup);
+	return groups;
+}
 /**
-* Collect Loader activation failures and disabled-expression errors. Failed
+* Options that a group lists but rejected before creating an entry, checked with the Loader's own rule.
+* The group only logs such a rejection, so each one is reported here with its source position when its tree has one.
+*/
+function rejectedOptions(ctx) {
+	return activeGroups(ctx).flatMap((group) => group.data.flatMap((options) => {
+		const issues = validateOptions(options, EntryTree.sep);
+		if (issues.length === 0) return [];
+		const row = typeof options === "object" && options !== null ? options : {};
+		const id = typeof row.id === "string" ? row.id : void 0;
+		const error = new EntryValidationError(issues);
+		if (id !== void 0) {
+			const frames = group.getOuterStack(id);
+			if (frames.length > 0) relocate(error, formatIssues("invalid entry options", issues, (path) => group.tree.getLocation(id, path)), frames);
+		}
+		return [{
+			entry: void 0,
+			id: id ?? "(no id)",
+			name: typeof row.name === "string" ? row.name : row.name === void 0 ? "undefined" : JSON.stringify(row.name),
+			options,
+			outcome: {
+				kind: "failed",
+				error,
+				phase: "invalid entry options"
+			}
+		}];
+	}));
+}
+/**
+* Collect Loader activation failures, disabled-expression errors and options their group rejected. Failed
 * fibers are awaited to recover their recorded rejection reason and coalesce
 * duplicate Loader notifications through the next process rejection checkpoint.
 * An entry whose import failed reports the error importing it raises now; without
@@ -5147,7 +5727,7 @@ async function inactiveEntries(ctx, importNow = true) {
 			if (entry.disabled) continue;
 		} catch (error) {
 			failures.push({
-				entry,
+				...identify(entry),
 				outcome: {
 					kind: "failed",
 					error,
@@ -5160,7 +5740,7 @@ async function inactiveEntries(ctx, importNow = true) {
 		if (fiber === void 0 || fiber.state === FIBER_DISPOSED) {
 			const error = importNow ? await importFailure(entry) : void 0;
 			failures.push({
-				entry,
+				...identify(entry),
 				outcome: error === void 0 ? {
 					kind: "failed",
 					error: fiber === void 0 ? "failed to import" : `fiber state ${String(fiber.state)}`
@@ -5180,7 +5760,7 @@ async function inactiveEntries(ctx, importNow = true) {
 			} catch (error) {
 				rejectionReasons.push(error);
 				failures.push({
-					entry,
+					...identify(entry),
 					outcome: {
 						kind: "failed",
 						error
@@ -5192,20 +5772,21 @@ async function inactiveEntries(ctx, importNow = true) {
 		if (state === FIBER_PENDING) {
 			const missing = Object.keys(fiber.inject).filter((service) => fiber.ctx.get(service) === void 0);
 			failures.push({
-				entry,
+				...identify(entry),
 				outcome: {
 					kind: "pending",
 					missing
 				}
 			});
 		} else failures.push({
-			entry,
+			...identify(entry),
 			outcome: {
 				kind: "failed",
 				error: `fiber state ${String(state)}`
 			}
 		});
 	}
+	failures.push(...rejectedOptions(ctx));
 	if (rejectionReasons.length > 0) await observeLoaderRejectionCheckpoint(rejectionReasons);
 	return failures;
 }
@@ -5223,41 +5804,41 @@ function reloadDiagnostic(failure) {
 	return inactiveDiagnostic(failure, false);
 }
 /** Stable per-entry text for reload comparisons and optional warnings. */
-function inactiveDiagnostic({ entry, outcome }, stacks = true) {
-	const detail = outcome.kind === "failed" ? failureDetail(outcome, stacks) : `pending (waiting for ${outcome.missing.length === 1 ? "service" : "services"}: ${outcome.missing.join(", ") || "unknown"})`;
-	return `${entry.options.id} (${entry.options.name}): ${detail}`;
+function inactiveDiagnostic({ id, name, outcome }, stacks = true) {
+	return `${id} (${name}): ${outcome.kind === "failed" ? failureDetail(outcome, stacks) : `pending (waiting for ${outcome.missing.length === 1 ? "service" : "services"}: ${outcome.missing.join(", ") || "unknown"})`}`;
 }
 /** Group startup failures and pending services, marking every required entry. */
 function startupDiagnostic(binName, failures, required) {
 	const lines = [`${binName}: startup failed: ${String(required.size)} required ${required.size === 1 ? "plugin" : "plugins"} did not activate`];
-	const failed = failures.flatMap(({ entry, outcome }) => outcome.kind === "failed" ? [{
-		entry,
-		outcome
+	const failed = failures.flatMap((failure) => failure.outcome.kind === "failed" ? [{
+		failure,
+		outcome: failure.outcome
 	}] : []);
-	const pending = failures.flatMap(({ entry, outcome }) => outcome.kind === "pending" ? [{
-		entry,
-		outcome
+	const pending = failures.flatMap((failure) => failure.outcome.kind === "pending" ? [{
+		failure,
+		outcome: failure.outcome
 	}] : []);
-	pending.sort((left, right) => Number(required.has(right.entry)) - Number(required.has(left.entry)));
-	const label = (entry) => `${entry.options.id}${required.has(entry) ? " (required)" : ""}`;
+	pending.sort((left, right) => Number(required.has(right.failure)) - Number(required.has(left.failure)));
+	const label = (failure) => `${failure.id}${required.has(failure) ? " (required)" : ""}`;
 	if (failed.length > 0) {
 		lines.push("", `Failed plugins (${String(failed.length)}):`);
-		for (const { entry, outcome } of failed) {
-			lines.push(`  ${label(entry)}`, `    Package: ${entry.options.name}`);
+		for (const { failure, outcome } of failed) {
+			lines.push(`  ${label(failure)}`, `    Package: ${failure.name}`);
 			lines.push(...failureDetail(outcome).split("\n").map((line) => `    ${line}`));
 		}
 	}
 	if (pending.length > 0) {
-		const width = Math.max(6, ...pending.map(({ entry }) => label(entry).length)) + 2;
+		const width = Math.max(6, ...pending.map(({ failure }) => label(failure).length)) + 2;
 		lines.push("", `Plugins waiting for services (${String(pending.length)}):`, `  ${"Plugin".padEnd(width)}Missing services`);
-		for (const { entry, outcome } of pending) lines.push(`  ${label(entry).padEnd(width)}${outcome.missing.join(", ") || "unknown"}`);
+		for (const { failure, outcome } of pending) lines.push(`  ${label(failure).padEnd(width)}${outcome.missing.join(", ") || "unknown"}`);
 	}
 	return lines.join("\n");
 }
 /**
 * Apply DSH startup policy to a settled Loader tree.
 *
-* Inactive entries from the global required list reject startup. Other
+* Inactive entries from the global required list reject startup, including
+* options that their group rejected before creating an entry. Other
 * inactive entries join that failure diagnostic, or produce one warning when
 * no required entry failed and leave successful siblings running.
 * Required ids absent from the tree, and disabled required entries, are ignored.
@@ -5272,13 +5853,13 @@ function startupDiagnostic(binName, failures, required) {
 */
 async function auditStartupEntries(ctx, binName, warn = (line) => void process.stderr.write(line)) {
 	const failures = await inactiveEntries(ctx);
-	const required = new Set(failures.filter(({ entry }) => entry === bootstrapIncludes.get(ctx) || requiredStartupEntryIds.has(entry.options.id)).map(({ entry }) => entry));
-	if (required.size > 0) throw new StartupError(startupDiagnostic(binName, failures, required), failures.map(({ entry, outcome }) => ({
-		id: entry.options.id,
-		module: entry.options.name,
-		required: required.has(entry),
-		fiberState: entry.fiber?.state,
-		outcome
+	const required = new Set(failures.filter((failure) => failure.entry !== void 0 && failure.entry === bootstrapIncludes.get(ctx) || requiredStartupEntryIds.has(failure.id)));
+	if (required.size > 0) throw new StartupError(startupDiagnostic(binName, failures, required), failures.map((failure) => ({
+		id: failure.id,
+		module: failure.name,
+		required: required.has(failure),
+		fiberState: failure.entry?.fiber?.state,
+		outcome: failure.outcome
 	})));
 	if (failures.length > 0) warn(activationDiagnostic(binName, failures));
 }
@@ -5333,6 +5914,7 @@ async function boot(binName, absoluteConfigPath, patches, prepare, bareModuleBas
 	try {
 		ctx.baseUrl = pathToFileURL(dirname(absoluteConfigPath)).href + "/";
 		ctx.provide("dshHomePath", dshHomePath);
+		ctx.provide("dshPath", dshPath);
 		await ctx.plugin(Loader);
 		await prepare?.(ctx);
 		stage = "plugin tree failed to load";
@@ -5369,4 +5951,4 @@ async function boot(binName, absoluteConfigPath, patches, prepare, bareModuleBas
 	}
 }
 //#endregion
-export { FAIL_LOUD_RELEASE_TIMEOUT_MS, LOADER_EXPRESSION_SCHEMA, PROFILES_DIR, PROFILE_COMPATIBILITY_FILENAME, PROFILE_PATCH_FILENAME, PluginPackages, ProfileRuntimeResolution, ResolutionRestartRequired, StartupError, UnsupportedBundlePlatformError, assertBundlePlatform, auditStartupEntries, boot, bundlePatchFiles, bundlePatchPaths, composeEntries, createConfigProjector, createRuntimeResolution, evaluatePluginCompatibility, generateConfigSchema, getDshRuntimeVersion, initProfile, installFailLoud, isNativeConfigSchema, loadEnv, loadLayeredEnv, loadOptionalPatches, loadOverlayPatches, loadProfile, loadProfileDirectory, mountRootInclude, pluginCompatibilityWarning, prepareProfileEntries, prepareProfilePatches, readBundlePatches, readPluginMeta, readProfileCompatibility, readProfileManifest, readProfilePatches, readProfilePlugins, readProfileVersionExemptions, recomposeProfile, reconcileProfilePatches, reconcileProfilePlugins, removeLinkProjections, renderConfigDump, reportSkippedBundles, resolveBundleDir, resolveConfigPath, resolvePluginResource, resolveProfileDir, resolveTelemetryPatch, sanitizeProfile, setProfileVersionExemption, validatePluginVersionExemption, writeProfileBundles, writeProfileManifest };
+export { FAIL_LOUD_RELEASE_TIMEOUT_MS, LOADER_EXPRESSION_SCHEMA, PROFILES_DIR, PROFILE_COMPATIBILITY_FILENAME, PROFILE_PATCH_FILENAME, PluginPackages, ProfileRuntimeResolution, ResolutionRestartRequired, StartupError, UnsupportedBundlePlatformError, assertBundlePlatform, auditStartupEntries, boot, bundlePatchFiles, bundlePatchPaths, composeEntries, createConfigProjector, createRuntimeResolution, evaluatePluginCompatibility, generateConfigSchema, getDshRuntimeVersion, initProfile, installFailLoud, isNativeConfigSchema, loadEnv, loadLayeredEnv, loadOptionalPatches, loadOverlayPatches, loadProfile, loadProfileDirectory, mountRootInclude, pluginCompatibilityWarning, prepareProfileEntries, prepareProfilePatches, readBundlePatches, readPluginMeta, readProfileCompatibility, readProfileManifest, readProfilePatches, readProfilePlugins, readProfileVersionExemptions, recomposeProfile, reconcileProfilePatches, reconcileProfilePlugins, removeLinkProjections, renderConfigDump, reportBundlePluginWarnings, reportSkippedBundles, resolveBundleDir, resolveConfigPath, resolvePluginResource, resolveProfileDir, resolveTelemetryPatch, sanitizeProfile, setProfileVersionExemption, validatePluginVersionExemption, writeProfileBundles, writeProfileManifest };

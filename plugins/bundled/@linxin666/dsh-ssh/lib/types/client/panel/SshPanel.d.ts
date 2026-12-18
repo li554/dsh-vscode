@@ -1,14 +1,11 @@
 import type { SshApi } from '../api.ts';
 import type { PanelController } from './controller.ts';
 import { type TerminalFontSource } from './helpers.ts';
-/** Panel shell props. */
+import type { RenderDirectoryDialog } from './directory-dialog.ts';
 export interface SshPanelProps {
-    /** The panel state owner (open/close/toggle, active tab, terminal session). */
     controller: PanelController;
-    /** The SSH API client every tab operates through. */
     api: SshApi;
-    /** Live terminal-font setting source handed to the terminal tab (issue #577). */
     terminalFont?: TerminalFontSource;
+    renderDirectoryDialog?: RenderDirectoryDialog;
 }
-/** The tabbed SSH panel. */
-export declare function SshPanel({ controller, api, terminalFont }: SshPanelProps): import("react").JSX.Element;
+export declare function SshPanel({ controller, api, terminalFont, renderDirectoryDialog }: SshPanelProps): import("react").JSX.Element;

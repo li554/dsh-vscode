@@ -1,8 +1,7 @@
-import { a as MemoryProviderCatalog, n as PrivateMemorySpaceProviderHost, t as createMemorySpaceProviderPlugin } from "./plugin-m1PeU1IE.js";
+import { a as MemoryProviderCatalog, n as PrivateMemorySpaceProviderHost, t as createMemorySpaceProviderPlugin } from "./plugin-behXNLZs.js";
 import { n as deepFreeze } from "./definitions-DfmOqJjR.js";
 import { Context } from "@deepseek-ai/cordis";
 //#region src/testing.ts
-/** Real private-child registration and factory validation, without exposing its Host/Registry. */
 async function mountMemorySpaceProvider(module, options) {
 	const context = new Context();
 	const host = new PrivateMemorySpaceProviderHost(options.sourceInstanceId ?? "test-memory-spaces");
@@ -59,7 +58,6 @@ async function mountMemorySpaceProvider(module, options) {
 		throw error;
 	}
 }
-/** Driver fixture only: real descriptor validation, no Core or service singleton. */
 function createMemorySpaceProviderFixture(descriptor, input = {}, options) {
 	const instanceId = options.instanceId ?? descriptor.id;
 	const catalog = new MemoryProviderCatalog([{

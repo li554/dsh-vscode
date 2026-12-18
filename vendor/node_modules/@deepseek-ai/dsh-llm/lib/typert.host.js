@@ -102,7 +102,7 @@ const $remote = createTypertRemoteInfo({
         description: 'advertised models in endpoint order.',
         jsonSchema: {"type":"array","items":{"type":"object","properties":{"id":{"type":"string","description":"Model id the endpoint accepts."},"name":{"type":"string","description":"Human-readable name when the endpoint supplies one."},"contextWindow":{"type":"number","description":"Maximum combined request and response context, when disclosed."},"maxTokens":{"type":"number","description":"Maximum output tokens, when disclosed."},"inputModalities":{"type":"array","items":{"type":"string","enum":["text","image"]},"description":"Accepted input types when disclosed by the catalog or endpoint; absent means unknown."}},"required":["id"],"additionalProperties":true}},
       },
-      sourceLocation: {"file":"packages/llm/llm/src/index.ts","line":658,"column":9},
+      sourceLocation: {"file":"packages/llm/llm/src/index.ts","line":625,"column":9},
     },
     'llm/listConfigurableProviders': {
       service: 'llm',
@@ -117,7 +117,7 @@ const $remote = createTypertRemoteInfo({
         description: 'detached directory entries in declaration order.',
         jsonSchema: {"type":"array","items":{"type":"object","properties":{"provider":{"type":"string","description":"Provider route key this entry activates when configured."},"displayName":{"type":"string","description":"Human-readable provider name for configuration surfaces."},"settingsNs":{"type":"string","description":"User-settings namespace whose section configures this provider."},"settingsPath":{"type":"array","items":{"type":"string"},"description":"Path from that namespace's section root to this provider's profile object; empty when the whole section is the profile."},"declared":{"type":"boolean","description":"Whether the owning adapter knows this route only because configuration declared it — a gateway or self-hosted server it ships nothing about. Absent means the adapter draws no such distinction; false means it does and this route is one of its own. Only the adapter can answer: a stored profile is how a user-added route AND a corrected shipped one both look from outside."},"defaultBaseURL":{"type":"string","description":"Route endpoint the adapter uses when the profile sets no `baseURL`; the adapter may still send an individual model to that model's own endpoint. Absent when the route has no fixed endpoint."},"baseURLEnv":{"type":"array","items":{"type":"string"},"description":"Environment variables used to construct a provider endpoint; absent when none are reported."},"nativeAuth":{"type":"object","properties":{"env":{"type":"array","items":{"type":"string"},"description":"Environment variables the route's authentication reads, in lookup order; empty when it reads none."},"oauth":{"type":"boolean","description":"Whether a stored OAuth sign-in can authenticate the route."}},"required":["env","oauth"],"additionalProperties":true,"description":"Authentication the adapter performs when the profile names no credential reference; absent when it reports none."},"error":{"type":"string","description":"Configuration diagnostic for repair; unaffected models may remain serviceable."}},"required":["provider","displayName","settingsNs","settingsPath"],"additionalProperties":true}},
       },
-      sourceLocation: {"file":"packages/llm/llm/src/index.ts","line":570,"column":3},
+      sourceLocation: {"file":"packages/llm/llm/src/index.ts","line":537,"column":3},
     },
     'llm/listProviders': {
       service: 'llm',
@@ -132,7 +132,7 @@ const $remote = createTypertRemoteInfo({
         description: 'detached provider metadata in registration order.',
         jsonSchema: {"type":"array","items":{"type":"object","properties":{"id":{"type":"string","description":"Provider route key used by {@link GenerateOptions.provider}."},"name":{"type":"string","description":"Human-readable provider name for selectors and diagnostics."}},"required":["id","name"],"additionalProperties":true}},
       },
-      sourceLocation: {"file":"packages/llm/llm/src/index.ts","line":498,"column":3},
+      sourceLocation: {"file":"packages/llm/llm/src/index.ts","line":465,"column":3},
     },
   },
 }, z)
@@ -221,7 +221,7 @@ export const TYPERT = {
             "name": "imageRequestTarget",
             "signature": "imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget",
             "summary": "Resolve the image projection for an exact registered model route.",
-            "jsDoc": "/**\n * Resolve the image projection for an exact registered model route.\n * @param provider - registered provider route.\n * @param model - exact model id.\n * @param image - normalized image reference.\n * @returns dimensions and byte target used by the adapter's request serializer.\n */"
+            "jsDoc": "/**\n * Resolve the image projection for an exact registered model route.\n * @param provider - registered provider route.\n * @param model - exact model id.\n * @param image - normalized image reference.\n * @returns maximum dimensions and byte budgets used by the request serializer; readImageRequest returns the actual encoded dimensions.\n */"
           },
           {
             "kind": "method",
@@ -236,6 +236,13 @@ export const TYPERT = {
             "signature": "async listModels(provider: string): Promise<LlmModelInfo[]>",
             "summary": "Discover models advertised by one registered provider.",
             "jsDoc": "/**\n * Discover models advertised by one registered provider. Catalog membership\n * does not constrain core routing. Catalog-driven entry points may restrict\n * selection and submission to the advertised models.\n * @param provider - registered provider route to inspect.\n * @returns detached model metadata in adapter-preferred order.\n */"
+          },
+          {
+            "kind": "method",
+            "name": "isModelInCatalog",
+            "signature": "async isModelInCatalog(provider: string, model: string): Promise<boolean>",
+            "summary": "Report whether a registered provider advertises a model in its current catalog.",
+            "jsDoc": "/**\n * Report whether a registered provider advertises a model in its current\n * catalog. Catalog-driven entry points use it to accept only listed models.\n * @param provider - provider route to inspect.\n * @param model - provider-owned model id.\n * @returns false when the provider is unregistered or its catalog omits the model.\n * @throws the provider's catalog failure, unchanged.\n */"
           },
           {
             "kind": "method",
@@ -381,7 +388,7 @@ export const TYPERT = {
           },
           {
             "name": "ImageRequestTarget",
-            "declaration": "export interface ImageRequestTarget {\n    width: number;\n    height: number;\n    maxBytes: number;\n}"
+            "declaration": "export interface ImageRequestTarget {\n    width: number;\n    height: number;\n    maxImageBytes: number;\n    imageTargetBytes: number;\n}"
           },
           {
             "name": "LlmAdapter",
@@ -461,7 +468,7 @@ export const TYPERT = {
           },
           {
             "name": "LlmRequestPurposeMap",
-            "declaration": "export interface LlmRequestPurposeMap {\n}"
+            "declaration": "export interface LlmRequestPurposeMap {\n    'timeline-report': true;\n}"
           },
           {
             "name": "LlmResolvedModelInfo",
@@ -493,7 +500,7 @@ export const TYPERT = {
           },
           {
             "name": "MessageSourceMap",
-            "declaration": "export interface MessageSourceMap {\n    user: { kind: 'user'; };\n    model: ModelMessageSource;\n    tool: ToolMessageSource;\n    'system-prompt': SystemPromptMessageSource;\n    'model-selection': { kind: 'model-selection'; } & ContextFormed;\n    'tool-registry': { kind: 'tool-registry'; };\n    'action-cards': { kind: 'action-cards'; through: SessionSeq; } & ContextFormed;\n    'runtime-context': { kind: 'runtime-context'; } & ContextFormed;\n    'team-message': TeamMessageSource;\n    'working-directory': { kind: 'working-directory'; };\n    'user-approval': { kind: 'user-approval'; } & ContextFormed;\n    'agent-message': AgentMessageSource;\n    'subagent-settled': SubagentSettledMessageSource;\n    'user-rpc': { kind: 'user'; rpcId: SessionRequestId; clientTimeZone?: string; principal?: Principal; };\n    'retry-rpc': { kind: 'retry'; rpcId: SessionRequestId; clientTimeZone?: string; principal?: Principal; };\n    'skill-invocation': SkillInvocationSource;\n    'ptc-mode': { kind: 'ptc-mode'; };\n    'compact-checkpoint': CompactionCheckpointSource;\n    'cordis-host-runner': { kind: 'cordis-host-runner'; };\n    'user-question-reply': { kind: 'user-question-reply'; callId: ToolCallId; outcome: 'answered'; };\n    goal: GoalMessageSource;\n    'plan-mode': { kind: 'plan-mode'; } & ContextFormed;\n    schedule: { kind: 'schedule'; } & ContextFormed;\n    'session-reference': SessionReferenceSource;\n    webhook: { readonly kind: 'webhook'; readonly provider: string; readonly source: WebhookSourceId; readonly deliveryId: WebhookDeliveryId; readonly ruleId: WebhookRuleId; readonly form: 'notice'; readonly summary: string; };\n}"
+            "declaration": "export interface MessageSourceMap {\n    user: { kind: 'user'; };\n    model: ModelMessageSource;\n    tool: ToolMessageSource;\n    'system-prompt': SystemPromptMessageSource;\n    'model-selection': { kind: 'model-selection'; } & ContextFormed;\n    'skill-invocation': SkillInvocationSource;\n    'user-approval': { kind: 'user-approval'; } & ContextFormed;\n    'tool-registry': { kind: 'tool-registry'; };\n    'working-directory': { kind: 'working-directory'; };\n    'action-cards': { kind: 'action-cards'; through: SessionSeq; } & ContextFormed;\n    'runtime-context': { kind: 'runtime-context'; } & ContextFormed;\n    'team-message': TeamMessageSource;\n    'todo-reminder': { kind: 'todo-reminder'; } & ContextFormed;\n    'agent-message': AgentMessageSource;\n    'subagent-settled': SubagentSettledMessageSource;\n    'user-rpc': { kind: 'user'; rpcId: SessionRequestId; clientTimeZone?: string; principal?: Principal; };\n    'retry-rpc': { kind: 'retry'; rpcId: SessionRequestId; clientTimeZone?: string; principal?: Principal; };\n    'ptc-mode': { kind: 'ptc-mode'; };\n    'user-question-reply': { kind: 'user-question-reply'; callId: ToolCallId; outcome: 'answered'; };\n    'cua-held-inputs': { kind: 'cua-held-inputs'; } & Extract<ContextFormed, { form: 'notice'; }>;\n    'cua-inputs-released': { kind: 'cua-inputs-released'; } & Extract<ContextFormed, { form: 'notice'; }>;\n    'plugin-reference': PluginReferenceSource;\n    im: { kind: 'im'; } & ContextFormed;\n    goal: GoalMessageSource;\n    'plan-mode': { kind: 'plan-mode'; } & ContextFormed;\n    'compact-checkpoint': CompactionCheckpointSource;\n    'cordis-host-runner': { kind: 'cordis-host-runner'; };\n    schedule: { kind: 'schedule'; } & ContextFormed;\n    'session-auto-resume': { readonly kind: 'session-auto-resume'; };\n    'session-reference': SessionReferenceSource;\n    'timeline-priority': { kind: 'timeline-priority'; form: 'notice'; summary: string; };\n    webhook: { readonly kind: 'webhook'; readonly provider: string; readonly source: WebhookSourceId; readonly deliveryId: WebhookDeliveryId; readonly ruleId: WebhookRuleId; readonly form: 'notice'; readonly summary: string; };\n}"
           },
           {
             "name": "ModelMessageSource",
@@ -510,6 +517,10 @@ export const TYPERT = {
           {
             "name": "OptionalSessionSeq",
             "declaration": "export type OptionalSessionSeq = SessionSeq | null;"
+          },
+          {
+            "name": "PluginReferenceSource",
+            "declaration": "export interface PluginReferenceSource {\n    readonly kind: 'plugin-reference';\n    readonly form: 'recall';\n    readonly version: 1;\n    readonly packages: readonly { readonly packageName: string; readonly label: string; }[];\n}"
           },
           {
             "name": "PreparedAdapterCall",
@@ -617,7 +628,11 @@ export const TYPERT = {
           },
           {
             "name": "SystemPromptMessageSource",
-            "declaration": "export interface SystemPromptMessageSource {\n    kind: 'system-prompt';\n}"
+            "declaration": "export interface SystemPromptMessageSource {\n    kind: 'system-prompt';\n    readonly complete?: true;\n    readonly reset?: true;\n    readonly sections?: readonly SystemPromptSectionState[];\n}"
+          },
+          {
+            "name": "SystemPromptSectionState",
+            "declaration": "export type SystemPromptSectionState = { readonly name: string; readonly noticeIndex?: readonly number[]; } & ({ readonly state: 'active'; readonly order: number; readonly contentIndex: number; } | { readonly state: 'retired'; readonly contentIndex?: never; });"
           },
           {
             "name": "SystemPromptUpdate",

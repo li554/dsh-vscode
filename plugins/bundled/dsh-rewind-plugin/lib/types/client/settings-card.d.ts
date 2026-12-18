@@ -14,19 +14,12 @@
 import { SettingsFormModel } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { SettingsFieldState, SettingsFormActions, SettingsFormLabels, SettingsFormShell } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
-import type { RewindKey } from './locales.ts';
-declare module '@deepseek-ai/dsh-client-ui-slots' {
-    interface LocaleNamespaceMap {
-        /** The card reads the plugin's own `rewind` dictionary (see `./locales.ts`). */
-        rewind: RewindKey;
-    }
-}
 /**
- * The dictionary namespace the card's copy comes from: the `rewind` namespace
+ * The dictionary namespace the card's copy comes from: the `dsh-rewind` namespace
  * the rest of the client plugin registers, which the slot registration declares
  * as its `locale`.
  */
-export declare const CARD_LOCALE_NS = "rewind";
+export declare const CARD_LOCALE_NS = "dsh-rewind";
 /**
  * The plugin entry whose form this is: the bundle's package name, which is the
  * profile entry id the host addresses the configuration by.

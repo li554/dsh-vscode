@@ -48,6 +48,7 @@
   font-size: 13px;
   line-height: 20px;
   cursor: pointer;
+  transition: color 140ms ease, border-bottom-color 140ms ease;
 }
 .shell .memoryTabs button:hover { color: var(--dsw-alias-label-primary); }
 .shell .memoryTabs button[data-active] {
@@ -55,6 +56,25 @@
   color: var(--dsw-alias-label-primary);
 }
 .shell .memoryWriteButton { flex: none; }
+.shell .modal {
+  display: flex;
+  max-height: min(82vh, 720px);
+  max-height: min(82dvh, 720px);
+  flex-direction: column;
+  overflow: hidden;
+}
+.shell .modal > [class*='modalBody'] {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.shell .modal > [class*='modalFooter'] {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  background: var(--dsw-alias-bg-layer-2, var(--mn-surface));
+}
 .shell .modal section[class*='supervisedComposer'] { overflow: visible; border: 0; }
 .shell .modal form[class*='supervisedForm'] { padding: 0; }
 .shell .modal [class*='supervisedHeading'] { margin-bottom: 12px; }
@@ -157,7 +177,7 @@
   white-space: nowrap;
 }
 .shell .bodyCardMeta [class*='bodyHealth'] { flex: 0 0 auto; }
-.shell .bodyCardHeader > [class*='bodySwitch'] { flex: 0 0 auto; }
+.shell .bodyCardHeader > [role='switch'] { flex: 0 0 auto; }
 .shell article[class*='bodyCard'] > p {
   display: -webkit-box;
   min-height: 40px;
@@ -211,13 +231,47 @@
   .shell .memoryWorkspace { margin: -16px -16px 16px; padding: 16px 16px 0; }
 }
 
+@container mnemon-workbench (max-width: 560px) {
+  .shell .bodyCardFooter {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    white-space: normal;
+  }
+  .shell .bodyCardStats {
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    overflow: visible;
+  }
+  .shell .bodyCardFooter [class*='bodyCardActions'] {
+    justify-content: flex-end;
+  }
+}
+
+@media (max-width: 560px) {
+  .shell .bodyCardFooter {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    white-space: normal;
+  }
+  .shell .bodyCardStats {
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    overflow: visible;
+  }
+  .shell .bodyCardFooter [class*='bodyCardActions'] {
+    justify-content: flex-end;
+  }
+}
+
 @media (max-width: 520px) {
   .shell .memoryTabs { gap: 18px; }
+  .shell .memoryWriteButton { flex: 1 1 0; justify-content: center; }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .shell .memoryTabs button,
   .shell [class*='inspectorEye'],
-.shell [class*='inspectorHeading'] button {
+  .shell [class*='inspectorHeading'] button {
     transition: none;
   }
 }

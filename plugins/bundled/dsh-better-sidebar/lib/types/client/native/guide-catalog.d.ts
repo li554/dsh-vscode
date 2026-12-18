@@ -8,7 +8,7 @@
  * strings so a language switch re-renders without a registry notification.
  */
 import type { ComponentType } from 'react';
-import type { Context } from '../../context-types.ts';
+import type { Context } from '../../shared/context-types.ts';
 import type { TabDescriptor } from '../service.ts';
 /** One host guide card, normalized for the plugin's own surfaces. */
 export interface NativeGuideEntry {
@@ -23,7 +23,7 @@ export interface NativeGuideEntry {
     /** Card title in the active language. */
     readonly title: () => string;
     /** Optional one-line description in the active language. */
-    readonly description?: () => string;
+    readonly description?: () => string | undefined;
     /** Optional card glyph component. */
     readonly icon?: ComponentType<{
         size?: number;

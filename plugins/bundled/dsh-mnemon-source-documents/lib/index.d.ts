@@ -6,6 +6,8 @@ import { Context } from "@deepseek-ai/cordis";
 interface Config {
   dataDir?: string;
   limitBytes?: number;
+  bm25Recall?: boolean;
+  bm25IndexPush?: boolean;
 }
 declare const Config: z<Config>;
 //#endregion

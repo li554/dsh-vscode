@@ -1,9 +1,6 @@
-import { hostname } from "node:os";
-import { isAbsolute, resolve } from "node:path";
 import { Service } from "@deepseek-ai/cordis";
 import z from "@deepseek-ai/schemastery";
-import { AssistantStreamAccumulator, ReasoningEffortId, createUserMessage, errorChain, freezeMessage } from "@deepseek-ai/dsh-llm";
-import { canOpenNativePath, nativeFileApplications, nativeFileManager, openNativeAssociatedPath, openNativeFileApplication, revealNativePath } from "@deepseek-ai/dsh-native-command";
+import { AssistantStreamAccumulator, createUserMessage, errorChain, freezeMessage } from "@deepseek-ai/dsh-llm";
 import { Remote, RemoteError, TypertRemoteService, principalOf, remoteErrorOf } from "@deepseek-ai/dsh-typert-protocol";
 import { canonicalClientTimeZone } from "@deepseek-ai/dsh-util-time";
 import { assertNever } from "@deepseek-ai/dsh-util-values";
@@ -13,9 +10,7 @@ import { installModelSelection } from "@deepseek-ai/dsh-agent";
 import { brandNumber, brandString } from "@deepseek-ai/dsh-brand";
 import { SessionQueryError } from "@deepseek-ai/dsh-session-query";
 import { z as z$1 } from "zod";
-import { credentialRef } from "@deepseek-ai/dsh-credentials";
 import { AttachmentError } from "@deepseek-ai/dsh-attachment";
-import { buildForkSeed } from "@deepseek-ai/dsh-session/fork";
 import { SessionLogOffset, SessionSeq, isAppendSurfaceEvent } from "@deepseek-ai/dsh-session";
 import { SessionTitleInvalidError } from "@deepseek-ai/dsh-session-title";
 import { Deque } from "@deepseek-ai/dsh-deque";
@@ -23,6 +18,7 @@ import { MAX_TIMER_DELAY_MS, deadline, timeoutOf } from "@deepseek-ai/dsh-timeou
 import { performance } from "node:perf_hooks";
 import { scheduler } from "node:timers/promises";
 import { isUserInvocable } from "@deepseek-ai/dsh-skill";
+import { isAbsolute } from "node:path";
 import { FsError } from "@deepseek-ai/dsh-fs";
 import mime from "mime-types";
 //#region lib/types/agent.js
@@ -223,7 +219,8 @@ var ApiSessionAgentController = class {
 	* @returns the reused or created Session and the preset it ran when this request finished.
 	* @throws ApiSessionCwdConflict when the named Session belongs to another directory.
 	* @throws ApiSessionSubagentOwnership when subagent routing owns the named Session.
-	* @throws RemoteError `agent-preset/not-found` or `agent-preset/invalid` for the requested or default preset.
+	* @throws RemoteError `agent-preset/no-default` when a preset is required but none was selected or configured,
+	* or `agent-preset/not-found` or `agent-preset/invalid` for an unavailable preset.
 	* @throws ApiSessionPresetConflict when no roster is composed and the request names a preset for a reused Session.
 	*/
 	async createSession(request) {
@@ -324,7 +321,7 @@ var ApiSessionAgentController = class {
 		const live = this.ctx.agents.get(sessionId);
 		if (attached !== void 0 && hasApiSessionSubagentOwner(attached)) throw new ApiSessionSubagentOwnership(sessionId);
 		if (live !== void 0) {
-			if (live.session.header.cwd !== request.cwd) throw new ApiSessionCwdConflict(live.id, request.cwd, live.session.header.cwd);
+			if (!await this.namesDirectory(live.session.header.cwd, request.cwd)) throw new ApiSessionCwdConflict(live.id, request.cwd, live.session.header.cwd);
 			const composition = await this.composeAgent(request.agentPreset);
 			return await this.reuseLive(live, request, composition) ?? this.createMinted(request.cwd, composition);
 		}
@@ -345,7 +342,7 @@ var ApiSessionAgentController = class {
 			try {
 				const observed = __addDisposableResource$6(env_2, observation, false);
 				if (hasApiSessionSubagentOwner({ header: observed.header })) throw new ApiSessionSubagentOwnership(sessionId);
-				if (observed.header.cwd !== request.cwd) throw new ApiSessionCwdConflict(sessionId, request.cwd, observed.header.cwd);
+				if (!await this.namesDirectory(observed.header.cwd, request.cwd)) throw new ApiSessionCwdConflict(sessionId, request.cwd, observed.header.cwd);
 				reusable = request.reusable(sessionId) && !observed.events.some((event) => event.type === "turn/start");
 			} catch (e_2) {
 				env_2.error = e_2;
@@ -395,7 +392,7 @@ var ApiSessionAgentController = class {
 			return commit;
 		};
 	}
-	/** Whether no turn has started, by the predicate the preset registry's `select` enforces. */
+	/** Whether no turn has started or is running. */
 	isBlank(session) {
 		const boundary = this.ctx.agents.turnBoundaryOf(session);
 		return boundary.openTurnStartSeq === null && boundary.lastTurn === 0;
@@ -424,11 +421,23 @@ var ApiSessionAgentController = class {
 			sessionId,
 			agentOptions: this.agentOptions(),
 			meta: {
-				cwd,
+				cwd: await this.canonical(cwd),
 				...composition.agentPreset === void 0 ? {} : { agentPreset: composition.agentPreset }
 			},
 			setup: composition.setup
 		})).agent;
+	}
+	/** The canonical spelling of a project directory, which new headers record; see SessionHeader.cwd. */
+	async canonical(cwd) {
+		const fs = this.ctx.get("fs");
+		return fs === void 0 ? cwd : fs.processPath(await fs.resolve(cwd));
+	}
+	/**
+	* Whether a request names the directory a Session header records: by the recorded spelling, or by a
+	* spelling such as a symlink whose canonical form the header records.
+	*/
+	async namesDirectory(recorded, requested) {
+		return recorded === requested || recorded !== void 0 && recorded === await this.canonical(requested);
 	}
 	agentOptions() {
 		const defaults = this.ctx.agentDefaultModel;
@@ -462,7 +471,8 @@ const CONTINUABLE_FAILURES = new Set([
 	"TIMEOUT",
 	"TRANSPORT",
 	"EMPTY_RESPONSE",
-	"STREAM_CLOSED"
+	"STREAM_CLOSED",
+	"INVALID_TOOL_ARGUMENTS"
 ]);
 const endingSchema = z$1.number().int().nonnegative().transform(brandNumber).nullable();
 const stateSchema = z$1.object({
@@ -514,63 +524,6 @@ const continuationProjectionDefinition = {
 };
 //#endregion
 //#region lib/types/catalog.js
-/** Shared projection of the live LLM registry into the browser model catalog. */
-/**
-* Build the browser model catalog without requiring a Session.
-* @param ctx - Host context carrying the live LLM registry.
-* @param defaultSelection - deployment default used before a Session selects a model.
-* @returns successful non-empty provider groups and isolated provider failures.
-*/
-async function buildModelCatalog(ctx, defaultSelection = ctx.agentDefaultModel.currentSelection()) {
-	const providers = ctx.llm.listProviders();
-	const catalog = await Promise.all(providers.map(async (provider) => {
-		try {
-			const models = await ctx.llm.listModels(provider.id);
-			const entries = await Promise.all(models.map(async (model) => {
-				const resolved = await ctx.llm.resolveModelInfo(provider.id, model.id);
-				const reasoning = resolved.reasoning === void 0 ? void 0 : {
-					efforts: resolved.reasoning.efforts.map((effort) => ({
-						id: effort.id,
-						name: effort.name,
-						...effort.description === void 0 ? {} : { description: effort.description }
-					})),
-					...resolved.reasoning.defaultEffort === void 0 ? {} : { defaultEffort: resolved.reasoning.defaultEffort }
-				};
-				return {
-					id: model.id,
-					name: model.name,
-					...model.description === void 0 ? {} : { description: model.description },
-					...reasoning === void 0 ? {} : { reasoning },
-					...model.badge === void 0 ? {} : { badge: model.badge }
-				};
-			}));
-			return {
-				kind: "group",
-				group: {
-					id: provider.id,
-					name: provider.name,
-					models: entries
-				}
-			};
-		} catch (error) {
-			return {
-				kind: "failure",
-				failure: {
-					id: provider.id,
-					name: provider.name,
-					message: error instanceof Error ? error.message : String(error)
-				}
-			};
-		}
-	}));
-	const groups = catalog.flatMap((item) => item.kind === "group" ? [item.group] : []).filter((group) => group.models.length > 0);
-	return {
-		default: { ...defaultSelection },
-		routableProviders: groups.map((group) => group.id),
-		groups,
-		failures: catalog.flatMap((item) => item.kind === "failure" ? [item.failure] : [])
-	};
-}
 /**
 * Check a GUI selection against the current available provider catalog.
 * @param ctx - Host LLM registry.
@@ -578,37 +531,14 @@ async function buildModelCatalog(ctx, defaultSelection = ctx.agentDefaultModel.c
 * @returns whether the exact model is currently advertised as available.
 */
 async function modelAvailable(ctx, selection) {
-	if (!ctx.llm.listProviders().some((provider) => provider.id === selection.provider)) return false;
-	let models;
 	try {
-		models = await ctx.llm.listModels(selection.provider);
+		return await ctx.llm.isModelInCatalog(selection.provider, selection.model);
 	} catch (error) {
 		throw new RemoteError("session/model-unavailable", error instanceof Error ? error.message : String(error), {
 			provider: selection.provider,
 			model: selection.model
 		});
 	}
-	return models.some((model) => model.id === selection.model);
-}
-/**
-* Check configured provider API-key references independently of model availability.
-* @param ctx - Host registry, settings, and credential services.
-* @returns whether any API-key provider has a configured credential.
-*/
-async function hasProviderApiKey(ctx) {
-	const settings = ctx.get("settings");
-	const credentials = ctx.get("credentials");
-	if (settings === void 0 || credentials === void 0) throw new RemoteError("session/provider-credentials-unavailable", "provider credentials are unavailable", {});
-	const namespaces = settings.describe({ redactSecrets: true });
-	for (const provider of ctx.llm.listConfigurableProviders()) {
-		if (provider.provider === "deepseek-account") continue;
-		let profile = namespaces.find((namespace) => namespace.ns === provider.settingsNs)?.value;
-		for (const key of provider.settingsPath) profile = typeof profile === "object" && profile !== null ? Reflect.get(profile, key) : void 0;
-		if (typeof profile !== "object" || profile === null) continue;
-		const ref = Reflect.get(profile, "apiKeyEnv");
-		if (typeof ref === "string" && ref.length > 0 && (await credentials.describe(credentialRef(ref))).configured) return true;
-	}
-	return false;
 }
 //#endregion
 //#region lib/types/commands.js
@@ -767,7 +697,7 @@ var SessionCommandController = class {
 				const selected = {
 					provider: request.provider,
 					model: request.model,
-					...request.reasoningEffort === void 0 ? {} : { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }
+					...request.reasoningEffort === void 0 ? {} : { reasoningEffort: brandString(request.reasoningEffort) }
 				};
 				await this.ctx.llm.resolveCallConfig(selected);
 				agent.model.select(selected);
@@ -807,8 +737,9 @@ var SessionCommandController = class {
 	/**
 	* Create a new ordinary Session from an exact event prefix. An explicit
 	* `atSeq` is the inclusive cut; an omitted value selects the latest
-	* completed-turn prefix. An open cut receives synthetic fork closers.
-	* @param request - source Session and optional exact event boundary.
+	* completed-turn prefix. An open cut receives synthetic fork closers. A
+	* `side` child records the source Session as its `parentSession`.
+	* @param request - source Session, optional exact event boundary, and optional child origin.
 	* @returns the new Session identity.
 	*/
 	async fork(request) {
@@ -824,6 +755,11 @@ var SessionCommandController = class {
 			} catch {
 				throw new RemoteError("gateway/bad-request", "atSeq must be a non-negative safe integer", {});
 			}
+			const origin = request.origin;
+			if (origin !== void 0 && origin !== "side") throw new RemoteError("gateway/bad-request", "origin must be \"side\"", {});
+			if (request.allowMigration === false && this.ctx.sessions.get(request.sessionId) === void 0) {
+				if ((await this.ctx.get("sessionPersistence")?.stat(request.sessionId))?.formatStatus === "migration-required" && this.ctx.sessions.get(request.sessionId) === void 0) throw new RemoteError("session/migration-required", "Open the source Session to complete migration before forking", { sessionId: request.sessionId });
+			}
 			let observed;
 			try {
 				observed = await this.ctx.sessionQuery.observeSession(request.sessionId);
@@ -832,9 +768,10 @@ var SessionCommandController = class {
 				throw new RemoteError("gateway/internal", `fork source unavailable for session "${request.sessionId}": ${String(error)}`, {});
 			}
 			const source = __addDisposableResource$5(env_1, observed, false);
+			if (request.origin === "side" && source.header.origin === "subagent") throw new RemoteError("gateway/bad-request", "a subagent Session cannot be the source of a side conversation", {});
+			if (request.origin === "side" && source.header.origin === "side") throw new RemoteError("gateway/bad-request", "a side conversation cannot be the source of another side conversation", {});
 			const boundary = atSeq ?? latestCompletedPrefixBoundary(source.events);
 			if (boundary === void 0 || source.events[boundary]?.seq !== boundary) throw new RemoteError("session/fork-unavailable", request.atSeq === void 0 ? `session "${request.sessionId}" has no completed turn to fork from` : `event ${String(request.atSeq)} does not exist in session "${request.sessionId}" (last seq: ${String(source.events.at(-1)?.seq ?? "none")})`, { sessionId: request.sessionId });
-			const seed = buildForkSeed(source.events, boundary);
 			let workspace;
 			try {
 				workspace = await this.forkWorkspace(source.header);
@@ -845,15 +782,19 @@ var SessionCommandController = class {
 			const composition = await this.agents.composeAgent(this.agents.presetForObservation(source));
 			try {
 				const { provider, model } = this.ctx.agentDefaultModel.currentSelection();
-				const handle = await this.ctx.agents.create({
-					sessionId: childId,
-					seed,
-					inheritedEventCount: SessionLogOffset(boundary + 1),
+				const agents = this.ctx.agents;
+				const child = await source.data.fork(childId, {
+					at: boundary,
 					meta: {
-						...source.header.cwd === void 0 ? {} : { cwd: source.header.cwd },
-						isSeeded: true,
+						...request.origin === "side" ? {
+							origin: request.origin,
+							parentSession: request.sessionId
+						} : {},
 						...composition.agentPreset === void 0 ? {} : { agentPreset: composition.agentPreset }
-					},
+					}
+				});
+				const handle = await agents.createFromData(child, {
+					mode: "create",
 					agentOptions: {
 						provider,
 						model
@@ -908,7 +849,8 @@ var SessionCommandController = class {
 			});
 		} catch (error) {
 			if (remoteErrorOf(error) !== void 0) throw error;
-			throw new RemoteError("session/agent-busy", "generation continuation was not accepted", { reason: String(error) });
+			const reason = String(error);
+			throw new RemoteError("session/agent-busy", `generation continuation was not accepted: ${reason}`, { reason });
 		}
 		const admission = resolvePromptFileReceipts(request.content, (receiptId) => this.ctx.fileUploads.resolve(agent, receiptId));
 		const hasImage = admission.content.some((part) => part.type === "image");
@@ -949,7 +891,8 @@ var SessionCommandController = class {
 				if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true };
 				if (remoteErrorOf(error) !== void 0) throw error;
 				if (error instanceof AttachmentError) throw new RemoteError("session/attachment-invalid", error.message, { reason: error.code });
-				throw new RemoteError("session/agent-busy", "prompt rejected", { reason: String(error) });
+				const reason = String(error);
+				throw new RemoteError("session/agent-busy", `prompt rejected: ${reason}`, { reason });
 			}
 			return { accepted: true };
 		};
@@ -1025,7 +968,9 @@ var SessionCommandController = class {
 			agent = found.agent;
 		}
 		if (hasApiSessionSubagentOwner(agent.session)) {
-			const identity = this.ctx.sessionProjections.snapshot(agent.session, ["subagent"]).values.subagent;
+			const snapshot = this.ctx.sessionProjections.getProjections(agent.session, ["subagent"]);
+			if ("error" in snapshot) throw snapshot.error;
+			const identity = snapshot.values.subagent;
 			if (identity?.mode !== "continuable" || !agent.session.isOwnSeq(identity.seq)) throw apiSessionSubagentOwnershipError(request.sessionId);
 		}
 		const nextTurn = agent.inbox.nextTurn.find((message) => message.id === request.itemId);
@@ -1096,7 +1041,7 @@ var SessionCommandController = class {
 	async forkWorkspace(source) {
 		const workspaces = this.ctx.workspaceRegistry.list();
 		const direct = workspaces.find((workspace) => workspace.sessionIds.includes(source.id));
-		if (direct !== void 0 || source.origin !== "subagent") return direct;
+		if (direct !== void 0 || source.parentSession === void 0) return direct;
 		const lineage = await this.ctx.sessionQuery.traceSession(source.id);
 		for (const ancestor of lineage.ancestors) {
 			const workspace = workspaces.find((candidate) => candidate.sessionIds.includes(ancestor.header.id));
@@ -1117,6 +1062,37 @@ function resolvePromptFileReceipts(content, staged) {
 		}),
 		receiptIds: [...receiptIds]
 	};
+}
+//#endregion
+//#region lib/types/session-resource.js
+/**
+* The `session` resource kind's default identity extraction: the Session one
+* Remote call names, read from its validated wire arguments.
+* @module @deepseek-ai/dsh-api-session-controller/session-resource
+*/
+/**
+* Extract the Session resource from an ID or a history address.
+*
+* Registers as the `session` kind default, so it applies to every Remote method of
+* every namespace: a top-level `sessionId` parameter, otherwise the first object
+* parameter carrying `sessionId` or an `address`. A new request type whose first
+* object parameter has an unrelated `address` field would be read as an address.
+* @param input - validated wire arguments and their ordered parameter descriptions.
+* @returns the named Session identity, otherwise the first object's Session identity or history address.
+* @throws Error when the request object supplies both sessionId and address.
+*/
+function resolveSessionResource(input) {
+	const { args, parameters } = input;
+	const sessionParameter = parameters.find((parameter) => parameter.name === "sessionId" || parameter.wire === "sessionId");
+	if (sessionParameter !== void 0) return args[sessionParameter.wire];
+	for (const parameter of parameters) {
+		const value = args[parameter.wire];
+		if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
+		const request = value;
+		const address = request.address;
+		if (request.sessionId !== void 0 && address !== void 0) throw new Error("Session resource request must not contain both sessionId and address");
+		return request.sessionId ?? (address === void 0 ? void 0 : address.kind === "session" ? address.sessionId : address.childSessionId);
+	}
 }
 //#endregion
 //#region lib/types/control.js
@@ -1168,7 +1144,8 @@ var SessionControlController = class {
 	projectionBaseline(sessions) {
 		const blocks = Object.create(null);
 		for (const session of sessions) {
-			const snapshot = this.ctx.sessionProjections.snapshot(session);
+			const snapshot = this.ctx.sessionProjections.getProjections(session);
+			if ("error" in snapshot) throw snapshot.error;
 			blocks[session.id] = {
 				asOfSeq: snapshot.asOfSeq,
 				values: snapshot.values
@@ -1461,7 +1438,7 @@ function eventItem(item, next) {
 		next
 	};
 }
-/** Projection changes of one Session, one change per committed event that changed a projection. */
+/** Projection changes of one Session, one change frame per driven event that publishes a projection view. */
 var ProjectionListener = class {
 	buffer;
 	/**
@@ -1494,7 +1471,7 @@ var ProjectionListener = class {
 		}
 	}
 	/** Consume per-event projection changes.
-	* @returns validated change frames, one per committed event; projection seqs need not be contiguous. */
+	* @returns validated change frames, one per driven event; projection seqs need not be contiguous. */
 	async *changes() {
 		try {
 			for await (const { change } of this.buffer.items()) yield change;
@@ -1935,7 +1912,8 @@ var HistoryController = class {
 			signal.throwIfAborted();
 			const live = this.ctx.sessions.get(sessionId);
 			if (live !== void 0) {
-				const snapshot = this.ctx.sessionProjections.snapshot(live);
+				const snapshot = this.ctx.sessionProjections.getProjections(live);
+				if ("error" in snapshot) throw snapshot.error;
 				return {
 					kind: "sequenced",
 					asOfSeq: snapshot.asOfSeq,
@@ -1946,7 +1924,7 @@ var HistoryController = class {
 				signal.throwIfAborted();
 				if (stored?.formatStatus === "migration-required") return {
 					kind: "migration-required",
-					values: { ...(this.ctx.get("sessionProjectionCache")?.cachedSnapshot(stored.header))?.values }
+					values: { ...this.ctx.sessionProjections.getProjectionsFromCache(stored.header)?.values }
 				};
 				return await this.usingObservation({
 					sessionId: request.sessionId,
@@ -1968,7 +1946,7 @@ var HistoryController = class {
 	* Subscribe to projection changes without reading a baseline.
 	* @param request - Session identity to subscribe without reading a baseline.
 	* @param signal - stream cancellation.
-	* @returns readiness followed by one change frame per committed event, listing every key it changed.
+	* @returns readiness followed by one change frame per driven event, listing every key it published.
 	*/
 	async *observeProjections(request, signal) {
 		const env_2 = {
@@ -2639,101 +2617,11 @@ var WebController = class {
 	}
 };
 //#endregion
-//#region lib/types/file-references.js
-/** Session Controller adapter for Agent-scoped file-reference discovery. */
-var __runInitializers$2 = function(thisArg, initializers, value) {
-	var useValue = arguments.length > 2;
-	for (var i = 0; i < initializers.length; i++) value = useValue ? initializers[i].call(thisArg, value) : initializers[i].call(thisArg);
-	return useValue ? value : void 0;
-};
-var __esDecorate$2 = function(ctor, descriptorIn, decorators, contextIn, initializers, extraInitializers) {
-	function accept(f) {
-		if (f !== void 0 && typeof f !== "function") throw new TypeError("Function expected");
-		return f;
-	}
-	var kind = contextIn.kind, key = kind === "getter" ? "get" : kind === "setter" ? "set" : "value";
-	var target = !descriptorIn && ctor ? contextIn["static"] ? ctor : ctor.prototype : null;
-	var descriptor = descriptorIn || (target ? Object.getOwnPropertyDescriptor(target, contextIn.name) : {});
-	var _, done = false;
-	for (var i = decorators.length - 1; i >= 0; i--) {
-		var context = {};
-		for (var p in contextIn) context[p] = p === "access" ? {} : contextIn[p];
-		for (var p in contextIn.access) context.access[p] = contextIn.access[p];
-		context.addInitializer = function(f) {
-			if (done) throw new TypeError("Cannot add initializers after decoration has completed");
-			extraInitializers.push(accept(f || null));
-		};
-		var result = (0, decorators[i])(kind === "accessor" ? {
-			get: descriptor.get,
-			set: descriptor.set
-		} : descriptor[key], context);
-		if (kind === "accessor") {
-			if (result === void 0) continue;
-			if (result === null || typeof result !== "object") throw new TypeError("Object expected");
-			if (_ = accept(result.get)) descriptor.get = _;
-			if (_ = accept(result.set)) descriptor.set = _;
-			if (_ = accept(result.init)) initializers.unshift(_);
-		} else if (_ = accept(result)) if (kind === "field") initializers.unshift(_);
-		else descriptor[key] = _;
-	}
-	if (target) Object.defineProperty(target, contextIn.name, descriptor);
-	done = true;
-};
-/** Host Remote adapter over the composed file-reference provider. */
-let SessionFileReferences = (() => {
-	let _classSuper = TypertRemoteService;
-	let _instanceExtraInitializers = [];
-	let _list_decorators;
-	return class SessionFileReferences extends _classSuper {
-		static {
-			const _metadata = typeof Symbol === "function" && Symbol.metadata ? Object.create(_classSuper[Symbol.metadata] ?? null) : void 0;
-			_list_decorators = [Remote];
-			__esDecorate$2(this, null, _list_decorators, {
-				kind: "method",
-				name: "list",
-				static: false,
-				private: false,
-				access: {
-					has: (obj) => "list" in obj,
-					get: (obj) => obj.list
-				},
-				metadata: _metadata
-			}, null, _instanceExtraInitializers);
-			if (_metadata) Object.defineProperty(this, Symbol.metadata, {
-				enumerable: true,
-				configurable: true,
-				writable: true,
-				value: _metadata
-			});
-		}
-		static inject = ["fileReferences", "typert"];
-		/** @param ctx - Host context carrying the selected file-reference provider. */
-		constructor(ctx) {
-			super(ctx, "sessionFileReferences", { namespace: "fileReferences" });
-			__runInitializers$2(this, _instanceExtraInitializers);
-		}
-		/**
-		* List file and directory candidates for one Agent's working directory.
-		* @param agent - target Agent resolved from the Session identity on the wire.
-		* @param query - path text following `@` or `@"`.
-		* @param signal - caller cancellation.
-		* @returns deterministic path-only candidates from the composed provider.
-		*/
-		list(agent, query, signal) {
-			return this.ctx.fileReferences.list(agent, query, signal);
-		}
-	};
-})();
-//#endregion
 //#region lib/types/list.js
 /** Cold-safe Session list and search projection. */
 const SEARCH_PROVIDER_CALL_LIMIT = 100;
 const SESSION_SEARCH_QUERY_MAX_CHARS = 500;
 const MESSAGE_TYPES = new Set(["user/message", "assistant/message"]);
-const sessionListMetadataSchema = z$1.object({
-	blank: z$1.boolean(),
-	lastPromptAt: z$1.number().nullable()
-});
 const imageLimitsSchema = z$1.object({
 	maxImageBytes: z$1.number().int().positive(),
 	maxImagesPerMessage: z$1.number().int().positive(),
@@ -2742,20 +2630,6 @@ const imageLimitsSchema = z$1.object({
 	maxImageDimension: z$1.number().int().positive(),
 	mediaTypes: z$1.array(z$1.string())
 });
-/**
-* Advance the Session-list metadata projection by one committed event.
-* @param state - metadata before the event.
-* @param event - next committed Session event.
-* @returns the original or advanced metadata value.
-*/
-function applySessionListMetadata(state, event) {
-	const blank = state.blank && event.type !== "turn/start";
-	const lastPromptAt = event.type === "user/message" && event.data.source.kind === "user" ? event.time : state.lastPromptAt;
-	return blank === state.blank && lastPromptAt === state.lastPromptAt ? state : {
-		blank,
-		lastPromptAt
-	};
-}
 /**
 * Return the longest prefix containing at most `maximum` Unicode code points.
 * @param value - source text.
@@ -2776,7 +2650,6 @@ function truncateUnicodeCodePoints(value, maximum) {
 var ApiSessionList = class {
 	ctx;
 	workSliceMs;
-	listMetadata;
 	/**
 	* @param ctx - Host context carrying Session, query, persistence, and projection services.
 	* @param workSliceMs - Resolved positive integral list-work budget in milliseconds.
@@ -2790,20 +2663,6 @@ var ApiSessionList = class {
 	* @returns when all required registrations are ready.
 	*/
 	async initialize() {
-		this.listMetadata = await this.ctx.sessionProjections.register({
-			key: "sessionListMetadata",
-			stateSchema: sessionListMetadataSchema,
-			init: () => ({
-				blank: true,
-				lastPromptAt: null
-			}),
-			apply: applySessionListMetadata,
-			wire: {
-				viewSchema: sessionListMetadataSchema,
-				view: (state) => state
-			},
-			stateVersion: 1
-		});
 		await this.ctx.sessionProjections.register({
 			key: "imageLimits",
 			stateSchema: z$1.null(),
@@ -2819,17 +2678,17 @@ var ApiSessionList = class {
 	}
 	/**
 	* Build one current attached-Session summary.
-	* Blankness and recency come from the `sessionListMetadata` handle; projection
+	* Blankness and recency come from `sessionQuery.getListMetadata`; projection
 	* hints carry every summary key computed through `snapshot`. The first call
 	* for a Session computes these projections over its whole in-memory log, and
-	* later calls advance them incrementally. The handle read and the hint with
-	* the same key come from one cell; the handle read does not depend on any
+	* later calls advance them incrementally. The metadata read and the hint with
+	* the same key come from one cell; the metadata read does not depend on any
 	* other unit's view.
 	* @param session - attached Session to summarize.
 	* @returns current list metadata and available projections.
 	*/
 	summaryFor(session) {
-		const metadata = this.listMetadata.stateOf(session);
+		const metadata = this.ctx.sessionQuery.getListMetadata(session);
 		const projections = this.projectionsFor(session.header, session);
 		return {
 			sessionId: session.id,
@@ -2906,7 +2765,7 @@ var ApiSessionList = class {
 		try {
 			const visible = await provider.listSessions(signal);
 			signal.throwIfAborted();
-			const visibleIds = new Set(visible.filter((record) => record.header.cwd !== void 0).map((record) => record.header.id));
+			const visibleIds = new Set(visible.filter((record) => record.header.cwd !== void 0 && record.header.origin !== "subagent" && record.header.origin !== "side").map((record) => record.header.id));
 			if (visibleIds.size === 0) return {
 				items: [],
 				hasMore: false
@@ -2983,9 +2842,13 @@ var ApiSessionList = class {
 	projectionsFor(header, session) {
 		try {
 			const keys = this.ctx.sessionProjections.summaryKeys();
-			if (session !== void 0) return hintsOf("sequenced", this.ctx.sessionProjections.snapshot(session, keys));
-			const cache = this.ctx.get("sessionProjectionCache");
-			return hintsOf("cached", cache?.cachedSnapshot(header, keys) ?? cache?.cachedPredecessorTitle(header));
+			if (session !== void 0) {
+				const snapshot = this.ctx.sessionProjections.getProjections(session, keys);
+				if ("error" in snapshot) throw snapshot.error;
+				return hintsOf("sequenced", snapshot);
+			}
+			const projections = this.ctx.sessionProjections;
+			return hintsOf("cached", projections.getProjectionsFromCache(header, keys) ?? projections.getProjectionsFromCache(header, ["title"], { acceptLowerFormatVersion: true }));
 		} catch (error) {
 			this.ctx.logger.warn(`api-session.list: projection column for "${header.id}" failed; serving the row without it: ${String(error)}`);
 			return;
@@ -3488,29 +3351,6 @@ var __disposeResources = (function(SuppressedError) {
 	var e = new Error(message);
 	return e.name = "SuppressedError", e.error = error, e.suppressed = suppressed, e;
 });
-/**
-* Extract the Session resource from an ID or a history address.
-*
-* Registers as the `session` kind default, so it applies to every Remote method of
-* every namespace: a top-level `sessionId` parameter, otherwise the first object
-* parameter carrying `sessionId` or an `address`. A new request type whose first
-* object parameter has an unrelated `address` field would be read as an address.
-* @param input - validated wire arguments and their ordered parameter descriptions.
-* @returns the named Session identity, otherwise the first object's Session identity or history address.
-* @throws Error when the request object supplies both sessionId and address.
-*/
-function resolveSessionResource({ args, parameters }) {
-	const sessionParameter = parameters.find((parameter) => parameter.name === "sessionId" || parameter.wire === "sessionId");
-	if (sessionParameter !== void 0) return args[sessionParameter.wire];
-	for (const parameter of parameters) {
-		const value = args[parameter.wire];
-		if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
-		const request = value;
-		const address = request.address;
-		if (request.sessionId !== void 0 && address !== void 0) throw new Error("Session resource request must not contain both sessionId and address");
-		return request.sessionId ?? (address === void 0 ? void 0 : address.kind === "session" ? address.sessionId : address.childSessionId);
-	}
-}
 /** Host service backing the generated `ctx.remote.session` namespace. */
 let SessionController = (() => {
 	let _classSuper = TypertRemoteService;
@@ -3519,11 +3359,6 @@ let SessionController = (() => {
 	let _search_decorators;
 	let _create_decorators;
 	let _selectModel_decorators;
-	let _initializeDefaultModel_decorators;
-	let _modelCatalog_decorators;
-	let _canOpenWorkspacePath_decorators;
-	let _openWorkspacePath_decorators;
-	let _workspacePathApplications_decorators;
 	let _rename_decorators;
 	let _fork_decorators;
 	let _prompt_decorators;
@@ -3547,11 +3382,6 @@ let SessionController = (() => {
 			_search_decorators = [Remote("search")];
 			_create_decorators = [Remote("create")];
 			_selectModel_decorators = [Remote("selectModel")];
-			_initializeDefaultModel_decorators = [Remote];
-			_modelCatalog_decorators = [Remote("modelCatalog")];
-			_canOpenWorkspacePath_decorators = [Remote];
-			_openWorkspacePath_decorators = [Remote("openWorkspacePath")];
-			_workspacePathApplications_decorators = [Remote("workspacePathApplications")];
 			_rename_decorators = [Remote("rename")];
 			_fork_decorators = [Remote("fork")];
 			_prompt_decorators = [Remote("prompt")];
@@ -3609,61 +3439,6 @@ let SessionController = (() => {
 				access: {
 					has: (obj) => "selectModel" in obj,
 					get: (obj) => obj.selectModel
-				},
-				metadata: _metadata
-			}, null, _instanceExtraInitializers);
-			__esDecorate(this, null, _initializeDefaultModel_decorators, {
-				kind: "method",
-				name: "initializeDefaultModel",
-				static: false,
-				private: false,
-				access: {
-					has: (obj) => "initializeDefaultModel" in obj,
-					get: (obj) => obj.initializeDefaultModel
-				},
-				metadata: _metadata
-			}, null, _instanceExtraInitializers);
-			__esDecorate(this, null, _modelCatalog_decorators, {
-				kind: "method",
-				name: "modelCatalog",
-				static: false,
-				private: false,
-				access: {
-					has: (obj) => "modelCatalog" in obj,
-					get: (obj) => obj.modelCatalog
-				},
-				metadata: _metadata
-			}, null, _instanceExtraInitializers);
-			__esDecorate(this, null, _canOpenWorkspacePath_decorators, {
-				kind: "method",
-				name: "canOpenWorkspacePath",
-				static: false,
-				private: false,
-				access: {
-					has: (obj) => "canOpenWorkspacePath" in obj,
-					get: (obj) => obj.canOpenWorkspacePath
-				},
-				metadata: _metadata
-			}, null, _instanceExtraInitializers);
-			__esDecorate(this, null, _openWorkspacePath_decorators, {
-				kind: "method",
-				name: "openWorkspacePath",
-				static: false,
-				private: false,
-				access: {
-					has: (obj) => "openWorkspacePath" in obj,
-					get: (obj) => obj.openWorkspacePath
-				},
-				metadata: _metadata
-			}, null, _instanceExtraInitializers);
-			__esDecorate(this, null, _workspacePathApplications_decorators, {
-				kind: "method",
-				name: "workspacePathApplications",
-				static: false,
-				private: false,
-				access: {
-					has: (obj) => "workspacePathApplications" in obj,
-					get: (obj) => obj.workspacePathApplications
 				},
 				metadata: _metadata
 			}, null, _instanceExtraInitializers);
@@ -3855,7 +3630,6 @@ let SessionController = (() => {
 			"agents",
 			"attachments",
 			"fileUploads",
-			"fs",
 			"llm",
 			"remoteAccess",
 			"sessions",
@@ -3866,7 +3640,7 @@ let SessionController = (() => {
 			"workspaceRegistry"
 		];
 		static Config = z.object({
-			nativeOpen: z.boolean(),
+			nativeOpen: z.never().description("Moved to the workspace-files plugin configuration."),
 			listWorkSliceMs: z.natural().min(1).default(16)
 		});
 		historyController = __runInitializers(this, _instanceExtraInitializers);
@@ -3876,26 +3650,15 @@ let SessionController = (() => {
 		commands;
 		controlState;
 		listState;
-		openPath;
-		fileApplications;
-		openFileApplication;
-		revealPath;
-		canOpenPath;
 		listWorkSliceMs;
 		promotions = /* @__PURE__ */ new Set();
 		/**
 		* @param ctx - Host context containing the Session capability assembly.
-		* @param config - native-opener and list-scheduling deployment policy.
-		* @param internals - host integrations replaceable by direct unit tests.
+		* @param config - list-scheduling deployment policy.
 		*/
-		constructor(ctx, config, internals = {}) {
+		constructor(ctx, config) {
 			super(ctx, "sessionController", { namespace: "session" });
 			this.listWorkSliceMs = SessionController.Config(config).listWorkSliceMs;
-			this.fileApplications = internals.fileApplications ?? nativeFileApplications;
-			this.openFileApplication = internals.openFileApplication ?? openNativeFileApplication;
-			this.openPath = internals.openPath ?? openNativeAssociatedPath;
-			this.revealPath = internals.revealPath ?? revealNativePath;
-			this.canOpenPath = internals.canOpenPath ?? (() => config.nativeOpen ?? (internals.openPath !== void 0 || canOpenNativePath()));
 		}
 		async [Service.init]() {
 			const ctx = this.ctx;
@@ -3922,7 +3685,6 @@ let SessionController = (() => {
 			ctx.fiber.assertActive();
 			await this.listState.initialize();
 			ctx.fiber.assertActive();
-			ctx.plugin(SessionFileReferences);
 			ctx.plugin(SessionMediaReferences);
 			ctx.plugin(SessionSkillCatalog);
 			ctx.plugin(ArchivedSessionGate);
@@ -4033,96 +3795,6 @@ let SessionController = (() => {
 			return this.commands.selectModel(request);
 		}
 		/**
-		* Select the first available account model after login when no provider API key is configured.
-		* @returns after saving the first available model or retaining the existing default.
-		*/
-		async initializeDefaultModel() {
-			const provider = "deepseek-account";
-			if (await hasProviderApiKey(this.ctx)) return;
-			const model = (await buildModelCatalog(this.ctx)).groups.find((group) => group.id === provider)?.models[0];
-			if (model === void 0) throw new RemoteError("session/provider-models-unavailable", `provider "${provider}" has no available models`, { provider });
-			const selection = {
-				provider,
-				model: model.id,
-				...model.reasoning?.defaultEffort === void 0 ? {} : { reasoningEffort: ReasoningEffortId(model.reasoning.defaultEffort) }
-			};
-			await this.ctx.agentDefaultModel.saveSelection(selection);
-		}
-		/**
-		* Describe every currently routable model for Host-generation selectors.
-		* @returns provider-grouped models, the deployment default, and isolated provider failures.
-		*/
-		modelCatalog() {
-			return buildModelCatalog(this.ctx);
-		}
-		/**
-		* Report whether this deployment can hand a Session workspace path to a native desktop.
-		* @returns true when the matching open operation is available.
-		*/
-		canOpenWorkspacePath() {
-			return this.canOpenPath();
-		}
-		/**
-		* Describe the serving desktop for authenticated file-action routes.
-		* @returns Host name, configured availability, and platform-specific file-manager behavior.
-		*/
-		workspaceDesktop() {
-			const fileManager = nativeFileManager();
-			return {
-				name: hostname(),
-				available: fileManager !== null && this.canOpenPath(),
-				fileManager
-			};
-		}
-		/**
-		* Verify one path through the composed filesystem and open it on the Host desktop.
-		* @param request - path after best-effort Session workspace resolution.
-		* @param signal - caller lifetime; abort terminates the native command.
-		* @returns confirmation after the native opener accepts the path.
-		* @throws RemoteError when the request is invalid, has no verified Host mapping, is cancelled, or the opener fails.
-		*/
-		async openWorkspacePath(request, signal) {
-			try {
-				const path = await this.verifyDesktopPath(request.path, signal);
-				if (request.action === "reveal") await this.revealPath(path, signal);
-				else if (request.application !== void 0) await this.openFileApplication(path, request.application, signal);
-				else await this.openPath(path, signal);
-				return { opened: true };
-			} catch (error) {
-				if (signal.aborted) throw new RemoteError("gateway/cancelled", "path open was aborted", {});
-				if (error instanceof RemoteError) throw error;
-				throw new RemoteError("gateway/internal", "path open failed", {}, { cause: error });
-			}
-		}
-		/**
-		* Query current file handlers on the serving desktop without activating an Agent.
-		* @param request - file path in Host filesystem syntax.
-		* @param signal - caller lifetime, propagated to filesystem and desktop queries.
-		* @returns OS application names, icons, and default selection; empty when desktop opening is unavailable.
-		* @throws RemoteError when the path is invalid, the query is cancelled, or native discovery fails.
-		*/
-		async workspacePathApplications(request, signal) {
-			if (!this.canOpenPath()) return [];
-			try {
-				const path = await this.verifyDesktopPath(request.path, signal);
-				return await this.fileApplications(path, signal);
-			} catch (error) {
-				if (signal.aborted) throw new RemoteError("gateway/cancelled", "application query was aborted", {});
-				if (error instanceof RemoteError) throw error;
-				throw new RemoteError("gateway/internal", "file application query failed", {}, { cause: error });
-			}
-		}
-		async verifyDesktopPath(path, signal) {
-			if (path.length === 0) throw new RemoteError("gateway/bad-request", "A non-empty file path is required", {});
-			signal.throwIfAborted();
-			const hostPath = resolve(path);
-			const { fs } = this.ctx;
-			const mapped = fs.processPathFromHostPath(hostPath);
-			if (mapped === void 0 || fs.processPath(await fs.resolve(mapped, { signal })) !== hostPath) throw new RemoteError("gateway/bad-request", "Path has no verified Host path", {});
-			signal.throwIfAborted();
-			return hostPath;
-		}
-		/**
 		* Rename one Session after explicitly resuming it.
 		* @param request - Session identity and proposed title.
 		* @returns the accepted title and durable event sequence.
@@ -4134,13 +3806,10 @@ let SessionController = (() => {
 		* Fork one cold-readable exact event prefix into a new Session. An omitted
 		* boundary selects the latest completed-turn prefix; an open cut receives
 		* synthetic fork closers.
-		* @param request - source Session, optional exact inclusive event boundary, and migration preflight choice.
+		* @param request - source Session, optional exact inclusive event boundary, migration preflight choice, and child origin.
 		* @returns the new Session identity.
 		*/
-		async fork(request) {
-			if (request.allowMigration === false && this.ctx.sessions.get(request.sessionId) === void 0) {
-				if ((await this.ctx.get("sessionPersistence")?.stat(request.sessionId))?.formatStatus === "migration-required" && this.ctx.sessions.get(request.sessionId) === void 0) throw new RemoteError("session/migration-required", "Open the source Session to complete migration before forking", { sessionId: request.sessionId });
-			}
+		fork(request) {
 			return this.commands.fork(request);
 		}
 		/**
@@ -4219,7 +3888,7 @@ let SessionController = (() => {
 		* Subscribe to Session projection changes.
 		* @param request - target Session.
 		* @param signal - subscription cancellation.
-		* @returns readiness followed by one projection change frame per committed event.
+		* @returns readiness followed by one projection change frame per driven event.
 		*/
 		observeProjections(request, signal) {
 			return this.historyController.observeProjections(request, signal);
@@ -4304,4 +3973,4 @@ let SessionController = (() => {
 	};
 })();
 //#endregion
-export { ApiSessionNotFound, SessionController, SessionController as default, SessionFileReferences, SessionSkillCatalog };
+export { ApiSessionNotFound, SessionController, SessionController as default, SessionSkillCatalog };

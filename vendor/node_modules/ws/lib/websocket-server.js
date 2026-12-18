@@ -107,8 +107,10 @@ class WebSocketServer extends EventEmitter {
         const body = http.STATUS_CODES[426];
 
         res.writeHead(426, {
+          Connection: 'Upgrade',
           'Content-Length': body.length,
-          'Content-Type': 'text/plain'
+          'Content-Type': 'text/plain',
+          Upgrade: 'websocket'
         });
         res.end(body);
       });
@@ -249,11 +251,13 @@ class WebSocketServer extends EventEmitter {
 
     const key = req.headers['sec-websocket-key'];
     const upgrade = req.headers.upgrade;
-    const version = +req.headers['sec-websocket-version'];
+    const version = req.headers['sec-websocket-version'];
 
     if (req.method !== 'GET') {
       const message = 'Invalid HTTP method';
-      abortHandshakeOrEmitwsClientError(this, req, socket, 405, message);
+      abortHandshakeOrEmitwsClientError(this, req, socket, 405, message, {
+        Allow: 'GET'
+      });
       return;
     }
 
@@ -269,7 +273,7 @@ class WebSocketServer extends EventEmitter {
       return;
     }
 
-    if (version !== 13 && version !== 8) {
+    if (version !== '13' && version !== '8') {
       const message = 'Missing or invalid Sec-WebSocket-Version header';
       abortHandshakeOrEmitwsClientError(this, req, socket, 400, message, {
         'Sec-WebSocket-Version': '13, 8'
@@ -329,7 +333,7 @@ class WebSocketServer extends EventEmitter {
     if (this.options.verifyClient) {
       const info = {
         origin:
-          req.headers[`${version === 8 ? 'sec-websocket-origin' : 'origin'}`],
+          req.headers[`${version === '8' ? 'sec-websocket-origin' : 'origin'}`],
         secure: !!(req.socket.authorized || req.socket.encrypted),
         req
       };

@@ -1,16 +1,34 @@
-/** Client-safe Computer Use permission observations and saved application decisions. */
+/** Client-safe Computer Use permission observations, saved application decisions, and live Session applications. */
 import type { CuaApplicationGrant } from './application-types.ts'
 export type { CuaApplicationGrant, CuaApplicationId } from './application-types.ts'
 
+/** Live activity state of an application a Session operated on through Computer Use. */
+export type CuaSessionAppStatus = 'running' | 'done' | 'inactive'
+
+/** One application a live Session operated on through Computer Use, as its Session panel row shows it. */
+export interface CuaSessionApp {
+  readonly appId: CuaApplicationGrant['id']
+  /** Application label from the authorization that admitted the operation. */
+  readonly appName: string
+  /** Unix epoch milliseconds of the latest qualifying Computer Use operation (window operation or `launchApp`). */
+  readonly lastUsedAt: number
+  /**
+   * Activity state of the application: `running` while an active handle exists and an operating Session whose handle
+   * has not closed operated it within the last 60 seconds and is currently running; `done` while an active handle
+   * exists otherwise; `inactive` once no active handle remains.
+   */
+  readonly status: CuaSessionAppStatus
+}
+
 /** macOS privileges used by the native provider. */
 export type CuaSystemPermission = 'accessibility' | 'screenRecording'
-/** Observed process; neither the helper nor its parent is assumed to be the TCC owner. */
+/** Observed macOS process; the helper and its parent may differ from the TCC owner. */
 export interface CuaPermissionProcess {
   pid: number
   path?: string | undefined
   name?: string | undefined
 }
-/** Native access observations tagged with Node platform identifiers; distinct from model capability platform names. */
+/** Native access observations tagged with the provider's CUA platform; distinct from Node process.platform values. */
 export type CuaSystemPermissionState = {
   platform: 'darwin'
   accessibility: boolean
@@ -20,16 +38,16 @@ export type CuaSystemPermissionState = {
   /** Application macOS reports as responsible for the helper, captured at startup; absent when it cannot be identified. */
   launchApplication?: { name: string; path: string; icon?: string | undefined } | undefined
 } | {
-  platform: 'win32'
+  platform: 'windows'
   sessionLocked: boolean | null
   captureAvailable: boolean
   elevated: boolean
-  helper: CuaPermissionProcess
+  helper: Omit<CuaPermissionProcess, 'pid'>
 }
-/** Saved grants and refused applications, independent of native permission checks and icons. */
+/** Saved grants and denied applications, independent of native permission checks and icons. */
 export interface CuaApplicationState {
   allowedApps: readonly CuaApplicationGrant[]
-  /** Refusals from any session, excluding saved grants; other sessions may still hold session access. */
+  /** Persistent denials and revoked-session refusals, excluding saved grants. */
   blockedApps: readonly CuaApplicationGrant[]
   persistentAvailable: boolean
 }

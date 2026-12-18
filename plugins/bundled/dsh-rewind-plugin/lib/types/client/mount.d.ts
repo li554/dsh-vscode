@@ -1,6 +1,8 @@
 /**
- * A2 element-tree mount: one extra action inside the official user/steering
- * message rows.
+ * A2 element-tree mount: one extra action inside the official steering row.
+ * Durable user rows use the official `conversation.chat.user-actions` slot
+ * (`./action.tsx`), so this private seam stays only where the harness has no
+ * action seat.
  *
  * The actions row is built by the official renderer, so the action can only be
  * added while that row is constructed. The mount takes over the slot entry's
@@ -27,8 +29,6 @@ export interface RowAction {
     readonly sessionId: string;
     /** Durable log seq of the message. */
     readonly seq: number;
-    /** Message time, epoch ms. */
-    readonly time: number;
     /** The row's joined text — the Copy target, known only when the actions row is built. */
     readonly text: string;
 }
@@ -61,7 +61,7 @@ export interface RowActionMount {
     readonly render: RowActionRenderer;
 }
 /**
- * Take over the user/steering row components so every rendered row's actions row
+ * Take over the steering row component so every rendered row's actions row
  * carries `render`'s element.
  *
  * Ledger methods are always called on `slots` itself: the live service is a

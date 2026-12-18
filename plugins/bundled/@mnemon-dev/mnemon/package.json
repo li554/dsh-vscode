@@ -1,6 +1,6 @@
 {
   "name": "@mnemon-dev/mnemon",
-  "version": "0.2.8",
+  "version": "0.2.15",
   "description": "Persistent memory and durable agency for LLM agents",
   "type": "module",
   "bin": {
@@ -11,10 +11,12 @@
     "lib",
     "targets.json",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "LICENSE.v8",
+    "LICENSE.memory-agent"
   ],
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --experimental-test-module-mocks --test test/*.test.mjs"
   },
   "engines": {
     "node": ">=22"
@@ -38,11 +40,11 @@
     "access": "public"
   },
   "optionalDependencies": {
-    "@mnemon-dev/mnemon-darwin-x64": "npm:@mnemon-dev/mnemon@0.2.8-darwin-x64",
-    "@mnemon-dev/mnemon-darwin-arm64": "npm:@mnemon-dev/mnemon@0.2.8-darwin-arm64",
-    "@mnemon-dev/mnemon-linux-x64": "npm:@mnemon-dev/mnemon@0.2.8-linux-x64",
-    "@mnemon-dev/mnemon-linux-arm64": "npm:@mnemon-dev/mnemon@0.2.8-linux-arm64",
-    "@mnemon-dev/mnemon-win32-x64": "npm:@mnemon-dev/mnemon@0.2.8-win32-x64",
-    "@mnemon-dev/mnemon-win32-arm64": "npm:@mnemon-dev/mnemon@0.2.8-win32-arm64"
+    "@mnemon-dev/mnemon-darwin-x64": "npm:@mnemon-dev/mnemon@0.2.15-darwin-x64",
+    "@mnemon-dev/mnemon-darwin-arm64": "npm:@mnemon-dev/mnemon@0.2.15-darwin-arm64",
+    "@mnemon-dev/mnemon-linux-x64": "npm:@mnemon-dev/mnemon@0.2.15-linux-x64",
+    "@mnemon-dev/mnemon-linux-arm64": "npm:@mnemon-dev/mnemon@0.2.15-linux-arm64",
+    "@mnemon-dev/mnemon-win32-x64": "npm:@mnemon-dev/mnemon@0.2.15-win32-x64",
+    "@mnemon-dev/mnemon-win32-arm64": "npm:@mnemon-dev/mnemon@0.2.15-win32-arm64"
   }
 }

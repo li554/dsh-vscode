@@ -6,5 +6,4 @@ export interface ProviderIconProps {
     className?: string | undefined;
     title?: string | undefined;
 }
-/** Only the owning plugin supplies image data; unknown brands get a neutral mark. */
 export declare function ProviderIcon({ providerId, icon, className, title }: ProviderIconProps): JSX.Element;

@@ -1,78 +1,76 @@
-/**
- * Host config store: one JSON file (`$DSH_HOME/dsh-ssh.json`, defaulting
- * to `~/.dsh`) holding every
- * SSH host entry, written atomically (tmp + rename). Also parses the user's
- * standard `~/.ssh/config` for one-shot import. Secrets (passwords,
- * passphrases) live in this user-owned file in plaintext — same trust model
- * as ssh-skill's annotated ssh-config comments; document it, never log it.
- */
-import type { HostPayload, ImportResult, SshHostEntry, SshHostSummary } from './protocol.ts';
-/** Store file location: $DSH_HOME/dsh-ssh.json (defaults to ~/.dsh). */
+/** Atomically persist host entries in `$DSH_HOME/dsh-ssh.json` with every secret encrypted by the system-keychain vault. */
+import type { HostPayload, ImportResult, SshHostEntry, SshHostSummary, SshKeyPayload, SshKeySummary, SshPanelHostSummary } from './protocol.ts';
+import { type SecretEnvelope, type SecretVault } from './secret-vault.ts';
 export declare function storePath(): string;
-/** The user's standard OpenSSH config path. */
 export declare function sshConfigPath(): string;
-/** Validate the wire shape of a host payload; returns a message or undefined. */
+type StoredSecret = string | SecretEnvelope;
+interface StoredHostEntry extends Omit<SshHostEntry, 'auth'> {
+    auth: Omit<SshHostEntry['auth'], 'password' | 'passphrase' | 'privateKey'> & {
+        password?: StoredSecret;
+        passphrase?: StoredSecret;
+        privateKey?: StoredSecret;
+    };
+}
 export declare function validateHostPayload(payload: unknown): string | undefined;
-/** Validate an alias for creation. */
 export declare function validateAlias(alias: string): string | undefined;
-/**
- * The host store. Pure file I/O — no cordis dependency, unit-testable.
- */
 export declare class HostStore {
-    /** The JSON file path. */
     readonly path: string;
-    /** Optional override of the ~/.ssh/config path (tests). */
     private readonly sshConfigOverride;
-    /**
-     * @param path - store file path (defaults to the standard location).
-     * @param sshConfigOverride - ssh config path override (tests only).
-     */
-    constructor(path?: string, sshConfigOverride?: string);
-    /** Load all entries (empty store when the file is absent). */
-    list(): SshHostEntry[];
-    /** Find one entry by alias. */
+    private readonly vault;
+    constructor(path?: string, sshConfigOverride?: string, vault?: SecretVault);
+    list(query?: string): SshHostEntry[];
+    /** Secret-free host list that never opens the keychain, decrypts, or migrates the store. */
+    listSummaries(query?: string): SshHostSummary[];
+    /** Browser-only host list with the same keychain-free guarantee as listSummaries. */
+    listPanelSummaries(query?: string): SshPanelHostSummary[];
+    /** Presence check that never decrypts, so plugin activation does not depend on keychain availability. */
+    hasStoredHosts(): boolean;
     find(alias: string): SshHostEntry | undefined;
-    /** Secret-free projection for the browser and agent surfaces. */
-    summarize(entry: SshHostEntry): SshHostSummary;
-    /** Create one entry. Throws on alias collision or invalid payload. */
+    /** Secret-free host lookup that never opens the keychain, decrypts, or migrates the store. */
+    findSummary(alias: string): SshHostSummary | undefined;
+    /** Secret-free projection for browser and agent surfaces. */
+    summarize(entry: SshHostEntry | StoredHostEntry): SshHostSummary;
+    /** Browser-only projection exposing the stored key path for managed-key matching. */
+    summarizePanel(entry: SshHostEntry | StoredHostEntry): SshPanelHostSummary;
     create(payload: HostPayload): SshHostEntry;
-    /** Update the fields present in `patch`; unknown aliases throw. */
     update(alias: string, patch: Partial<HostPayload>): SshHostEntry;
-    /** Remove one entry. */
     delete(alias: string): void;
+    listKeys(): SshKeySummary[];
+    /** Register a local key path or an imported private-key body. */
+    createKey(payload: SshKeyPayload): SshKeySummary;
+    /** Omitted fields and a blank passphrase preserve stored values. */
+    updateKey(id: string, patch: SshKeyPayload): SshKeySummary;
+    /** Delete only the managed reference; host auth.keyPath values remain untouched. */
+    deleteKey(id: string): void;
+    /** Resolve a transient managed-key selection into the host's runtime key material. */
+    resolveManagedKey<T extends HostPayload | Partial<HostPayload>>(payload: T): T;
+    private summarizeKey;
     /**
-     * Import hosts from `~/.ssh/config`: Host blocks with a single non-wildcard
-     * pattern become entries (a missing HostName falls back to the pattern
-     * itself; key auth via IdentityFile; jump hosts via ProxyJump; ProxyCommand
-     * kept verbatim). `Include` files are expanded, and `Match` blocks,
-     * wildcard patterns, and aliases that already exist are skipped with a
-     * reason instead of silently disappearing.
-     * @returns import statistics.
+     * Import single-pattern Host blocks, expanding Include and preserving
+     * ProxyCommand. Skip Match, wildcard, invalid, and existing aliases with a
+     * reason; a missing HostName falls back to the pattern.
      */
     importFromSshConfig(): ImportResult;
-    private skippedBlocks;
-    /**
-     * Last parsed store keyed by file identity. list/find ride every acquire
-     * and GUI refresh; re-reading and re-parsing the whole file each call is
-     * wasted work when the file has not changed. Any save invalidates.
-     */
+    /** Cache parsed store data by file identity; every save invalidates it. */
     private cache;
     private load;
+    private readStored;
+    private storedHosts;
     private save;
+    private hydrate;
+    private dehydrate;
+    private readSecret;
+    private writeSecret;
+    private writeStored;
 }
-/** Normalize an agent endpoint for storage: trim, expand `~`, and resolve the SSH_AUTH_SOCK token. */
+/** Trim an agent path, expand `~`, and resolve the SSH_AUTH_SOCK token. */
 export declare function normalizeAgentPath(agentPath: string | undefined): string | undefined;
-/**
- * Normalize a ProxyCommand for storage: trim, and treat an empty value or
- * OpenSSH's `none` keyword as "no proxy command" (an explicit clear).
- */
+/** Trim ProxyCommand and treat empty or OpenSSH `none` as an explicit clear. */
 export declare function normalizeProxyCommand(raw: string | undefined): string | undefined;
 /**
- * Read an ssh_config `ForwardAgent` value into the stored boolean flag. Only
- * an explicit yes/true/on enables forwarding; an absent value, no/false/off,
- * and anything unrecognized leave it off instead of failing the import — an
- * unknown keyword must never cost the user the whole Host block.
+ * Enable forwarding only for explicit yes/true/on. Unknown values leave it
+ * off without discarding the Host block.
  */
 export declare function parseForwardAgentValue(raw: string | undefined): boolean;
-/** Expand a leading `~` in a filesystem path. */
 export declare function expandHome(path: string): string;
+export {};

@@ -1,0 +1,174 @@
+import { launchEnvironmentOf, launchedThroughSsh } from "@deepseek-ai/dsh-launch-environment";
+import { accessSync, constants } from "node:fs";
+import { delimiter, join } from "node:path";
+import { isLoopbackHost } from "@deepseek-ai/dsh-host-webserver";
+//#region lib/types/advertisement.js
+/**
+* Boot-time advertisement contract between the adaptive chooser's Host face,
+* which resolves the backend, and its browser face, which selects the surface
+* Factory. The value travels as a structured index-injection global, so it
+* must stay JSON-serializable.
+* @module @deepseek-ai/dsh-host-directory-picker-auto/advertisement
+*/
+/**
+* Page-global property carrying the advertisement. `__DSH_DIRECTORY_PICKER__`
+* already names the desktop preload's directory-picker bridge and must not be
+* reused here.
+*/
+const DIRECTORY_PICKER_BACKEND_KEY = "__DSH_DIRECTORY_PICKER_BACKEND__";
+//#endregion
+//#region lib/types/probe.js
+/**
+* PATH probe for the native backend's Linux chooser binaries: one boot-time
+* sampled fact for the resolver, so an attended Linux host without
+* zenity/kdialog keeps the working `browse` interaction instead of a backend
+* whose every pick fails.
+* @module @deepseek-ai/dsh-host-directory-picker-auto/probe
+*/
+/** The chooser binaries the native backend can drive on Linux (zenity, KDialog fallback). */
+const LINUX_CHOOSER_BINARIES = ["zenity", "kdialog"];
+/**
+* Whether the current process may execute the candidate path.
+* @param candidate - absolute or PATH-joined file path.
+* @returns true only for an existing executable file.
+*/
+function canExecute(candidate) {
+	try {
+		accessSync(candidate, constants.X_OK);
+	} catch {
+		return false;
+	}
+	return true;
+}
+/**
+* Scan a PATH value for one of the native backend's Linux chooser binaries.
+* @param pathValue - the `PATH` environment value (absent or empty scans nothing).
+* @param isExecutable - executability predicate ({@link canExecute} in production; injected for deterministic tests).
+* @returns whether any PATH directory holds an executable chooser binary.
+*/
+function hasLinuxChooserBinary(pathValue, isExecutable) {
+	for (const dir of (pathValue ?? "").split(delimiter)) {
+		if (dir === "") continue;
+		for (const name of LINUX_CHOOSER_BINARIES) if (isExecutable(join(dir, name))) return true;
+	}
+	return false;
+}
+//#endregion
+//#region lib/types/resolve.js
+/**
+* Boot-time backend resolution for the adaptive directory-picker composition:
+* one pure decision from sampled host facts to a concrete backend kind. The
+* caller samples exactly once per boot, so the mounted capability stays
+* stable for the service lifetime as the seam requires.
+* @module @deepseek-ai/dsh-host-directory-picker-auto/resolve
+*/
+/** An env value counts only when set and non-blank (an empty export is "unset" by shell convention). */
+const present = (value) => value !== void 0 && value !== "";
+/**
+* Resolve which backend serves this boot. `native` requires every signal that
+* the operator can see the host display and the native backend can serve it:
+* no remote-authority trust, a loopback bind (remote-authority trust or a
+* non-loopback bind admits remote browsers no OS chooser can reach), no SSH
+* launch (a forwarded connection cannot display the server's chooser), and a
+* servable display session — assumed on darwin/win32, requiring
+* `DISPLAY`/`WAYLAND_DISPLAY` plus a chooser binary on linux, and never true
+* elsewhere (the native backend drives exactly darwin/win32/linux). Anything
+* ambiguous resolves to
+* `browse`, which works everywhere.
+* @param facts - the sampled host facts.
+* @returns the backend kind to mount.
+*/
+function resolveDirectoryPickerBackend(facts) {
+	if (process.env.DSH_EMBEDDED === "1") return "browse";
+	if (facts.allowsRemoteAuthorities || !isLoopbackHost(facts.bindHost)) return "browse";
+	if (facts.ssh) return "browse";
+	if (facts.platform === "darwin" || facts.platform === "win32") return "native";
+	if (facts.platform !== "linux" || !facts.linuxChooser) return "browse";
+	return present(facts.env.DISPLAY) || present(facts.env.WAYLAND_DISPLAY) ? "native" : "browse";
+}
+//#endregion
+//#region lib/types/index.js
+/**
+* Adaptive directory picker, Host face. The plugin resolves the host's
+* situation once at boot (remote-authority trust, bind host, SSH launch,
+* display session, chooser binary), mounts the matching backend as an
+* ordinary Loader entry in the in-memory root tree, and advertises the
+* resolved kind to every rendered page. Its browser face
+* (`exports["./client"]`, discovered through the package.json `dsh.client`
+* declaration) reads that advertisement and fills the workspace directory
+* flows with the matching surface Factory; both picking surfaces are always
+* registered in the browser independently of this plugin.
+* @module @deepseek-ai/dsh-host-directory-picker-auto
+*/
+/** Cordis plugin name. */
+const name = "directory-picker-auto";
+/**
+* Required services: HTTP deployment settings (`webServer`), the Connection
+* trust policy (`connection`), and the entry tree the backend mounts into
+* (`loader`).
+*/
+const inject = [
+	"webServer",
+	"connection",
+	"loader"
+];
+/**
+* Host backend package per resolved kind — fixed composition vocabulary, not a
+* tunable. Exported because the reference is a runtime string the static
+* config gate cannot see in a yml row: `verify-cordis-config` requires every
+* app composing this chooser to declare both values as dependencies.
+*/
+const BACKEND_PACKAGES = {
+	native: "@deepseek-ai/dsh-host-directory-picker-native",
+	browse: "@deepseek-ai/dsh-host-directory-picker-browse"
+};
+/**
+* Resolve the interaction from one boot-time sample, advertise it to every
+* rendered page, and mount its backend as a Loader entry. The effect's
+* disposer removes the entry and joins its fiber's teardown, so unloading
+* this plugin returns only after the backend (and its dependents) quiesced.
+* Browser-side surface registration is not tied to this fiber: both surfaces
+* are always registered Factory providers.
+* @param ctx - cordis context carrying the injected services.
+*/
+async function apply(ctx) {
+	const backend = resolveDirectoryPickerBackend({
+		bindHost: ctx.webServer.host,
+		allowsRemoteAuthorities: ctx.connection.allowsRemoteAuthorities,
+		platform: process.platform,
+		ssh: launchedThroughSsh(launchEnvironmentOf(ctx)),
+		env: process.env,
+		linuxChooser: hasLinuxChooserBinary(process.env.PATH, canExecute)
+	});
+	const advertisement = { kind: backend };
+	ctx.on("webserver/index-inject", (table) => {
+		table.push({
+			kind: "global",
+			name: DIRECTORY_PICKER_BACKEND_KEY,
+			value: advertisement
+		});
+	});
+	await ctx.effect(async () => {
+		const name = BACKEND_PACKAGES[backend];
+		const id = await ctx.loader.create({ name });
+		try {
+			const entry = ctx.loader.resolve(id);
+			if (entry.fiber === void 0) throw new Error(`directory-picker-auto: failed to load ${name}`);
+			await entry.fiber.await();
+		} catch (cause) {
+			const disposal = ctx.loader.store[id]?.fiber?.dispose();
+			ctx.loader.remove(id);
+			await disposal;
+			throw cause;
+		}
+		return async () => {
+			const entry = ctx.loader.store[id];
+			if (entry === void 0) return;
+			const disposal = entry.fiber?.dispose();
+			ctx.loader.remove(id);
+			await disposal;
+		};
+	}, "directory-picker-auto: backend entry");
+}
+//#endregion
+export { BACKEND_PACKAGES, apply, canExecute, hasLinuxChooserBinary, inject, name, resolveDirectoryPickerBackend };

@@ -1,7 +1,13 @@
+import { i as runProcess, n as ProcessError, r as configuredWindowsBins, t as DEFAULT_MAX_OUTPUT_BYTES } from "./process-sJKtjE73.js";
 import { CATEGORIES, EDGE_TYPES, INTENTS, SOURCES } from "./contracts.js";
-import { i as runProcess, n as DEFAULT_MAX_OUTPUT_BYTES, r as ProcessError, t as NORMALIZED_RELEVANCE_SCORE } from "./adapter-D-BnWkko.js";
+import { t as NORMALIZED_RELEVANCE_SCORE } from "./adapter-WAp2kzf6.js";
 import { i as defineMemorySpaceProviderDefinition, r as defineMemorySpaceProvider, t as MEMORY_SPACE_PROVIDER_API_VERSION } from "./definitions-DfmOqJjR.js";
 //#region src/providers/http.ts
+function bearerAuthHeader(apiKey) {
+	if (typeof apiKey !== "string") return void 0;
+	const token = apiKey.trim().replace(/^Bearer(?:\s+|$)/iu, "").trim();
+	return token === "" ? void 0 : `Bearer ${token}`;
+}
 function jsonObject(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value) ? value : void 0;
 }
@@ -30,7 +36,6 @@ function errorDetail(payload) {
 	const error = jsonObject(root?.error);
 	return jsonString(error?.message) ?? jsonString(error?.detail);
 }
-/** Shared timeout, cancellation, error, and projection behavior for HTTP providers. */
 var HttpMemoryProvider = class {
 	memorySpaces;
 	label;
@@ -92,7 +97,7 @@ var HttpMemoryProvider = class {
 			}
 			if (!response.ok) {
 				const detail = errorDetail(payload);
-				throw new Error(`${label} HTTP ${response.status}${detail === void 0 ? "" : `: ${detail}`}`);
+				throw Object.assign(/* @__PURE__ */ new Error(`${label} HTTP ${response.status}${detail === void 0 ? "" : `: ${detail}`}`), { status: response.status });
 			}
 			return payload;
 		} catch (error) {
@@ -105,4 +110,4 @@ var HttpMemoryProvider = class {
 	}
 };
 //#endregion
-export { CATEGORIES, DEFAULT_MAX_OUTPUT_BYTES, EDGE_TYPES, HttpMemoryProvider, INTENTS, MEMORY_SPACE_PROVIDER_API_VERSION, NORMALIZED_RELEVANCE_SCORE, ProcessError, SOURCES, defineMemorySpaceProvider, defineMemorySpaceProviderDefinition, firstArray, jsonArray, jsonNumber, jsonObject, jsonString, runProcess };
+export { CATEGORIES, DEFAULT_MAX_OUTPUT_BYTES, EDGE_TYPES, HttpMemoryProvider, INTENTS, MEMORY_SPACE_PROVIDER_API_VERSION, NORMALIZED_RELEVANCE_SCORE, ProcessError, SOURCES, bearerAuthHeader, configuredWindowsBins, defineMemorySpaceProvider, defineMemorySpaceProviderDefinition, firstArray, jsonArray, jsonNumber, jsonObject, jsonString, runProcess };

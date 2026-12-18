@@ -2,7 +2,6 @@ import { type ReactNode } from 'react';
 import { installMemorySourceUI, type MemoryComponentUIContext, type MemorySourcePageProps, type MnemonSourceManagementClient, type MnemonTranslate } from 'dsh-mnemon/client';
 import type { MemorySpacesStatus } from '../contracts.ts';
 import type { MemorySpacesPageClient } from './api.ts';
-/** The adapter never gets a transport or chooses another Source instance. */
 export declare function memorySpacesPageClient(management: MnemonSourceManagementClient): MemorySpacesPageClient & {
     status(): Promise<MemorySpacesStatus>;
     canAssist(operation: string): boolean;

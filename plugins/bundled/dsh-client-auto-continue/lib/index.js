@@ -14,135 +14,670 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 */
 var __defProp = Object.defineProperty;
+var __typeError = (msg) => {
+  throw TypeError(msg);
+};
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+var __accessCheck = (obj, member, msg) => member.has(obj) || __typeError("Cannot " + msg);
+var __privateGet = (obj, member, getter) => (__accessCheck(obj, member, "read from private field"), getter ? getter.call(obj) : member.get(obj));
+var __privateAdd = (obj, member, value) => member.has(obj) ? __typeError("Cannot add the same private member more than once") : member instanceof WeakSet ? member.add(obj) : member.set(obj, value);
+var __privateSet = (obj, member, value, setter) => (__accessCheck(obj, member, "write to private field"), setter ? setter.call(obj, value) : member.set(obj, value), value);
+var __privateWrapper = (obj, member, setter, getter) => ({
+  set _(value) {
+    __privateSet(obj, member, value, setter);
+  },
+  get _() {
+    return __privateGet(obj, member, getter);
+  }
+});
 
 // src/index.ts
 import z2 from "@deepseek-ai/schemastery";
+
+// src/host/engine.ts
+import { randomUUID as randomUUID2 } from "node:crypto";
 
 // node_modules/@deepseek-ai/dsh-llm/lib/index.js
 import { createRequire } from "node:module";
 
 // node_modules/@deepseek-ai/dsh-typert-protocol/lib/index.js
-import { Service } from "@deepseek-ai/cordis";
-var RemoteError = class extends Error {
-  /**
-  * @param code - stable failure code declared in {@link RemoteErrorDetailsMap}.
-  * @param message - human diagnostic carried across the wire.
-  * @param details - structured payload typed by the code.
-  * @param options - standard Error options (`cause` survives in-process only).
-  */
-  constructor(code, message, details, options) {
+import { Context, Service } from "@deepseek-ai/cordis";
+
+// node_modules/@deepseek-ai/dsh-error/lib/index.js
+var HarnessError = class extends Error {
+  constructor(message, code, options) {
     super(message, options);
+    /** Stable machine-routable failure class (e.g. `RATE_LIMIT`); route on this, never by parsing `message`. */
     __publicField(this, "code");
-    __publicField(this, "details");
-    /** Structural marker: cross-realm/bundle identification never uses instanceof. */
-    __publicField(this, "isDSHRemoteError", true);
     this.code = code;
-    this.details = details;
-    this.name = "RemoteError";
+    this.name = new.target.name;
   }
 };
-var TYPERT_REMOTE_SEGMENT_PATTERN = /^[A-Za-z0-9_$.-]+$/;
-function isTypertRemoteSegment(value) {
-  return value !== "." && value !== ".." && TYPERT_REMOTE_SEGMENT_PATTERN.test(value);
-}
-var REMOTE_METHOD_DESCRIPTOR = "@deepseek-ai/dsh-typert-protocol/remote-methods";
-function bindTypertRemote(service, serviceKey, options = {}) {
-  validateName("service key", serviceKey);
-  const namespace = options.namespace ?? serviceKey;
-  validateName("namespace", namespace);
-  return Object.freeze({
-    service,
-    serviceKey,
-    namespace
-  });
-}
-var TypertRemoteService = class extends Service {
-  /**
-  * Register the Service and bind the same key to Typert Gateway.
-  * @param ctx - owning Cordis Context.
-  * @param serviceKey - exact Cordis service key and default wire namespace.
-  * @param options - optional distinct wire namespace.
-  */
-  constructor(ctx, serviceKey, options = {}) {
-    super(ctx, serviceKey);
-    /** Visible binding consumed by the Gateway's source-mode discovery. */
-    __publicField(this, "typertRemote");
-    this.typertRemote = bindTypertRemote(this, this.name, options);
-  }
-};
-function Remote(methodExportOrOptions, context) {
-  if (typeof methodExportOrOptions === "string") {
-    validateName("Remote export name", methodExportOrOptions);
-    return remoteDecorator({ kind: "direct" }, void 0, methodExportOrOptions);
-  }
-  if (typeof methodExportOrOptions === "object") {
-    if (remoteOptionMode(methodExportOrOptions) !== "stream" || Reflect.ownKeys(methodExportOrOptions).length !== 1) throw new TypeError('typert-protocol: Remote options must contain exactly mode: "stream"');
-    return remoteDecorator({ kind: "direct" }, "stream");
-  }
-  if (context === void 0) throw new TypeError("typert-protocol: Remote decorator context is missing");
-  addMarkerInitializer(context, { kind: "direct" });
-}
-function remoteOptionMode(options) {
-  return Reflect.get(options, "mode");
-}
-function remoteDecorator(invocation, mode, exportName) {
-  return function(_method, context) {
-    addMarkerInitializer(context, invocation, mode, exportName);
-  };
-}
-function readRemoteMethodDescriptor(prototype) {
-  const property = Object.getOwnPropertyDescriptor(prototype, REMOTE_METHOD_DESCRIPTOR);
-  if (property === void 0) return void 0;
-  const descriptor = property.value;
-  if (descriptor === null || typeof descriptor !== "object") throw new TypeError("typert-protocol: Remote method descriptor must be an object");
-  const version2 = Reflect.get(descriptor, "version");
-  if (version2 !== 1) throw new TypeError(`typert-protocol: unsupported Remote method descriptor version ${String(version2)}`);
-  const methods = Reflect.get(descriptor, "methods");
-  if (!Array.isArray(methods)) throw new TypeError("typert-protocol: Remote method descriptor methods must be an array");
-  return descriptor;
-}
-function addMarkerInitializer(context, invocation, mode, exportName) {
-  if (context.private || context.static || typeof context.name !== "string") throw new TypeError("typert-protocol: Remote decorators require a public instance method with a string name");
-  const method = context.name;
-  context.addInitializer(function() {
-    const prototype = Object.getPrototypeOf(this);
-    if (prototype === null) throw new TypeError(`typert-protocol: cannot mark Remote method "${method}" on an object without a prototype`);
-    mark(prototype, method, invocation, mode, exportName);
-  });
-}
-function mark(prototype, method, invocation, mode, exportName) {
-  const descriptor = readRemoteMethodDescriptor(prototype);
-  const marker = Object.freeze({
-    method,
-    ...exportName === void 0 || exportName === method ? {} : { exportName },
-    ...mode === void 0 ? {} : { mode },
-    invocation: Object.freeze(invocation)
-  });
-  const current = descriptor?.methods.find((candidate) => candidate.method === method);
-  if (current !== void 0) {
-    if (current.exportName === marker.exportName && current.mode === marker.mode && sameInvocation(current.invocation, invocation)) return;
-    throw new Error(`typert-protocol: Remote method "${method}" has conflicting invocation markers`);
-  }
-  Object.defineProperty(prototype, REMOTE_METHOD_DESCRIPTOR, {
-    configurable: true,
-    value: Object.freeze({
-      version: 1,
-      methods: Object.freeze([...descriptor?.methods ?? [], marker])
-    })
-  });
-}
-function sameInvocation(left, right) {
-  if (left.kind === "direct") return right.kind === "direct";
-  if (right.kind === "direct") return false;
-  return left.context === right.context;
-}
-function validateName(subject, value) {
-  if (!isTypertRemoteSegment(value)) throw new TypeError(`typert-protocol: ${subject} must contain only RPC endpoint segment characters`);
-}
 
 // node_modules/@deepseek-ai/dsh-util-values/lib/index.js
+var SIMPLE_ESCAPES = {
+  '"': '"',
+  "\\": "\\",
+  "/": "/",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "	"
+};
+var CONTENT_ESCAPE = /[\\\u0000-\u001f]/u;
+function isWhitespace(c) {
+  return c === " " || c === "\n" || c === "\r" || c === "	";
+}
+function isHex(c) {
+  return c >= "0" && c <= "9" || c >= "a" && c <= "f" || c >= "A" && c <= "F";
+}
+var _a, _ends, _size, _consumed, _mode, _escape, _keyStart, _keyEscaped, _key, _current, _nestedEnds, _nestedInString, _invalidAt, _invalidValue, _entries, _order, _reads;
+var PartialArguments = (_a = class {
+  constructor() {
+    /**
+    * The source: text so far or a parsed object, plus whether it can still grow.
+    * These are the only enumerable fields, so two views over the same source
+    * compare equal structurally however far each has been read.
+    */
+    __publicField(this, "chunks", []);
+    __publicField(this, "object");
+    __publicField(this, "sealed", false);
+    __privateAdd(this, _ends, []);
+    __privateAdd(this, _size, 0);
+    __privateAdd(this, _consumed, 0);
+    __privateAdd(this, _mode, "root");
+    __privateAdd(this, _escape, false);
+    __privateAdd(this, _keyStart, 0);
+    __privateAdd(this, _keyEscaped, false);
+    __privateAdd(this, _key, "");
+    __privateAdd(this, _current, null);
+    __privateAdd(this, _nestedEnds, []);
+    __privateAdd(this, _nestedInString, false);
+    __privateAdd(this, _invalidAt);
+    __privateAdd(this, _invalidValue, false);
+    __privateAdd(this, _entries, /* @__PURE__ */ new Map());
+    __privateAdd(this, _order, []);
+    __privateAdd(this, _reads, /* @__PURE__ */ new Map());
+  }
+  /**
+  * View finished argument text without scanning it until a reader asks.
+  * @param text - the complete argument JSON text.
+  * @returns a sealed view.
+  */
+  static fromText(text) {
+    const view = new _a();
+    view.append(text);
+    view.sealed = true;
+    return view;
+  }
+  /**
+  * View an already parsed argument payload, such as a PTC dispatch object.
+  * @param value - the parsed argument value.
+  * @returns a sealed view; a non-object payload has no fields.
+  */
+  static fromObject(value) {
+    const view = new _a();
+    view.object = typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
+    view.sealed = true;
+    return view;
+  }
+  /** Whether this view rejects further appends; does not scan text or register reads. */
+  get isSealed() {
+    return this.sealed;
+  }
+  /** Whether indexing or a content read found invalid JSON; unread value contents are not validated. */
+  get invalid() {
+    this.scan();
+    return __privateGet(this, _mode) === "invalid" || __privateGet(this, _invalidValue);
+  }
+  /**
+  * Retain streamed argument text without scanning or comparing observed answers.
+  * @param fragment - the text following every fragment appended before.
+  */
+  append(fragment) {
+    if (this.sealed) throw new Error("PartialArguments: cannot append to a sealed view");
+    if (fragment.length === 0) return;
+    this.chunks.push(fragment);
+    __privateSet(this, _size, __privateGet(this, _size) + fragment.length);
+    __privateGet(this, _ends).push(__privateGet(this, _size));
+  }
+  /**
+  * Reconcile a streamed prefix with authoritative complete text without joining the fragments.
+  * @param text - the final argument text, which replaces missing or conflicting deltas.
+  * @returns this view sealed with its caches retained when every character matches; otherwise a new sealed view.
+  */
+  settle(text) {
+    if (this.object !== void 0 || text.length !== __privateGet(this, _size)) return _a.fromText(text);
+    let offset = 0;
+    for (const chunk of this.chunks) {
+      if (!text.startsWith(chunk, offset)) return _a.fromText(text);
+      offset += chunk.length;
+    }
+    this.chunks = text.length === 0 ? [] : [text];
+    __privateSet(this, _ends, text.length === 0 ? [] : [text.length]);
+    this.sealed = true;
+    return this;
+  }
+  /**
+  * Compare observed answers and advance their publication baseline. Unread views remain unscanned.
+  * @returns whether any observed answer changed since its first read or the preceding refresh.
+  */
+  refresh() {
+    if (__privateGet(this, _reads).size === 0) return false;
+    this.scan();
+    let changed = false;
+    let completions = false;
+    for (const read of __privateGet(this, _reads).values()) {
+      if (read.completion) {
+        completions = true;
+        continue;
+      }
+      changed = this.refreshRead(read) || changed;
+    }
+    if (completions) {
+      for (const read of __privateGet(this, _reads).values()) if (read.completion) changed = this.refreshRead(read) || changed;
+    }
+    if (this.sealed) __privateGet(this, _reads).clear();
+    return changed;
+  }
+  refreshRead(read) {
+    const now = read.answer();
+    if (Object.is(now, read.last)) return false;
+    read.last = now;
+    return true;
+  }
+  /**
+  * Check whether no further fields can arrive.
+  * @returns whether the outer object closed, indexing failed, or the view is sealed; unread values are not validated.
+  */
+  closed() {
+    return this.remember("closed", "", () => this.closedNow());
+  }
+  /**
+  * List discovered fields in first-appearance order.
+  * @returns top-level keys seen so far, in first-appearance order.
+  */
+  keys() {
+    return this.remember("keys", "", () => this.keysNow(), (keys) => keys.length);
+  }
+  /**
+  * Check whether a top-level field has appeared.
+  * @param key - argument name.
+  * @returns whether the field has appeared (a string opened or another value began).
+  */
+  has(key) {
+    return this.remember("has", key, () => this.hasNow(key));
+  }
+  /**
+  * Check whether a field's closing delimiter has arrived, without validating its contents.
+  * @param key - argument name.
+  * @returns whether its delimiter arrived and no content reader has reported an error for this value.
+  */
+  complete(key) {
+    return this.remember("complete", key, () => this.completeNow(key));
+  }
+  /**
+  * Read string length without materializing its text.
+  * @param key - argument name.
+  * @param options - change granularity for a streaming string.
+  * @returns decoded UTF-16 length of the string field so far; undefined when absent or not a string.
+  */
+  stringLength(key, options) {
+    const step = Math.max(1, Math.floor(options?.step ?? 1));
+    const offset = options?.offset ?? 0;
+    return this.remember(`length:${step}:${offset}`, key, () => this.lengthNow(key), (length) => length === void 0 ? void 0 : Math.ceil((length + offset) / step));
+  }
+  /**
+  * Check a string against a decoded UTF-16 length limit without materializing it.
+  * @param key - argument name.
+  * @param maxLength - decoded UTF-16 limit, floored to at least zero.
+  * @returns whether the string is longer than the limit; false when absent or not a string.
+  */
+  stringExceeds(key, maxLength) {
+    const limit = Math.max(0, Math.floor(maxLength));
+    return this.remember(`exceeds:${limit}`, key, () => (this.lengthNow(key, limit + 1) ?? 0) > limit);
+  }
+  /**
+  * Read a decoded string, including a streaming prefix.
+  * @param key - argument name.
+  * @returns the string field's decoded text so far; undefined when absent or not a string.
+  */
+  text(key) {
+    return this.remember("text", key, () => this.textNow(key));
+  }
+  /**
+  * Read at most the first decoded UTF-16 units of a string.
+  * @param key - argument name.
+  * @param maxLength - maximum decoded UTF-16 length, floored to at least one.
+  * @returns the bounded string prefix; undefined when absent or not a string.
+  */
+  textPrefix(key, maxLength) {
+    const limit = Math.max(1, Math.floor(maxLength));
+    return this.remember(`prefix:${limit}`, key, () => this.textPrefixNow(key, limit));
+  }
+  /**
+  * Read a completed non-string argument.
+  * @param key - argument name.
+  * @returns the parsed non-string value once it closed; undefined while open, absent, or a string.
+  */
+  value(key) {
+    return this.remember("value", key, () => this.valueNow(key));
+  }
+  /** Answer a question and, on a streaming view, remember it for change detection. */
+  remember(kind, key, read, comparison) {
+    this.scan();
+    const result = read();
+    if (!this.sealed) {
+      const id = `${kind}/${key}`;
+      if (!__privateGet(this, _reads).has(id)) __privateGet(this, _reads).set(id, {
+        completion: kind === "complete",
+        answer: comparison === void 0 ? read : () => comparison(read()),
+        last: comparison === void 0 ? result : comparison(result)
+      });
+    }
+    return result;
+  }
+  closedNow() {
+    return this.sealed || __privateGet(this, _mode) === "closed" || __privateGet(this, _mode) === "invalid";
+  }
+  keysNow() {
+    return this.object === void 0 ? __privateGet(this, _order) : Object.keys(this.object);
+  }
+  hasNow(key) {
+    return this.object === void 0 ? __privateGet(this, _entries).has(key) : Object.hasOwn(this.object, key);
+  }
+  completeNow(key) {
+    if (this.object !== void 0) return Object.hasOwn(this.object, key);
+    const entry = __privateGet(this, _entries).get(key);
+    return entry !== void 0 && entry.end >= 0 && (entry.kind === "string" ? entry.invalidAt === void 0 : !entry.invalid);
+  }
+  lengthNow(key, limit = Number.POSITIVE_INFINITY) {
+    if (this.object !== void 0) {
+      const field = Object.hasOwn(this.object, key) ? this.object[key] : void 0;
+      return typeof field === "string" ? field.length : void 0;
+    }
+    const entry = __privateGet(this, _entries).get(key);
+    if (entry?.kind !== "string") return void 0;
+    if (entry.text !== void 0 && entry.text.at === entry.end) return entry.text.length;
+    const read = entry.length ?? (entry.length = {
+      at: entry.start,
+      length: 0,
+      text: ""
+    });
+    this.readString(entry, read, limit, false);
+    return read.length;
+  }
+  textNow(key) {
+    if (this.object !== void 0) {
+      const field = Object.hasOwn(this.object, key) ? this.object[key] : void 0;
+      return typeof field === "string" ? field : void 0;
+    }
+    const entry = __privateGet(this, _entries).get(key);
+    if (entry?.kind !== "string") return void 0;
+    if (entry.text === void 0 && entry.end >= 0 && entry.needsDecoding && entry.invalidAt === void 0) {
+      let text;
+      try {
+        text = JSON.parse(`"${this.slice(entry.start, entry.end)}"`);
+      } catch (_error) {
+      }
+      if (text !== void 0) entry.text = {
+        at: entry.end,
+        length: text.length,
+        text
+      };
+    }
+    const read = entry.text ?? (entry.text = {
+      at: entry.start,
+      length: 0,
+      text: ""
+    });
+    this.readString(entry, read, Number.POSITIVE_INFINITY, true);
+    return read.text;
+  }
+  textPrefixNow(key, maxLength) {
+    if (this.object !== void 0) {
+      const field = Object.hasOwn(this.object, key) ? this.object[key] : void 0;
+      return typeof field === "string" ? field.slice(0, maxLength) : void 0;
+    }
+    const entry = __privateGet(this, _entries).get(key);
+    if (entry?.kind !== "string") return void 0;
+    const prefixes = entry.prefixes ?? (entry.prefixes = /* @__PURE__ */ new Map());
+    let read = prefixes.get(maxLength);
+    if (read === void 0) {
+      read = {
+        at: entry.start,
+        length: 0,
+        text: ""
+      };
+      prefixes.set(maxLength, read);
+    }
+    this.readString(entry, read, maxLength, true);
+    return read.text;
+  }
+  valueNow(key) {
+    if (this.object !== void 0) {
+      if (!Object.hasOwn(this.object, key)) return void 0;
+      const field = this.object[key];
+      return typeof field === "string" ? void 0 : field;
+    }
+    const entry = __privateGet(this, _entries).get(key);
+    if (entry?.kind !== "value" || entry.end < 0 || entry.invalid) return void 0;
+    if (entry.parsed === void 0) try {
+      entry.parsed = JSON.parse(this.slice(entry.start, entry.end));
+    } catch (_error) {
+      entry.invalid = true;
+      __privateSet(this, _invalidValue, true);
+    }
+    return entry.parsed;
+  }
+  chunkAt(at) {
+    let low = 0;
+    let high = __privateGet(this, _ends).length;
+    while (low < high) {
+      const mid = low + high >>> 1;
+      if (__privateGet(this, _ends)[mid] <= at) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+  /** Materialize only a requested range, never the cumulative source. */
+  slice(start, end) {
+    if (start >= end) return "";
+    const first = this.chunkAt(start);
+    const last = this.chunkAt(end - 1);
+    const base = first === 0 ? 0 : __privateGet(this, _ends)[first - 1];
+    if (first === last) return this.chunks[first].slice(start - base, end - base);
+    const parts = [this.chunks[first].slice(start - base)];
+    for (let i = first + 1; i < last; i++) parts.push(this.chunks[i]);
+    parts.push(this.chunks[last].slice(0, end - __privateGet(this, _ends)[last - 1]));
+    return parts.join("");
+  }
+  readString(entry, read, limit, materialize) {
+    const end = Math.min(entry.end < 0 ? __privateGet(this, _consumed) : entry.end, entry.invalidAt ?? Number.POSITIVE_INFINITY, __privateGet(this, _invalidAt) ?? Number.POSITIVE_INFINITY);
+    if (!entry.needsDecoding) {
+      const length = Math.min(end - read.at, limit - read.length);
+      if (length <= 0) return;
+      if (materialize) read.text += this.slice(read.at, read.at + length);
+      read.at += length;
+      read.length += length;
+      return;
+    }
+    let chunkIndex = this.chunkAt(read.at);
+    while (read.at < end && read.length < limit) {
+      const base = chunkIndex === 0 ? 0 : __privateGet(this, _ends)[chunkIndex - 1];
+      const chunk = this.chunks[chunkIndex];
+      const remaining = chunk.slice(read.at - base, Math.min(chunk.length, end - base));
+      const boundary = remaining.search(CONTENT_ESCAPE);
+      const length = Math.min(boundary < 0 ? remaining.length : boundary, limit - read.length);
+      if (length > 0) {
+        if (materialize) read.text += remaining.slice(0, length);
+        read.at += length;
+        read.length += length;
+        if (read.at === base + chunk.length) chunkIndex++;
+        continue;
+      }
+      const type = remaining.length > 1 ? remaining[1] : read.at + 1 < end ? this.chunks[chunkIndex + 1][0] : void 0;
+      let decoded;
+      let width = 2;
+      if (remaining[0] === "\\" && type === void 0 && entry.end < 0) return;
+      if (remaining[0] === "\\" && type === "u") {
+        const hex = this.slice(read.at + 2, Math.min(end, read.at + 6));
+        let valid = true;
+        for (let i = 0; i < hex.length; i++) if (!isHex(hex[i])) valid = false;
+        if (valid) {
+          if (hex.length < 4 && entry.end < 0) return;
+          if (hex.length === 4) decoded = String.fromCharCode(Number.parseInt(hex, 16));
+        }
+        width = 6;
+      } else if (remaining[0] === "\\" && type !== void 0) decoded = SIMPLE_ESCAPES[type];
+      if (decoded === void 0) {
+        entry.invalidAt = read.at;
+        __privateSet(this, _invalidValue, true);
+        return;
+      }
+      if (materialize) read.text += decoded;
+      read.length++;
+      read.at += width;
+      while (chunkIndex < this.chunks.length && read.at >= __privateGet(this, _ends)[chunkIndex]) chunkIndex++;
+    }
+  }
+  /** Locate new field ranges without decoding or parsing their contents. */
+  scan() {
+    if (this.object !== void 0 || __privateGet(this, _consumed) === __privateGet(this, _size)) return;
+    for (let i = this.chunkAt(__privateGet(this, _consumed)); i < this.chunks.length && __privateGet(this, _invalidAt) === void 0; i++) {
+      const pending = this.chunks[i];
+      const base = i === 0 ? 0 : __privateGet(this, _ends)[i - 1];
+      for (let index = __privateGet(this, _consumed) - base; index < pending.length && __privateGet(this, _mode) !== "invalid"; index++) {
+        if (__privateGet(this, _mode) === "string" || __privateGet(this, _mode) === "nested" && __privateGet(this, _nestedInString)) {
+          const end = this.stringBoundary(pending, index);
+          __privateSet(this, _consumed, __privateGet(this, _consumed) + (end - index));
+          index = end;
+          if (index === pending.length) break;
+        }
+        this.step(pending[index], __privateGet(this, _consumed));
+        __privateWrapper(this, _consumed)._++;
+      }
+    }
+  }
+  /** Only raw quotes and their preceding backslash runs can terminate a string. */
+  stringBoundary(fragment, start) {
+    let at = start;
+    while (true) {
+      const quote = fragment.indexOf('"', at);
+      const end = quote < 0 ? fragment.length : quote;
+      if (__privateGet(this, _mode) === "string") {
+        const entry = __privateGet(this, _current);
+        if (!entry.needsDecoding && CONTENT_ESCAPE.test(fragment.slice(at, end))) entry.needsDecoding = true;
+      }
+      let slashStart = end;
+      while (slashStart > at && fragment[slashStart - 1] === "\\") slashStart--;
+      const escaped = (end - slashStart) % 2 === 1 !== (slashStart === at && __privateGet(this, _escape));
+      __privateSet(this, _escape, quote < 0 && escaped);
+      if (quote < 0 || !escaped) return end;
+      at = quote + 1;
+    }
+  }
+  step(c, at) {
+    switch (__privateGet(this, _mode)) {
+      case "root":
+        if (isWhitespace(c)) return;
+        if (c === "{") {
+          __privateSet(this, _mode, "key-or-end");
+          return;
+        }
+        this.fail();
+        return;
+      case "key-or-end":
+        if (isWhitespace(c)) return;
+        if (c === "}") {
+          __privateSet(this, _mode, "closed");
+          return;
+        }
+        if (c === '"') {
+          this.beginKey(at);
+          return;
+        }
+        this.fail();
+        return;
+      case "key-only":
+        if (isWhitespace(c)) return;
+        if (c === '"') {
+          this.beginKey(at);
+          return;
+        }
+        this.fail();
+        return;
+      case "key":
+        this.stepKey(c, at);
+        return;
+      case "colon":
+        if (isWhitespace(c)) return;
+        if (c === ":") {
+          __privateSet(this, _mode, "value");
+          return;
+        }
+        this.fail();
+        return;
+      case "value":
+        this.beginValue(c, at);
+        return;
+      case "string": {
+        const entry = __privateGet(this, _current);
+        entry.end = at;
+        __privateSet(this, _current, null);
+        __privateSet(this, _mode, "comma-or-end");
+        return;
+      }
+      case "scalar":
+        this.stepScalar(c, at);
+        return;
+      case "nested":
+        this.stepNested(c, at);
+        return;
+      case "comma-or-end":
+        if (isWhitespace(c)) return;
+        if (c === ",") {
+          __privateSet(this, _mode, "key-only");
+          return;
+        }
+        if (c === "}") {
+          __privateSet(this, _mode, "closed");
+          return;
+        }
+        this.fail();
+        return;
+      case "closed":
+        if (isWhitespace(c)) return;
+        this.fail();
+        return;
+      /* v8 ignore next 2 -- scan() stops stepping once the view is invalid. */
+      case "invalid":
+        return;
+      /* v8 ignore next 2 -- Every scanner mode has a handler above. */
+      default:
+        assertNever(__privateGet(this, _mode));
+    }
+  }
+  fail() {
+    __privateSet(this, _invalidAt, __privateGet(this, _consumed));
+    __privateSet(this, _mode, "invalid");
+    __privateSet(this, _current, null);
+  }
+  beginKey(at) {
+    __privateSet(this, _mode, "key");
+    __privateSet(this, _keyStart, at + 1);
+    __privateSet(this, _keyEscaped, false);
+    __privateSet(this, _escape, false);
+  }
+  stepKey(c, at) {
+    if (c < " ") {
+      this.fail();
+      return;
+    }
+    if (__privateGet(this, _escape)) {
+      __privateSet(this, _escape, false);
+      return;
+    }
+    if (c === "\\") {
+      __privateSet(this, _escape, true);
+      __privateSet(this, _keyEscaped, true);
+      return;
+    }
+    if (c !== '"') return;
+    const raw = this.slice(__privateGet(this, _keyStart), at);
+    if (__privateGet(this, _keyEscaped)) try {
+      __privateSet(this, _key, JSON.parse(`"${raw}"`));
+    } catch (_error) {
+      this.fail();
+      return;
+    }
+    else __privateSet(this, _key, raw);
+    __privateSet(this, _mode, "colon");
+  }
+  open(entry) {
+    if (!__privateGet(this, _entries).has(__privateGet(this, _key))) __privateGet(this, _order).push(__privateGet(this, _key));
+    __privateGet(this, _entries).set(__privateGet(this, _key), entry);
+    __privateSet(this, _current, entry);
+  }
+  beginValue(c, at) {
+    if (isWhitespace(c)) return;
+    if (c === '"') {
+      this.open({
+        kind: "string",
+        start: at + 1,
+        end: -1,
+        needsDecoding: false,
+        invalidAt: void 0,
+        length: void 0,
+        text: void 0,
+        prefixes: void 0
+      });
+      __privateSet(this, _escape, false);
+      __privateSet(this, _mode, "string");
+      return;
+    }
+    if (c === "}" || c === "," || c === ":" || c === "]") {
+      this.fail();
+      return;
+    }
+    this.open({
+      kind: "value",
+      start: at,
+      end: -1,
+      parsed: void 0,
+      invalid: false
+    });
+    if (c === "{" || c === "[") {
+      __privateSet(this, _mode, "nested");
+      __privateSet(this, _nestedEnds, [c === "{" ? "}" : "]"]);
+      __privateSet(this, _nestedInString, false);
+      __privateSet(this, _escape, false);
+      return;
+    }
+    __privateSet(this, _mode, "scalar");
+  }
+  stepScalar(c, at) {
+    if (c !== "," && c !== "}" && !isWhitespace(c)) return;
+    this.closeValue(at);
+    __privateSet(this, _mode, c === "," ? "key-only" : c === "}" ? "closed" : "comma-or-end");
+  }
+  stepNested(c, at) {
+    if (__privateGet(this, _nestedInString)) {
+      __privateSet(this, _nestedInString, false);
+      return;
+    }
+    if (c === '"') {
+      __privateSet(this, _nestedInString, true);
+      return;
+    }
+    if (c === "{" || c === "[") {
+      __privateGet(this, _nestedEnds).push(c === "{" ? "}" : "]");
+      return;
+    }
+    if (c === "}" || c === "]") {
+      if (__privateGet(this, _nestedEnds).pop() !== c) {
+        this.fail();
+        return;
+      }
+      if (__privateGet(this, _nestedEnds).length === 0) {
+        this.closeValue(at + 1);
+        __privateSet(this, _mode, "comma-or-end");
+      }
+    }
+  }
+  closeValue(end) {
+    const entry = __privateGet(this, _current);
+    entry.end = end;
+    __privateSet(this, _current, null);
+  }
+}, _ends = new WeakMap(), _size = new WeakMap(), _consumed = new WeakMap(), _mode = new WeakMap(), _escape = new WeakMap(), _keyStart = new WeakMap(), _keyEscaped = new WeakMap(), _key = new WeakMap(), _current = new WeakMap(), _nestedEnds = new WeakMap(), _nestedInString = new WeakMap(), _invalidAt = new WeakMap(), _invalidValue = new WeakMap(), _entries = new WeakMap(), _order = new WeakMap(), _reads = new WeakMap(), /** The view of a call with no arguments available. */
+__publicField(_a, "EMPTY", _a.fromObject({})), _a);
+function assertNever(value, context) {
+  const rendered = JSON.stringify(value) ?? String(value);
+  throw new Error(`unreachable variant${context ? ` in ${context}` : ""}: ${rendered}`);
+}
 function deepFreeze(value) {
   const seen = /* @__PURE__ */ new WeakSet();
   const pending = [{
@@ -179,6 +714,151 @@ function deepFreeze(value) {
   return value;
 }
 
+// node_modules/@deepseek-ai/dsh-typert-protocol/lib/index.js
+var RemoteError = class extends HarnessError {
+  /**
+  * @param code - stable failure code declared in {@link RemoteErrorDetailsMap}.
+  * @param message - human diagnostic carried across the wire.
+  * @param details - structured payload typed by the code.
+  * @param options - standard Error options (`cause` survives in-process only).
+  */
+  constructor(code, message, details, options) {
+    super(message, code, options);
+    __publicField(this, "code");
+    __publicField(this, "details");
+    /** Structural marker: cross-realm/bundle identification never uses instanceof. */
+    __publicField(this, "isDSHRemoteError", true);
+    this.code = code;
+    this.details = details;
+    this.name = "RemoteError";
+  }
+};
+var TYPERT_OWNED_VALUE = Symbol.for("dsh.typert.owned-value");
+var TYPERT_REMOTE_SEGMENT_PATTERN = /^[A-Za-z0-9_$.-]+$/;
+function isTypertRemoteSegment(value) {
+  return value !== "." && value !== ".." && TYPERT_REMOTE_SEGMENT_PATTERN.test(value);
+}
+var REMOTE_METHOD_DESCRIPTOR = "@deepseek-ai/dsh-typert-protocol/remote-methods";
+function bindTypertRemote(service, serviceKey, options = {}) {
+  validateName("service key", serviceKey);
+  const namespace = options.namespace ?? serviceKey;
+  validateName("namespace", namespace);
+  const ctx = Reflect.get(service, "ctx");
+  if (Context.is(ctx)) provideInvocationAccessor(ctx);
+  return Object.freeze({
+    service,
+    serviceKey,
+    namespace
+  });
+}
+var TypertRemoteService = class extends Service {
+  /**
+  * Register the Service and bind the same key to Typert Gateway.
+  * @param ctx - owning Cordis Context.
+  * @param serviceKey - exact Cordis service key and default wire namespace.
+  * @param options - optional wire namespace.
+  */
+  constructor(ctx, serviceKey, options = {}) {
+    super(ctx, serviceKey);
+    /** Visible binding consumed by the Gateway's source-mode discovery. */
+    __publicField(this, "typertRemote");
+    this.typertRemote = bindTypertRemote(this, this.name, options);
+  }
+};
+function provideInvocationAccessor(ctx) {
+  if (Object.hasOwn(ctx[Context.root].reflect.props, "invocation")) return;
+  ctx[Context.root].accessor("invocation", { get: () => void 0 });
+}
+function Remote(methodExportOrOptions, context) {
+  if (typeof methodExportOrOptions === "string") {
+    validateName("Remote export name", methodExportOrOptions);
+    return remoteDecorator({ kind: "direct" }, { exportName: methodExportOrOptions });
+  }
+  if (typeof methodExportOrOptions === "object") return remoteDecorator({ kind: "direct" }, markerOptions(methodExportOrOptions, REMOTE_OPTION_KEYS, 'Remote options require name, mode: "stream", or resources'));
+  if (context === void 0) throw new TypeError("typert-protocol: Remote decorator context is missing");
+  addMarkerInitializer(context, { kind: "direct" });
+}
+var REMOTE_OPTION_KEYS = /* @__PURE__ */ new Set([
+  "name",
+  "mode",
+  "resources"
+]);
+function markerOptions(options, accepted, requirement) {
+  const keys = Reflect.ownKeys(options);
+  if (keys.length === 0 || keys.some((key) => typeof key !== "string" || !accepted.has(key)) || Object.hasOwn(options, "mode") && options.mode !== "stream") throw new TypeError(`typert-protocol: ${requirement}`);
+  const { mode, name, resources } = options;
+  if (name !== void 0) validateName("Remote export name", name);
+  return {
+    ...mode === void 0 ? {} : { mode },
+    ...name === void 0 ? {} : { exportName: name },
+    ...resources === void 0 ? {} : { resources: resourceReaders(resources) }
+  };
+}
+function resourceReaders(resources) {
+  const readers = {};
+  for (const [kind, reader] of Object.entries(resources)) {
+    if (typeof reader !== "function") throw new TypeError(`typert-protocol: Remote resource reader "${kind}" must be a function`);
+    readers[kind] = reader;
+  }
+  if (Object.keys(readers).length === 0) throw new TypeError("typert-protocol: Remote resources require at least one reader");
+  return Object.freeze(readers);
+}
+function remoteDecorator(invocation, options = {}) {
+  return function(_method, context) {
+    addMarkerInitializer(context, invocation, options);
+  };
+}
+function readRemoteMethodDescriptor(prototype) {
+  const property = Object.getOwnPropertyDescriptor(prototype, REMOTE_METHOD_DESCRIPTOR);
+  if (property === void 0) return void 0;
+  const descriptor = property.value;
+  if (descriptor === null || typeof descriptor !== "object") throw new TypeError("typert-protocol: Remote method descriptor must be an object");
+  const version2 = Reflect.get(descriptor, "version");
+  if (version2 !== 1) throw new TypeError(`typert-protocol: unsupported Remote method descriptor version ${String(version2)}`);
+  const methods = Reflect.get(descriptor, "methods");
+  if (!Array.isArray(methods)) throw new TypeError("typert-protocol: Remote method descriptor methods must be an array");
+  return descriptor;
+}
+function addMarkerInitializer(context, invocation, options = {}) {
+  if (context.private || context.static || typeof context.name !== "string") throw new TypeError("typert-protocol: Remote decorators require a public instance method with a string name");
+  const method = context.name;
+  context.addInitializer(function() {
+    const prototype = Object.getPrototypeOf(this);
+    if (prototype === null) throw new TypeError(`typert-protocol: cannot mark Remote method "${method}" on an object without a prototype`);
+    mark(prototype, method, invocation, options);
+  });
+}
+function mark(prototype, method, invocation, { mode, exportName, resources }) {
+  const descriptor = readRemoteMethodDescriptor(prototype);
+  const marker = Object.freeze({
+    method,
+    ...exportName === void 0 || exportName === method ? {} : { exportName },
+    ...mode === void 0 ? {} : { mode },
+    invocation: Object.freeze(invocation),
+    ...resources === void 0 ? {} : { resources }
+  });
+  const current = descriptor?.methods.find((candidate) => candidate.method === method);
+  if (current !== void 0) {
+    if (current.exportName === marker.exportName && current.mode === marker.mode && current.resources === marker.resources && sameInvocation(current.invocation, invocation)) return;
+    throw new Error(`typert-protocol: Remote method "${method}" has conflicting invocation markers`);
+  }
+  Object.defineProperty(prototype, REMOTE_METHOD_DESCRIPTOR, {
+    configurable: true,
+    value: Object.freeze({
+      version: 1,
+      methods: Object.freeze([...descriptor?.methods ?? [], marker])
+    })
+  });
+}
+function sameInvocation(left, right) {
+  if (left.kind === "direct") return right.kind === "direct";
+  if (right.kind === "direct") return false;
+  return left.context === right.context;
+}
+function validateName(subject, value) {
+  if (!isTypertRemoteSegment(value)) throw new TypeError(`typert-protocol: ${subject} must contain only RPC endpoint segment characters`);
+}
+
 // node_modules/@deepseek-ai/dsh-util-crypto/lib/index.js
 function randomUUID() {
   const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
@@ -200,14 +880,75 @@ import z from "@deepseek-ai/schemastery";
 var MAX_TIMER_DELAY_MS = 2147483647;
 
 // node_modules/@deepseek-ai/dsh-llm/lib/index.js
+var LLM_FAILURE_CODES = {
+  ABORTED: {},
+  ACCOUNT_QUOTA: {},
+  ACCOUNT_SIGN_IN_REQUIRED: {},
+  ACCOUNT_TOKEN_INVALID: {},
+  AUTH: {},
+  CLIENT_UPGRADE_REQUIRED: {},
+  CONTENT_REFUSED: {},
+  CONTEXT_WINDOW_EXCEEDED: {},
+  DISCOVERY_FAILED: {},
+  DISCOVERY_UNSUPPORTED: {},
+  DUPLICATE_ADAPTER: {},
+  DUPLICATE_DIRECTORY: {},
+  DUPLICATE_DISCOVERY: {},
+  EMPTY_RESPONSE: { retryChoice: true },
+  FILES_API: {},
+  IMAGE_OFFLOAD_REQUIRED: {},
+  INVALID_ADAPTER: {},
+  INVALID_CATALOG: {},
+  INVALID_CONFIG: {},
+  INVALID_CREDENTIAL: {},
+  INVALID_DIRECTORY: {},
+  INVALID_DISCOVERY: {},
+  INVALID_MODEL_CONTEXT: {},
+  INVALID_MODEL_INFO: {},
+  INVALID_MODEL_MAX_TOKENS: {},
+  INVALID_MODEL_REASONING: {},
+  INVALID_PREPARED_CALL: {},
+  INVALID_REPLAY_STATE: {},
+  INVALID_REQUEST: {},
+  INVALID_RESPONSE: {},
+  INVALID_TOOL_ARGUMENTS: { retryChoice: true },
+  MALFORMED_RESPONSE: { retryChoice: true },
+  MISSING_CREDENTIAL: {},
+  MODEL_SWITCH_COMPACTION_FAILED: {},
+  MODEL_UNSUPPORTED: {},
+  NO_ADAPTER: {},
+  NO_CREDENTIAL_STORE: {},
+  NO_DISCOVERY: {},
+  PI_AI_ERROR: {},
+  QUOTA: { retryChoice: true },
+  RATE_LIMIT: { retryChoice: true },
+  REGISTRATION_DISPOSED: {},
+  REQUEST_EXTENSION: {},
+  REQUEST_HEADERS: {},
+  SERVER: { retryChoice: true },
+  STREAM_CLOSED: { retryChoice: true },
+  TIMEOUT: { retryChoice: true },
+  TRANSPORT: { retryChoice: true },
+  UNKNOWN: {},
+  UNKNOWN_MODEL: {},
+  UNSTORABLE_PROVIDER_ID: {},
+  UNSUPPORTED_CONTENT: {},
+  UNSUPPORTED_OPTION: {},
+  UNSUPPORTED_REASONING_EFFORT: {}
+};
+var RETRY_CODE_CHOICES = Object.freeze(Object.keys(LLM_FAILURE_CODES).filter((code) => "retryChoice" in LLM_FAILURE_CODES[code]));
+var EMPTY_RESPONSE_CODE = "EMPTY_RESPONSE";
+var STRUCTURED_CONTEXT_OVERFLOW = new RegExp(String.raw`(?:^|[^a-z0-9])context[\s_-](?:length|window)[\s_-]` + String.raw`(?:exceed(?:ed|s)?|overflow(?:ed)?|limit[\s_-]exceeded)(?:$|[^a-z0-9])`, "i");
+var TOO_LARGE_FOR_CONTEXT = new RegExp(String.raw`\b(?:request|prompt|input|messages?)\s+(?:is\s+|are\s+)?` + String.raw`too\s+(?:large|long)\s+for\s+(?:(?:this|the)\s+)?` + String.raw`(?:model(?:'s)?\s+)?context(?:\s+window)?\b`, "i");
+var EXCEEDS_MODEL_CONTEXT = new RegExp(String.raw`\b(?:input|prompt|request|messages?)\b.{0,40}` + String.raw`\b(?:exceed(?:s|ed)?|overflows?|is\s+larger\s+than)\b.{0,40}` + String.raw`\b(?:the\s+)?(?:model(?:'s)?\s+)?context(?:\s+(?:length|window))?\b`, "i");
 function freezeMessage(message) {
   return deepFreeze(structuredClone(message));
 }
 function createMessage(input) {
-  return freezeMessage({
+  return deepFreeze(structuredClone({
     ...input,
     id: brandString(randomUUID())
-  });
+  }));
 }
 function createUserMessage(input) {
   return createMessage({
@@ -215,39 +956,27 @@ function createUserMessage(input) {
     role: "user"
   });
 }
-var HarnessError = class extends Error {
-  constructor(message, code, options) {
-    super(message, options);
-    /** Stable machine-routable failure class (e.g. `RATE_LIMIT`); route on this, never by parsing `message`. */
-    __publicField(this, "code");
-    this.code = code;
-    this.name = new.target.name;
-  }
-};
-var EMPTY_RESPONSE_CODE = "EMPTY_RESPONSE";
-var STRUCTURED_CONTEXT_OVERFLOW = new RegExp(String.raw`(?:^|[^a-z0-9])context[\s_-](?:length|window)[\s_-]` + String.raw`(?:exceed(?:ed|s)?|overflow(?:ed)?|limit[\s_-]exceeded)(?:$|[^a-z0-9])`, "i");
-var TOO_LARGE_FOR_CONTEXT = new RegExp(String.raw`\b(?:request|prompt|input|messages?)\s+(?:is\s+|are\s+)?` + String.raw`too\s+(?:large|long)\s+for\s+(?:(?:this|the)\s+)?` + String.raw`(?:model(?:'s)?\s+)?context(?:\s+window)?\b`, "i");
-var EXCEEDS_MODEL_CONTEXT = new RegExp(String.raw`\b(?:input|prompt|request|messages?)\b.{0,40}` + String.raw`\b(?:exceed(?:s|ed)?|overflows?|is\s+larger\s+than)\b.{0,40}` + String.raw`\b(?:the\s+)?(?:model(?:'s)?\s+)?context(?:\s+(?:length|window))?\b`, "i");
 var DEFAULT_MAX_RETRIES = 5;
 var DEFAULT_INITIAL_DELAY_MS = 500;
 var DEFAULT_MAX_DELAY_MS = 1e4;
 var DEFAULT_JITTER_RATIO = 0.1;
 var DEFAULT_RETRYABLE_CODES = Object.freeze([
   EMPTY_RESPONSE_CODE,
+  "INVALID_TOOL_ARGUMENTS",
   "RATE_LIMIT",
   "SERVER",
   "TIMEOUT",
   "TRANSPORT"
 ]);
 var backoffSchema = z.object({
-  initialDelayMs: z.number().max(MAX_TIMER_DELAY_MS).default(DEFAULT_INITIAL_DELAY_MS),
-  maxDelayMs: z.number().max(MAX_TIMER_DELAY_MS).default(DEFAULT_MAX_DELAY_MS),
+  initialDelayMs: z.number().min(Number.MIN_VALUE).max(MAX_TIMER_DELAY_MS).default(DEFAULT_INITIAL_DELAY_MS),
+  maxDelayMs: z.number().min(Number.MIN_VALUE).max(MAX_TIMER_DELAY_MS).default(DEFAULT_MAX_DELAY_MS),
   jitterRatio: z.number().min(0).max(1).default(DEFAULT_JITTER_RATIO)
 });
 var normalPolicySchema = z.object({
   mode: z.const("normal").required(),
   maxRetries: z.number().step(1).min(0).max(Number.MAX_SAFE_INTEGER).default(DEFAULT_MAX_RETRIES),
-  retryableCodes: z.array(z.string()).default([...DEFAULT_RETRYABLE_CODES]),
+  retryableCodes: z.array(z.union([...RETRY_CODE_CHOICES.map((code) => z.const(code)), z.string().min(1)])).min(1).default([...DEFAULT_RETRYABLE_CODES]),
   backoff: backoffSchema
 });
 var alwaysPolicySchema = z.object({
@@ -370,34 +1099,75 @@ function failureSnapshot(value) {
     const status = candidate.status;
     const providerRetryAfterMs = candidate.providerRetryAfterMs;
     const requestId = candidate.requestId;
-    if (typeof message !== "string" || message.length === 0 || typeof code !== "string" || code.length === 0 || status !== void 0 && (!Number.isInteger(status) || status < 100 || status > 599) || providerRetryAfterMs !== void 0 && (!Number.isFinite(providerRetryAfterMs) || providerRetryAfterMs <= 0) || requestId !== void 0 && (typeof requestId !== "string" || requestId.length === 0)) return void 0;
+    const offloadImages = candidate.offloadImages;
+    if (typeof message !== "string" || message.length === 0 || typeof code !== "string" || code.length === 0 || status !== void 0 && (!Number.isInteger(status) || status < 100 || status > 599) || providerRetryAfterMs !== void 0 && (!Number.isFinite(providerRetryAfterMs) || providerRetryAfterMs <= 0) || requestId !== void 0 && (typeof requestId !== "string" || requestId.length === 0) || offloadImages !== void 0 && (!Number.isSafeInteger(offloadImages) || offloadImages <= 0)) return void 0;
     return Object.freeze({
       message,
       code,
       ...status === void 0 ? {} : { status },
       ...providerRetryAfterMs === void 0 ? {} : { providerRetryAfterMs },
-      ...requestId === void 0 ? {} : { requestId }
+      ...requestId === void 0 ? {} : { requestId },
+      ...offloadImages === void 0 ? {} : { offloadImages }
     });
   } catch (_sdkFailureGetter) {
     return;
   }
 }
 function errorMessage(error) {
+  let message;
   try {
-    const message = error.message;
-    if (typeof message === "string" && message.length > 0) return message;
+    message = error.message;
   } catch (_sdkMessageGetter) {
   }
+  if (typeof message === "string" && message.length > 0) return message;
   return "LLM adapter failed";
 }
 function harnessErrorCode(error) {
   return error instanceof HarnessError ? error.code : "UNKNOWN";
 }
+function quoted(value) {
+  return JSON.stringify(value);
+}
 function textOnlyImageText(ref) {
   return `[image omitted because this model accepts text only; attachment sha256:${String(ref.attachmentId).slice(7, 15)}]`;
 }
 function contentHasImage(content) {
-  return content.some((block) => block.type === "image" || block.type === "tool-result" && contentHasImage(block.content));
+  return content.some((block) => block.type === "image");
+}
+function contentHasFile(content) {
+  for (const block of content) if (block.type === "file") return true;
+  return false;
+}
+function fileHandleText(ref, readonlyPath) {
+  const digest = String(ref.attachmentId).slice(7, 15);
+  const identity = `File ${quoted(ref.name)} (${ref.bytes} bytes, sha256:${digest})`;
+  if (readonlyPath === void 0) return `[${identity} was uploaded, but the current execution environment cannot access a readable path. Report that limitation if its contents are needed; do not claim to have read it.]`;
+  return `[${identity}: verbatim read-only copy saved at ${quoted(readonlyPath)}. Read that path with your file tools when its contents are needed; copy it to a writable location before modifying it. When delegating file work, include this saved path in the delegation prompt; only subagents sharing this execution environment can read it.]`;
+}
+function replaceFilesWithHandles(blocks, resolvePath) {
+  let next;
+  for (const [index, block] of blocks.entries()) {
+    if (block.type === "file") {
+      next ?? (next = blocks.slice(0, index));
+      next.push({
+        type: "text",
+        text: fileHandleText(block.attachment, resolvePath(block.attachment))
+      });
+      continue;
+    }
+    next?.push(block);
+  }
+  return next ?? blocks;
+}
+function projectFilesToText(messages, resolvePath) {
+  if (!messages.some((message) => contentHasFile(message.content))) return messages;
+  return messages.map((message) => {
+    const content = replaceFilesWithHandles(message.content, resolvePath);
+    return content === message.content ? message : {
+      ...message,
+      content
+    };
+  });
 }
 function replaceImagesForTextModel(blocks) {
   let next;
@@ -409,17 +1179,6 @@ function replaceImagesForTextModel(blocks) {
         text: textOnlyImageText(block.attachment)
       });
       continue;
-    }
-    if (block.type === "tool-result") {
-      const content = replaceImagesForTextModel(block.content);
-      if (content !== block.content) {
-        next ?? (next = blocks.slice(0, index));
-        next.push({
-          ...block,
-          content
-        });
-        continue;
-      }
     }
     next?.push(block);
   }
@@ -434,6 +1193,98 @@ function projectImagesForTextModel(messages) {
       content
     };
   });
+}
+function withoutDeveloperMessages(messages) {
+  const retained = messages.filter((message) => message.role !== "developer");
+  return retained.length === messages.length ? messages : retained;
+}
+function toolDeclarations(history) {
+  const declarations = new Map(history.tools.map((tool) => [tool.name, tool]));
+  for (const update of history.updates) for (const tool of update.additions) if (!declarations.has(tool.name)) declarations.set(tool.name, {
+    ...tool,
+    deferLoading: true
+  });
+  return declarations;
+}
+function rebaseAdditionOnlyHistory(history, messages) {
+  const available = new Map(history.tools.map((tool) => [tool.name, tool]));
+  let baseline = history.tools;
+  let retainedFrom = 0;
+  for (const [index, update] of history.updates.entries()) {
+    const additions = new Map(update.additions.map((tool) => [tool.name, tool]));
+    let reset = available.size === 0 && additions.size > 0;
+    for (const block of messages.get(update.messageId)) if (block.type === "tool-addition") {
+      const { deferLoading: _loading, ...tool } = additions.get(block.toolName);
+      available.set(tool.name, tool);
+    } else if (block.type === "tool-removal") {
+      reset = true;
+      available.delete(block.toolName);
+    }
+    if (reset) {
+      baseline = [...available.values()];
+      retainedFrom = index + 1;
+    }
+  }
+  return retainedFrom === 0 ? history : {
+    tools: baseline,
+    updates: history.updates.slice(retainedFrom)
+  };
+}
+function projectToolUpdates(messages, tools, toolUpdate, history) {
+  if (toolUpdate === void 0) {
+    let immediateTools = tools;
+    if (tools?.some((tool) => tool.deferLoading === true)) immediateTools = tools.map(({ deferLoading: _loading, ...tool }) => tool);
+    return {
+      messages: withoutDeveloperMessages(messages),
+      tools: immediateTools
+    };
+  }
+  if (history === void 0) return {
+    messages: withoutDeveloperMessages(messages),
+    tools
+  };
+  const updates = new Map(messages.flatMap((message) => message.role === "developer" ? [[message.id, message.content]] : []));
+  if (history.updates.some((update) => !updates.has(update.messageId))) return {
+    messages: withoutDeveloperMessages(messages),
+    tools
+  };
+  const projectedHistory = toolUpdate === "addition-only" ? rebaseAdditionOnlyHistory(history, updates) : history;
+  const declarations = toolDeclarations(projectedHistory);
+  const updateIds = new Set(history.updates.map((update) => update.messageId));
+  const retainedUpdateIds = new Set(projectedHistory.updates.map((update) => update.messageId));
+  const offered = new Set(projectedHistory.tools.filter((tool) => !tool.deferLoading).map((tool) => tool.name));
+  const projectedMessages = [];
+  for (const message of messages) {
+    if (message.role !== "developer") {
+      projectedMessages.push(message);
+      continue;
+    }
+    if (!updateIds.has(message.id)) continue;
+    const content = message.content.filter((block) => {
+      switch (block.type) {
+        case "tool-addition":
+          if (!retainedUpdateIds.has(message.id)) return false;
+          if (!declarations.has(block.toolName) || offered.has(block.toolName)) return false;
+          offered.add(block.toolName);
+          return true;
+        case "tool-removal":
+          if (toolUpdate !== "in-history") return false;
+          return offered.delete(block.toolName);
+        default:
+          return true;
+      }
+    });
+    if (content.length === 0) continue;
+    if (content.length === message.content.length) projectedMessages.push(message);
+    else projectedMessages.push({
+      ...message,
+      content
+    });
+  }
+  return {
+    messages: projectedMessages.length === messages.length && projectedMessages.every((message, index) => message === messages[index]) ? messages : projectedMessages,
+    tools: [...declarations.values()]
+  };
 }
 var { version } = createRequire(import.meta.url)("../package.json");
 var __runInitializers = function(thisArg, initializers, value) {
@@ -474,10 +1325,10 @@ var __esDecorate = function(ctor, descriptorIn, decorators, contextIn, initializ
   if (target) Object.defineProperty(target, contextIn.name, descriptor);
   done = true;
 };
-var LlmError = class extends HarnessError {
+var LlmError = class LlmError2 extends HarnessError {
   /**
   * @param message - non-empty human-readable failure summary.
-  * @param code - non-empty stable provider-neutral machine code.
+  * @param code - built-in stable provider-neutral machine code.
   * @param options - optional cause and validated serializable provider facts.
   */
   constructor(message, code, options) {
@@ -495,18 +1346,31 @@ var LlmError = class extends HarnessError {
       code,
       ...options?.status === void 0 ? {} : { status: options.status },
       ...options?.providerRetryAfterMs === void 0 ? {} : { providerRetryAfterMs: options.providerRetryAfterMs },
-      ...options?.requestId === void 0 ? {} : { requestId: options.requestId }
+      ...options?.requestId === void 0 ? {} : { requestId: options.requestId },
+      ...options?.offloadImages === void 0 ? {} : { offloadImages: options.offloadImages }
+    });
+  }
+  /**
+  * Raise an observed failure again with its own code, which any provider may have chosen.
+  * @param failure - the serializable failure, typically from a stream's terminal chunk.
+  * @param options - optional cause.
+  * @returns an error carrying the failure's message, code, and provider facts.
+  */
+  static fromFailure(failure, options) {
+    return new LlmError2(failure.message, failure.code, {
+      ...failure,
+      ...options
     });
   }
 };
 var LlmRuntime = (() => {
-  var _a;
+  var _a2;
   let _classSuper = TypertRemoteService;
   let _instanceExtraInitializers = [];
   let _listProviders_decorators;
   let _listConfigurableProviders_decorators;
   let _remoteDiscoverModels_decorators;
-  return _a = class extends _classSuper {
+  return _a2 = class extends _classSuper {
     constructor(ctx) {
       super(ctx, "llm");
       __publicField(this, "adapters", (__runInitializers(this, _instanceExtraInitializers), /* @__PURE__ */ new Map()));
@@ -515,20 +1379,14 @@ var LlmRuntime = (() => {
     }
     /** Notify topology observers without letting one broken listener veto the commit. */
     emitAdaptersUpdated() {
-      let invariantFailure;
       for (const listener of this.ctx.events.dispatch("emit", ["llm/adapters-updated"])) try {
         const returned = listener();
         if (returned != null && typeof returned.then === "function") Promise.resolve(returned).then(void 0, (error) => {
           this.warnAdaptersListenerFailure(error);
         });
       } catch (error) {
-        if (error?.code === "INVARIANT") {
-          invariantFailure ?? (invariantFailure = error);
-          continue;
-        }
         this.warnAdaptersListenerFailure(error);
       }
-      if (invariantFailure !== void 0) throw invariantFailure;
     }
     /** Contained-listener diagnostic shared by the sync and async failure paths. */
     warnAdaptersListenerFailure(error) {
@@ -630,10 +1488,7 @@ var LlmRuntime = (() => {
           if (entry.provider.length === 0 || entry.displayName.length === 0 || entry.settingsNs.length === 0) throw new LlmError("configurable providers need a non-empty provider, displayName, and settingsNs", "INVALID_DIRECTORY");
           if (entry.settingsPath.some((segment) => segment.length === 0)) throw new LlmError(`configurable provider "${entry.provider}" has an empty settingsPath segment`, "INVALID_DIRECTORY");
           if (this.directory.has(entry.provider) && !own.has(entry.provider) || detached.some((seen) => seen.provider === entry.provider)) throw new LlmError(`configurable provider "${entry.provider}" is already declared`, "DUPLICATE_DIRECTORY");
-          detached.push({
-            ...entry,
-            settingsPath: [...entry.settingsPath]
-          });
+          detached.push(detachDirectoryEntry(entry));
         }
         for (const entry of held) this.directory.delete(entry.provider);
         for (const entry of detached) this.directory.set(entry.provider, entry);
@@ -662,10 +1517,7 @@ var LlmRuntime = (() => {
     * @returns detached directory entries in declaration order.
     */
     listConfigurableProviders() {
-      return [...this.directory.values()].map((entry) => ({
-        ...entry,
-        settingsPath: [...entry.settingsPath]
-      }));
+      return [...this.directory.values()].map(detachDirectoryEntry);
     }
     /**
     * Offer to interrogate provider endpoints on behalf of the settings
@@ -712,7 +1564,8 @@ var LlmRuntime = (() => {
           id: model.id,
           ...model.name === void 0 ? {} : { name: model.name },
           ...model.contextWindow === void 0 ? {} : { contextWindow: model.contextWindow },
-          ...model.maxTokens === void 0 ? {} : { maxTokens: model.maxTokens }
+          ...model.maxTokens === void 0 ? {} : { maxTokens: model.maxTokens },
+          ...model.inputModalities === void 0 ? {} : { inputModalities: [...model.inputModalities] }
         });
       }
       return models;
@@ -755,13 +1608,33 @@ var LlmRuntime = (() => {
     imageRequestPricing(provider, model) {
       return this.adapters.get(provider)?.adapter.imageRequestPricing(provider, model);
     }
+    /**
+    * Resolve the image projection for an exact registered model route.
+    * @param provider - registered provider route.
+    * @param model - exact model id.
+    * @param image - normalized image reference.
+    * @returns maximum dimensions and byte budgets used by the request serializer; readImageRequest returns the actual encoded dimensions.
+    */
+    imageRequestTarget(provider, model, image) {
+      return this.registration(provider).adapter.imageRequestTarget(provider, model, image);
+    }
+    /**
+    * Resolve the exact text one durable file occurrence contributes to every
+    * provider request in the current execution environment.
+    * @param ref - durable verbatim file reference from model history.
+    * @returns the same deterministic handle text used at adapter dispatch.
+    */
+    fileRequestText(ref) {
+      return fileHandleText(ref, this.fileReadPath(ref));
+    }
     /** Detach typed adapter-owned modality metadata. */
     detachedModalities(modalities) {
       return modalities === void 0 ? void 0 : [...modalities];
     }
     /**
     * Discover models advertised by one registered provider. Catalog membership
-    * is advisory and never changes routing or request validation.
+    * does not constrain core routing. Catalog-driven entry points may restrict
+    * selection and submission to the advertised models.
     * @param provider - registered provider route to inspect.
     * @returns detached model metadata in adapter-preferred order.
     */
@@ -772,14 +1645,31 @@ var LlmRuntime = (() => {
         if (typeof model.provider !== "string" || model.provider !== provider || typeof model.id !== "string" || model.id.length === 0 || typeof model.name !== "string" || model.name.length === 0 || model.description !== void 0 && typeof model.description !== "string" || seen.has(model.id)) throw new LlmError(`adapter returned invalid or duplicate model metadata for provider "${provider}"`, "INVALID_CATALOG");
         seen.add(model.id);
         const inputModalities = this.detachedModalities(model.inputModalities);
+        const badge = model.badge;
         return {
           provider: model.provider,
           id: model.id,
           name: model.name,
           ...model.description === void 0 ? {} : { description: model.description },
-          ...inputModalities === void 0 ? {} : { inputModalities }
+          ...inputModalities === void 0 ? {} : { inputModalities },
+          ...badge === void 0 ? {} : { badge: {
+            text: typeof badge.text === "string" ? badge.text : { ...badge.text },
+            tone: badge.tone
+          } }
         };
       });
+    }
+    /**
+    * Report whether a registered provider advertises a model in its current
+    * catalog. Catalog-driven entry points use it to accept only listed models.
+    * @param provider - provider route to inspect.
+    * @param model - provider-owned model id.
+    * @returns false when the provider is unregistered or its catalog omits the model.
+    * @throws the provider's catalog failure, unchanged.
+    */
+    async isModelInCatalog(provider, model) {
+      if (!this.adapters.has(provider)) return false;
+      return (await this.listModels(provider)).some((entry) => entry.id === model);
     }
     /**
     * Resolve and validate all metadata from the adapter that owns one exact
@@ -804,6 +1694,10 @@ var LlmRuntime = (() => {
       const context = resolved.context;
       if (context !== void 0 && (!Number.isInteger(context.contextWindow) || context.contextWindow <= 0)) throw new LlmError(`adapter returned invalid context metadata for provider "${provider}" model "${model}"`, "INVALID_MODEL_CONTEXT");
       const inputModalities = this.detachedModalities(resolved.inputModalities);
+      const systemPromptUpdate = resolved.systemPromptUpdate;
+      if (systemPromptUpdate !== void 0 && systemPromptUpdate !== "in-history") throw new LlmError(`adapter returned invalid system prompt update mode for provider "${provider}" model "${model}"`, "INVALID_MODEL_INFO");
+      const toolUpdate = resolved.toolUpdate;
+      if (toolUpdate !== void 0 && toolUpdate !== "in-history" && toolUpdate !== "addition-only") throw new LlmError(`adapter returned invalid tool update mode for provider "${provider}" model "${model}"`, "INVALID_MODEL_INFO");
       const defaultMaxTokens = resolved.defaultMaxTokens;
       if (defaultMaxTokens !== void 0 && (!Number.isSafeInteger(defaultMaxTokens) || defaultMaxTokens <= 0)) throw new LlmError(`adapter returned invalid default maxTokens for provider "${provider}" model "${model}"`, "INVALID_MODEL_MAX_TOKENS");
       const info = {
@@ -813,7 +1707,9 @@ var LlmRuntime = (() => {
         ...resolved.description === void 0 ? {} : { description: resolved.description },
         ...inputModalities === void 0 ? {} : { inputModalities },
         ...context === void 0 ? {} : { context: { contextWindow: context.contextWindow } },
-        ...defaultMaxTokens === void 0 ? {} : { defaultMaxTokens }
+        ...defaultMaxTokens === void 0 ? {} : { defaultMaxTokens },
+        ...resolved.systemPromptUpdate === void 0 ? {} : { systemPromptUpdate: resolved.systemPromptUpdate },
+        ...resolved.toolUpdate === void 0 ? {} : { toolUpdate: resolved.toolUpdate }
       };
       const reasoning = resolved.reasoning;
       if (reasoning === void 0) return info;
@@ -885,20 +1781,33 @@ var LlmRuntime = (() => {
     * Resolve one call under its current adapter registration. The returned
     * one-shot handle keeps that registration across header logging and dispatch,
     * so HMR cannot combine one adapter's capability result with another adapter.
-    * @param config - provider/model route and optional request controls.
+    * An optional synchronous callback selects concrete controls using captured
+    * model metadata. Defaults and validation apply to its result. Callback
+    * failures and cancellation reject preparation before dispatch.
+    * @param config - provider/model route and optional concrete request controls.
     * @param signal - optional cancellation for adapter-owned capability lookup.
+    * @param configure - pure control selection, called once before defaults and validation.
     * @returns a prepared config and its registration-bound stream entry point.
     */
-    async prepareCall(config, signal) {
-      const registration = this.registration(config.provider);
-      const adapterCall = await registration.adapter.prepareCall(config.provider, config.model, signal);
-      const modelInfo = this.normalizeModelInfo(registration, config.model, adapterCall.model);
-      const resolved = this.resolveCallWithInfo(config, modelInfo);
+    async prepareCall(config, signal, configure) {
+      signal?.throwIfAborted();
+      const { provider, model, ...controls } = config;
+      const registration = this.registration(provider);
+      const adapterCall = await registration.adapter.prepareCall(provider, model, signal);
+      signal?.throwIfAborted();
+      const modelInfo = this.normalizeModelInfo(registration, model, adapterCall.model);
+      const proposed = configure === void 0 ? config : {
+        ...configure(deepFreeze(structuredClone(controls)), deepFreeze(modelInfo)),
+        provider,
+        model
+      };
+      signal?.throwIfAborted();
+      const resolved = this.resolveCallWithInfo(proposed, modelInfo);
       const resolvedConfig = deepFreeze(structuredClone(resolved.config));
       const context = resolved.context === void 0 ? void 0 : deepFreeze(structuredClone(resolved.context));
       const adapterDefaults = deepFreeze({
-        ...config.reasoningEffort === void 0 && resolvedConfig.reasoningEffort !== void 0 ? { reasoningEffort: true } : {},
-        ...config.maxTokens === void 0 && resolvedConfig.maxTokens !== void 0 ? { maxTokens: true } : {}
+        ...proposed.reasoningEffort === void 0 && resolvedConfig.reasoningEffort !== void 0 ? { reasoningEffort: true } : {},
+        ...proposed.maxTokens === void 0 && resolvedConfig.maxTokens !== void 0 ? { maxTokens: true } : {}
       });
       let dispatched = false;
       return Object.freeze({
@@ -907,6 +1816,8 @@ var LlmRuntime = (() => {
         adapterDefaults,
         ...context === void 0 ? {} : { context },
         ...modelInfo.inputModalities === void 0 ? {} : { inputModalities: Object.freeze([...modelInfo.inputModalities]) },
+        ...modelInfo.systemPromptUpdate === void 0 ? {} : { systemPromptUpdate: modelInfo.systemPromptUpdate },
+        ...modelInfo.toolUpdate === void 0 ? {} : { toolUpdate: modelInfo.toolUpdate },
         stream: (options) => {
           if (dispatched) throw new LlmError("a prepared LLM call can only be dispatched once", "INVALID_PREPARED_CALL");
           if (!callConfigEquals(options, resolvedConfig)) throw new LlmError("prepared LLM call config changed before adapter dispatch", "INVALID_PREPARED_CALL");
@@ -928,8 +1839,9 @@ var LlmRuntime = (() => {
     /** Remove replay state whose historical route is owned by another adapter. */
     forAdapter(options, adapter) {
       const messages = options.messages.map((message) => {
+        if (message.role !== "assistant") return message;
         const source = message.source;
-        if (message.role !== "assistant" || source.kind !== "model" || source.replayState === void 0) return message;
+        if (source.replayState === void 0) return message;
         if (this.adapters.get(source.provider)?.adapter === adapter) return message;
         return freezeMessage({
           ...message,
@@ -946,6 +1858,20 @@ var LlmRuntime = (() => {
         messages
       };
       return Object.isFrozen(options) ? deepFreeze(filtered) : filtered;
+    }
+    /**
+    * Resolve the current execution-world read path of one durable file
+    * reference through the mounted attachment and filesystem providers.
+    */
+    fileReadPath(ref) {
+      let hostPath;
+      try {
+        hostPath = this.ctx.get("attachments")?.fileHostPath(ref);
+      } catch {
+        return;
+      }
+      if (hostPath === void 0) return void 0;
+      return this.ctx.get("fs")?.processPathFromHostPath(hostPath);
     }
     /**
     * Final adapter boundary. Adapter selection, dispatch, iterator construction,
@@ -978,13 +1904,20 @@ var LlmRuntime = (() => {
           ...options,
           ...resolvedConfig
         };
-        const projectedOptions = modelInfo.inputModalities !== void 0 && !modelInfo.inputModalities.includes("image") && resolvedOptions.messages.some((message) => contentHasImage(message.content)) ? Object.isFrozen(resolvedOptions) ? deepFreeze({
-          ...resolvedOptions,
-          messages: projectImagesForTextModel(resolvedOptions.messages)
-        }) : {
-          ...resolvedOptions,
-          messages: projectImagesForTextModel(resolvedOptions.messages)
-        } : resolvedOptions;
+        let projectedMessages = resolvedOptions.messages;
+        if (projectedMessages.some((message) => contentHasFile(message.content))) projectedMessages = projectFilesToText(projectedMessages, (ref) => this.fileReadPath(ref));
+        if (modelInfo.inputModalities !== void 0 && !modelInfo.inputModalities.includes("image") && projectedMessages.some((message) => contentHasImage(message.content))) projectedMessages = projectImagesForTextModel(projectedMessages);
+        const projectedTools = projectToolUpdates(projectedMessages, resolvedOptions.tools, modelInfo.toolUpdate, resolvedOptions.toolHistory);
+        projectedMessages = projectedTools.messages;
+        let projectedOptions = resolvedOptions;
+        if (projectedMessages !== resolvedOptions.messages || projectedTools.tools !== resolvedOptions.tools) {
+          projectedOptions = {
+            ...resolvedOptions,
+            messages: projectedMessages,
+            ...projectedTools.tools === void 0 ? {} : { tools: projectedTools.tools }
+          };
+          if (Object.isFrozen(resolvedOptions)) deepFreeze(projectedOptions);
+        }
         iterator = dispatch(this.forAdapter(projectedOptions, adapter))[Symbol.asyncIterator]();
       } catch (error) {
         yield adapterFailureChunk(error, options.signal);
@@ -1040,7 +1973,7 @@ var LlmRuntime = (() => {
     _listProviders_decorators = [Remote];
     _listConfigurableProviders_decorators = [Remote];
     _remoteDiscoverModels_decorators = [Remote("discoverModels")];
-    __esDecorate(_a, null, _listProviders_decorators, {
+    __esDecorate(_a2, null, _listProviders_decorators, {
       kind: "method",
       name: "listProviders",
       static: false,
@@ -1051,7 +1984,7 @@ var LlmRuntime = (() => {
       },
       metadata: _metadata
     }, null, _instanceExtraInitializers);
-    __esDecorate(_a, null, _listConfigurableProviders_decorators, {
+    __esDecorate(_a2, null, _listConfigurableProviders_decorators, {
       kind: "method",
       name: "listConfigurableProviders",
       static: false,
@@ -1062,7 +1995,7 @@ var LlmRuntime = (() => {
       },
       metadata: _metadata
     }, null, _instanceExtraInitializers);
-    __esDecorate(_a, null, _remoteDiscoverModels_decorators, {
+    __esDecorate(_a2, null, _remoteDiscoverModels_decorators, {
       kind: "method",
       name: "remoteDiscoverModels",
       static: false,
@@ -1073,13 +2006,13 @@ var LlmRuntime = (() => {
       },
       metadata: _metadata
     }, null, _instanceExtraInitializers);
-    if (_metadata) Object.defineProperty(_a, Symbol.metadata, {
+    if (_metadata) Object.defineProperty(_a2, Symbol.metadata, {
       enumerable: true,
       configurable: true,
       writable: true,
       value: _metadata
     });
-  })(), _a;
+  })(), _a2;
 })();
 function adapterFailureChunk(error, signal) {
   const failure = normalizeLlmFailure(error);
@@ -1094,28 +2027,17 @@ function adapterFailureChunk(error, signal) {
     }
   };
 }
-
-// node_modules/@deepseek-ai/dsh-session/lib/index.js
-import { Service as Service2 } from "@deepseek-ai/cordis";
-
-// node_modules/@deepseek-ai/dsh-scope/lib/index.js
-import { Context } from "@deepseek-ai/cordis";
-var kScope = Symbol("dsh.scope");
-
-// node_modules/@deepseek-ai/dsh-session/lib/index.js
-function canonicalHeader(header) {
-  const adapterDefaults = header.adapterDefaults;
+function detachDirectoryEntry(entry) {
+  const { nativeAuth } = entry;
   return {
-    config: header.config,
-    ...adapterDefaults?.reasoningEffort === true || adapterDefaults?.maxTokens === true ? { adapterDefaults } : {},
-    ...header.system !== void 0 && header.system.length > 0 ? { system: header.system } : {},
-    ...header.tools !== void 0 && header.tools.length > 0 ? { tools: header.tools } : {}
+    ...entry,
+    settingsPath: [...entry.settingsPath],
+    ...entry.baseURLEnv === void 0 ? {} : { baseURLEnv: [...entry.baseURLEnv] },
+    ...nativeAuth === void 0 ? {} : { nativeAuth: {
+      ...nativeAuth,
+      env: [...nativeAuth.env]
+    } }
   };
-}
-function foldRequestHeader(events, from) {
-  let state = from;
-  for (const event of events) if (event.type === "request/header") state = canonicalHeader(event.data.header);
-  return state;
 }
 
 // src/shared/core.ts
@@ -1124,6 +2046,7 @@ function resolveLocale(locale) {
   if (typeof locale !== "string") return "en";
   if (/^zh(?:-|$)/i.test(locale)) return "zh";
   if (/^ru(?:-|$)/i.test(locale)) return "ru";
+  if (/^ja(?:-|$)/i.test(locale)) return "ja";
   return "en";
 }
 var isSessionMode = (value) => value === "default" || value === "off" || value === "recover" || value === "loop";
@@ -1137,6 +2060,7 @@ var LOCALIZED_TEXT_DEFAULTS = {
     continueTextSilent: "继续。你上一轮只输出了内部推理, 既没有回复也没有调用工具, 用户什么都没看到。每一轮都要以工具调用或可见回复结束。",
     continueTextLoop: "继续",
     continueTextInterrupted: "继续。宿主在你上一轮运行期间重启了; 重启时未完成的工具调用已按「结果未知」收尾。从中断处继续, 重试可能有副作用的操作前先核实外部状态。",
+    continueTextQuestion: "这是宿主重启后插件自动发送的消息, 不是用户的回复。你上一步向用户提出的问题因重启中断, 用户还没有回答。请重新提出同一个问题并等待回答, 不要替用户做决定。",
     guardPendingText: "(上一步工具「{tool}」可能未完成, 先确认状态再继续, 不要重复执行)",
     guardDoneText: "(上一步工具「{tool}」已完成, 结果: {result}; 不要重复执行, 直接继续)",
     loopText: "(检测到你可能陷入循环, 请停止重复刚才的动作, 换一种方式继续)"
@@ -1147,6 +2071,7 @@ var LOCALIZED_TEXT_DEFAULTS = {
     continueTextSilent: "Continue. Your previous turn ended with internal reasoning only, with no message and no tool call, so nothing reached the user. Always finish a turn with a tool call or a visible answer.",
     continueTextLoop: "Continue",
     continueTextInterrupted: "Continue. The harness was restarted while your previous turn was still running; tool calls pending at the restart are recorded with unknown outcomes. Resume where you left off, verifying external state before retrying anything that may have side effects.",
+    continueTextQuestion: "This message was sent automatically by the plugin after a harness restart; it is not the user's reply. The question you asked the user was cut off by the restart and has not been answered. Ask the same question again and wait for the answer; do not decide for the user.",
     guardPendingText: '(The previous tool "{tool}" may not have completed. Check its state before continuing and do not run it again.)',
     guardDoneText: '(The previous tool "{tool}" completed successfully. Result: {result}; do not run it again. Continue from there.)',
     loopText: "(You may be stuck in a loop. Stop repeating the last action and continue with a different approach.)"
@@ -1157,15 +2082,27 @@ var LOCALIZED_TEXT_DEFAULTS = {
     continueTextSilent: "Продолжай. Предыдущий ход закончился только внутренним рассуждением: ни ответа, ни вызова инструмента, поэтому пользователь ничего не увидел. Каждый ход должен заканчиваться вызовом инструмента или видимым ответом.",
     continueTextLoop: "Продолжай",
     continueTextInterrupted: "Продолжай. Хост перезапустился, пока предыдущий ход ещё выполнялся; вызовы инструментов, незавершённые на момент перезапуска, записаны с неизвестным результатом. Продолжай с места остановки, проверяя внешнее состояние перед повтором действий с возможными побочными эффектами.",
+    continueTextQuestion: "Это сообщение плагин отправил автоматически после перезапуска хоста, это не ответ пользователя. Вопрос, который ты задал пользователю, прервался из-за перезапуска, и ответа на него ещё нет. Задай тот же вопрос снова и дождись ответа, не принимай решение за пользователя.",
     guardPendingText: "(Предыдущий инструмент «{tool}», возможно, не завершился. Проверь его состояние перед продолжением и не запускай его повторно.)",
     guardDoneText: "(Предыдущий инструмент «{tool}» завершился успешно. Результат: {result}; не запускай его повторно, продолжай с этого места.)",
     loopText: "(Похоже, ты застрял в цикле. Перестань повторять последнее действие и продолжай другим способом.)"
+  },
+  ja: {
+    continueText: "続けて",
+    continueTextMaxTokens: "続けて",
+    continueTextSilent: "続けて。前のターンは内部の推論だけで終わり、返信もツール呼び出しもなかったため、ユーザーには何も表示されていません。ターンは必ずツール呼び出しか目に見える返信で終えてください。",
+    continueTextLoop: "続けて",
+    continueTextInterrupted: "続けて。前のターンの実行中にホストが再起動しました。再起動時に未完了だったツール呼び出しは「結果不明」として記録されています。中断したところから再開し、副作用のある操作をやり直す前に外部の状態を確認してください。",
+    continueTextQuestion: "これはホストの再起動後にプラグインが自動で送ったメッセージで、ユーザーの返答ではありません。あなたがユーザーにした質問は再起動で中断され、まだ答えがありません。同じ質問をもう一度して、答えを待ってください。ユーザーの代わりに決めないでください。",
+    guardPendingText: "(前のツール「{tool}」は完了していない可能性があります。続ける前に状態を確認し、再実行しないでください)",
+    guardDoneText: "(前のツール「{tool}」は正常に完了しました。結果: {result}。再実行せず、そこから続けてください)",
+    loopText: "(ループに陥っている可能性があります。直前の動作を繰り返すのをやめ、別の方法で続けてください)"
   }
 };
 var DEFAULT_CONFIG = {
   locale: "en",
   ...LOCALIZED_TEXT_DEFAULTS.en,
-  usePluginSource: false,
+  usePluginSource: true,
   resumeSilentTurns: true,
   resumeSubagentSessions: false,
   resumeCompletedTurns: false,
@@ -1197,7 +2134,8 @@ var DEFAULT_CONFIG = {
   resumePausedGoals: false,
   pauseWhenOffline: true,
   offlineCheckMs: 15e3,
-  loopMaxIterations: 0
+  loopMaxIterations: 0,
+  loopStopMarker: ""
 };
 function numberOr(value, fallback) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
@@ -1214,6 +2152,7 @@ function resolveConfig(section) {
   const silentText = typeof value.continueTextSilent === "string" && value.continueTextSilent.trim() !== "" ? value.continueTextSilent : localized.continueTextSilent;
   const loopText = typeof value.continueTextLoop === "string" && value.continueTextLoop.trim() !== "" ? value.continueTextLoop : localized.continueTextLoop;
   const interruptedText = typeof value.continueTextInterrupted === "string" && value.continueTextInterrupted.trim() !== "" ? value.continueTextInterrupted : localized.continueTextInterrupted;
+  const questionText = typeof value.continueTextQuestion === "string" && value.continueTextQuestion.trim() !== "" ? value.continueTextQuestion : localized.continueTextQuestion;
   const guardPendingText = typeof value.guardPendingText === "string" && value.guardPendingText.trim() !== "" ? value.guardPendingText : localized.guardPendingText;
   const guardDoneText = typeof value.guardDoneText === "string" && value.guardDoneText.trim() !== "" ? value.guardDoneText : localized.guardDoneText;
   return {
@@ -1227,6 +2166,7 @@ function resolveConfig(section) {
     continueTextSilent: silentText,
     continueTextLoop: loopText,
     continueTextInterrupted: interruptedText,
+    continueTextQuestion: questionText,
     guardTools: booleanOr(value.guardTools, DEFAULT_CONFIG.guardTools),
     guardPendingText,
     guardDoneText,
@@ -1260,7 +2200,8 @@ function resolveConfig(section) {
     resumePausedGoals: booleanOr(value.resumePausedGoals, DEFAULT_CONFIG.resumePausedGoals),
     pauseWhenOffline: booleanOr(value.pauseWhenOffline, DEFAULT_CONFIG.pauseWhenOffline),
     offlineCheckMs: Math.max(1e3, numberOr(value.offlineCheckMs, DEFAULT_CONFIG.offlineCheckMs)),
-    loopMaxIterations: Math.floor(numberOr(value.loopMaxIterations, DEFAULT_CONFIG.loopMaxIterations))
+    loopMaxIterations: Math.floor(numberOr(value.loopMaxIterations, DEFAULT_CONFIG.loopMaxIterations)),
+    loopStopMarker: typeof value.loopStopMarker === "string" ? value.loopStopMarker.trim() : DEFAULT_CONFIG.loopStopMarker
   };
 }
 function isNonHumanReason(kind) {
@@ -1271,9 +2212,9 @@ function isTransientFailure(failure, retryableErrorPatterns = "") {
   const explicitlyRetryable = retryableErrorPatterns.split(/\r?\n/).map((pattern) => pattern.trim().toLowerCase()).filter((pattern) => pattern !== "").some((pattern) => haystack.includes(pattern));
   if (explicitlyRetryable) return true;
   const status = failure.status;
-  if (status !== void 0 && (status === 401 || status === 403)) return false;
+  if (status !== void 0 && (status === 401 || status === 403 || status === 413)) return false;
   if (failure.code === "MALFORMED_RESPONSE") return true;
-  const permanent = /auth|unauthor|forbidden|credential|api[_-]?key|permission/i.test(haystack) || /insufficient.*(balance|quota)|billing|payment|quota.*exceeded.*(?!retry)/i.test(haystack) || /model.*not[_-]?found|unknown[_-]?model|model[_-]?not[_-]?found|not.*support.*model/i.test(haystack) || /context.*(length|limit|overflow|exceed)|token.*limit|max.*context/i.test(haystack) || /invalid[_-]?request|bad[_-]?request/i.test(haystack) || /prompt variable "\{\{[^"\r\n]+\}\}" has no value for this assembly/i.test(haystack);
+  const permanent = /auth|unauthor|forbidden|credential|api[_-]?key|permission/i.test(haystack) || /insufficient.*(balance|quota)|billing|payment|quota.*exceeded.*(?!retry)/i.test(haystack) || /model.*not[_-]?found|unknown[_-]?model|model[_-]?not[_-]?found|not.*support.*model/i.test(haystack) || /context.*(length|limit|overflow|exceed)|token.*limit|max.*context/i.test(haystack) || /(payload|body|request|entity|content)\b.{0,20}\btoo\s+(large|big|long)/i.test(haystack) || /invalid[_-]?request|bad[_-]?request/i.test(haystack) || /prompt variable "\{\{[^"\r\n]+\}\}" has no value for this assembly/i.test(haystack);
   return !permanent;
 }
 function isNetworkFailure(failure) {
@@ -1471,7 +2412,10 @@ ${typeof data.arguments === "string" ? data.arguments : ""}`;
     const surfaceOp = event.surfaceOp;
     if (typeof surfaceOp === "object" && surfaceOp !== null) {
       const call2 = this.seenCalls.get(id);
-      if (surfaceOp.start !== surfaceOp.end || call2 === void 0 || call2.result === void 0 || call2.resultSeq !== surfaceOp.start) {
+      const legacy = surfaceOp;
+      const surfaceStart = surfaceOp.startSeq ?? legacy.start;
+      const surfaceEnd = surfaceOp.endSeq ?? legacy.end;
+      if (surfaceStart !== surfaceEnd || call2 === void 0 || call2.result === void 0 || call2.resultSeq !== surfaceStart) {
         this.breakCorrelation(this.latest);
         return void 0;
       }
@@ -1639,9 +2583,11 @@ var freshState = () => ({
   lastShortAt: 0,
   lastAssistantText: "",
   sameTextRun: 0,
+  sameTextCalls: /* @__PURE__ */ new Set(),
   streamTail: "",
   streamLastSegment: "",
   streamRepeatRun: 0,
+  streamWindow: [],
   loopFired: false,
   loopRetryTimer: void 0,
   cooldownRetryTimer: void 0,
@@ -1650,7 +2596,12 @@ var freshState = () => ({
   offlineSince: 0,
   loopIterations: 0,
   loopCapNotified: false,
-  loopEnabled: void 0
+  loopEnabled: void 0,
+  turnVisibleText: "",
+  turnStopMarker: "",
+  loopStopped: false,
+  loopEpoch: 0,
+  turnLoopEpoch: 0
 });
 var RECOVERY_WINDOW_MS = 10 * 60 * 1e3;
 var ECHO_WINDOW_MS = 10 * 60 * 1e3;
@@ -1744,7 +2695,9 @@ var NOTICE_COPY = {
     stoppedTitle: "dsh-auto-continue: 已达到重试上限",
     stoppedBody: (sessionId, count) => `${sessionId}: 已连续尝试恢复 ${count} 次。请检查会话后再继续。`,
     loopCapTitle: "dsh-auto-continue: 自主循环已到上限",
-    loopCapBody: (sessionId, count) => `${sessionId}: 已自主续跑 ${count} 轮, 循环暂停; 发一条消息或重新开启循环即可继续`
+    loopCapBody: (sessionId, count) => `${sessionId}: 已自主续跑 ${count} 轮, 循环暂停; 发一条消息或重新开启循环即可继续`,
+    loopDoneTitle: "dsh-auto-continue: 自主循环已完成",
+    loopDoneBody: (sessionId) => `${sessionId}: 模型写出了完成标记, 循环已停止; 发一条消息或重新开启循环即可继续`
   },
   en: {
     notContinuedTitle: "dsh-auto-continue: Review session error",
@@ -1756,7 +2709,9 @@ var NOTICE_COPY = {
     stoppedTitle: "dsh-auto-continue: Retry limit reached",
     stoppedBody: (sessionId, count) => `${sessionId}: Consecutive recovery attempts: ${count}. Review the conversation before continuing.`,
     loopCapTitle: "dsh-auto-continue: Autonomous loop limit reached",
-    loopCapBody: (sessionId, count) => `${sessionId}: Stopped after ${count} autonomous rounds; send a message or turn the loop back on to keep going`
+    loopCapBody: (sessionId, count) => `${sessionId}: Stopped after ${count} autonomous rounds; send a message or turn the loop back on to keep going`,
+    loopDoneTitle: "dsh-auto-continue: Autonomous loop finished",
+    loopDoneBody: (sessionId) => `${sessionId}: The model wrote the stop marker, so the loop stopped; send a message or turn the loop back on to keep going`
   },
   ru: {
     notContinuedTitle: "dsh-auto-continue: продолжение не выполнено",
@@ -1768,7 +2723,23 @@ var NOTICE_COPY = {
     stoppedTitle: "dsh-auto-continue: авто-продолжение остановлено",
     stoppedBody: (sessionId, count) => `${sessionId}: сбоев подряд: ${count}; нужно вмешательство вручную`,
     loopCapTitle: "dsh-auto-continue: достигнут лимит автономного цикла",
-    loopCapBody: (sessionId, count) => `${sessionId}: остановлено после ${count} автономных раундов; отправьте сообщение или включите цикл снова, чтобы продолжить`
+    loopCapBody: (sessionId, count) => `${sessionId}: остановлено после ${count} автономных раундов; отправьте сообщение или включите цикл снова, чтобы продолжить`,
+    loopDoneTitle: "dsh-auto-continue: автономный цикл завершён",
+    loopDoneBody: (sessionId) => `${sessionId}: модель написала маркер завершения, цикл остановлен; отправьте сообщение или включите цикл снова, чтобы продолжить`
+  },
+  ja: {
+    notContinuedTitle: "dsh-auto-continue: セッションのエラーを確認してください",
+    permanentErrorBody: (sessionId, summary) => `${sessionId}: ${summary}。このエラーを解決してから続けてください。`,
+    resumeAction: "今すぐ再開",
+    pauseAction: "このセッションを 1 時間一時停止",
+    continuedTitle: "dsh-auto-continue: 続行メッセージを送信しました",
+    continuedBody: (sessionId, text, count) => `${sessionId}: 「${text}」を送信しました(連続試行 ${count} 回)`,
+    stoppedTitle: "dsh-auto-continue: 再試行の上限に達しました",
+    stoppedBody: (sessionId, count) => `${sessionId}: 復旧を ${count} 回連続で試みました。会話を確認してから続けてください。`,
+    loopCapTitle: "dsh-auto-continue: 自律ループの上限に達しました",
+    loopCapBody: (sessionId, count) => `${sessionId}: 自律ループを ${count} ラウンド実行して停止しました。続けるにはメッセージを送るか、ループをもう一度オンにしてください`,
+    loopDoneTitle: "dsh-auto-continue: 自律ループが完了しました",
+    loopDoneBody: (sessionId) => `${sessionId}: モデルが完了マーカーを書いたため、ループを停止しました。続けるにはメッセージを送るか、ループをもう一度オンにしてください`
   }
 };
 var LOOP_GUARD_CANCEL_CAUSE = {
@@ -1778,14 +2749,40 @@ var LOOP_GUARD_CANCEL_CAUSE = {
 var LOOP_COMPLETED_REASON = "turn/end:completed";
 var LOOP_SILENT_REASON = "turn/end:loop-silent";
 var MANUAL_NOTIFICATION_REASON = "manual:notification";
+var ASK_USER_QUESTION_TOOL = "ask_user_question";
+function stopMarkerReported(text, marker) {
+  const wanted = marker.trim();
+  if (wanted === "") return false;
+  let fenced = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.startsWith("```") || line.startsWith("~~~")) {
+      fenced = !fenced;
+      continue;
+    }
+    if (!fenced && line === wanted) return true;
+  }
+  return false;
+}
 var SWEEP_OBSERVE_BATCH = 16;
 var STORED_READ_TIMEOUT_MS = 5e3;
 var SWEEP_MAX_FAILURES = 3;
+var STORED_SWEEP_READ_LIMIT = 32;
+var SAME_TEXT_CALLS_LIMIT = 256;
 var RESTART_CANCEL_CAUSES = /* @__PURE__ */ new Set(["disposed", "legacy"]);
 var DECISION_CANCEL_CAUSES = /* @__PURE__ */ new Set(["user", "parent", "hook"]);
 var CHILD_SWEEP_LIMIT = 8;
 var CHILD_ROOT_MAX_DEPTH = 8;
+var HANDOFF_COOLDOWN_MS = 5 * 60 * 1e3;
+var REVIVE_TIMEOUT_MS = 15e3;
+var HANDOFF_COPY = {
+  zh: (child, code) => `子代理会话 ${child} 因 ${code} 中断, 已无法直接续跑。请检查它的状态, 然后继续或收尾。`,
+  en: (child, code) => `Child session ${child} was interrupted by ${code} and can no longer be resumed directly. Check its state, then continue it or wrap it up.`,
+  ru: (child, code) => `Дочерняя сессия ${child} прервалась из-за ${code} и больше не может быть продолжена напрямую. Проверь её состояние и продолжи или заверши.`,
+  ja: (child, code) => `サブエージェントのセッション ${child} は ${code} で中断され、直接は再開できなくなりました。状態を確認してから、続けるか締めくくってください。`
+};
 var GOALS_SERVICE_KEY = "goals";
+var PROJECTION_CACHE_SERVICE_KEY = "sessionProjectionCache";
 var CHILD_CAUSE_COPY = {
   zh: {
     "open-turn": "回合开始后中断",
@@ -1807,11 +2804,38 @@ var CHILD_CAUSE_COPY = {
     interrupted: "закрыт восстановлением после сбоя",
     "max-tokens": "достигнут лимит вывода",
     error: "повторяемая ошибка"
+  },
+  ja: {
+    "open-turn": "ターン開始後に中断",
+    disposed: "ホストがエージェントを破棄",
+    interrupted: "クラッシュ復旧で終了",
+    "max-tokens": "出力上限に到達",
+    error: "再試行可能なエラー"
+  }
+};
+var CHILD_RESUME_COPY = {
+  zh: {
+    header: "重启时你开的以下子代理 / 团队成员会话被打断, 没有跑完。请逐个检查, 按需要继续或收尾:",
+    tail: "要继续的用 send_message / subagent 重新拉起对应会话(重启后它们并未加载); 已完成或不再需要的, 说明结论即可。"
+  },
+  en: {
+    header: "These child sessions you started (subagent / team member) were interrupted by a restart and did not finish. Check each one and either continue it or wrap it up:",
+    tail: "Use send_message (or subagent) to bring back the ones that should continue — they are not loaded after the restart; for finished or abandoned ones, just state the conclusion."
+  },
+  ru: {
+    header: "Эти дочерние сессии, которые ты запустил (субагент / участник команды), были прерваны перезапуском и не завершились. Проверь каждую и продолжи её или заверши:",
+    tail: "Те, что нужно продолжить, верни через send_message (или subagent) — после перезапуска они не загружены; для завершённых или ненужных просто подведи итог."
+  },
+  ja: {
+    header: "あなたが起動した次の子セッション(サブエージェント / チームメンバー)は再起動で中断され、終わっていません。1 つずつ確認し、続けるか締めくくってください:",
+    tail: "続けるものは send_message(または subagent)で呼び戻してください。再起動後は読み込まれていません。完了したものや不要になったものは、結論を述べるだけで構いません。"
   }
 };
 var isLoopReason = (reason) => reason === LOOP_COMPLETED_REASON || reason === LOOP_SILENT_REASON;
 var STREAM_NEAR_DUPLICATE_MAX_CHARS = 2048;
 var STREAM_TAIL_MAX_CHARS = 4096;
+var STREAM_WINDOW_SEGMENTS = 40;
+var STREAM_WINDOW_MAX_UNIQUE = 8;
 var visibleText = (text) => text.replace(/\p{Cf}/gu, "").trim();
 function snapshotSessionEvents(session) {
   const compatible = session;
@@ -1833,6 +2857,13 @@ function latestTurnStart(events) {
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const event = events[i];
     if (event?.type === "turn/start") return event;
+  }
+  return void 0;
+}
+function lastRequestHeader(events) {
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const event = events[i];
+    if (event?.type === "request/header") return event.data.header;
   }
   return void 0;
 }
@@ -1866,6 +2897,17 @@ function readCancelCause(value) {
 function isHostCancel(value) {
   const cause = readCancelCause(value);
   return cause !== void 0 && RESTART_CANCEL_CAUSES.has(cause);
+}
+function goalStoppedByUser(events) {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event.type === "goal/change") {
+      if (event.data?.operation === "resume" || event.data?.operation === "create") return false;
+    } else if (event.type === "turn/end" && readCancelCause(event.data?.reason) === "user") {
+      return true;
+    }
+  }
+  return false;
 }
 function classifyChildInterruption(events, config) {
   let lastEnd;
@@ -1924,6 +2966,50 @@ function isLoopGuardCancelReason(value) {
   const cause = value;
   return cause.kind === LOOP_GUARD_CANCEL_CAUSE.kind && cause.reason === LOOP_GUARD_CANCEL_CAUSE.reason;
 }
+var TEMPLATE_PLACEHOLDER = /\{(?:code|message|status|tool|turn|errorCount|sessionTitle|elapsed|result)\}/;
+function templateParts(template) {
+  const parts = template.split(TEMPLATE_PLACEHOLDER);
+  return parts.join("").trim() === "" ? void 0 : parts;
+}
+function matchesParts(text, parts) {
+  const first = parts[0] ?? "";
+  if (parts.length === 1) return text === first;
+  const last = parts[parts.length - 1] ?? "";
+  if (text.length < first.length + last.length || !text.startsWith(first) || !text.endsWith(last)) return false;
+  const end = text.length - last.length;
+  let at = first.length;
+  for (let i = 1; i < parts.length - 1; i += 1) {
+    const part = parts[i] ?? "";
+    const found = text.indexOf(part, at);
+    if (found < 0 || found + part.length > end) return false;
+    at = found + part.length;
+  }
+  return true;
+}
+function joinParts(left, separator, right) {
+  return [...left.slice(0, -1), `${left[left.length - 1] ?? ""}${separator}${right[0] ?? ""}`, ...right.slice(1)];
+}
+var definedParts = (templates) => templates.map(templateParts).filter((parts) => parts !== void 0);
+var HANDOFF_SHAPES = definedParts(Object.values(HANDOFF_COPY).map((copy) => copy("{code}", "{code}")));
+var isHandoffText = (text) => HANDOFF_SHAPES.some((parts) => matchesParts(text, parts));
+function continueTextMatcher(config) {
+  const texts = definedParts([
+    config.continueText,
+    config.continueTextMaxTokens,
+    config.continueTextSilent,
+    config.continueTextLoop,
+    config.continueTextInterrupted,
+    config.continueTextQuestion,
+    config.loopText
+  ]);
+  const guards = definedParts([config.guardPendingText, config.guardDoneText]);
+  const shapes = texts.flatMap((text) => [text, ...guards.map((guard) => joinParts(text, " ", guard))]);
+  return (text) => shapes.some((parts) => matchesParts(text, parts));
+}
+function messageText(content) {
+  if (!Array.isArray(content)) return "";
+  return content.map((block) => block?.type === "text" && typeof block.text === "string" ? block.text : "").join("");
+}
 var LINEAGE_CACHE_LIMIT = 2e3;
 var AutoContinueRunner = class {
   /**
@@ -1946,6 +3032,10 @@ var AutoContinueRunner = class {
     this.noticeListeners = /* @__PURE__ */ new Set();
     this.stateListeners = /* @__PURE__ */ new Set();
     this.prioritizedFollowups = /* @__PURE__ */ new Set();
+    /** In-flight cold-resume calls, aborted when the plugin unloads. */
+    this.reviveControllers = /* @__PURE__ */ new Set();
+    /** Hand-offs waiting for a live main conversation: parent -> child -> text. */
+    this.deferredHandoffs = /* @__PURE__ */ new Map();
     this.disposed = false;
     this.bootScannedSessions = /* @__PURE__ */ new WeakSet();
     /** Also bound diagnostics when even an agent's session getter is unavailable. */
@@ -1965,6 +3055,17 @@ var AutoContinueRunner = class {
     /** 存储会话的连续观察/物化失败次数, 触达 SWEEP_MAX_FAILURES 后不再重试。 */
     this.storedSweepFailures = /* @__PURE__ */ new Map();
     this.storedSweepAnnounced = false;
+    /** 本次启动已花掉的存储会话冷读配额(跨轮累计, 启动扫描窗口内不再重置)。 */
+    this.storedReadIds = /* @__PURE__ */ new Set();
+    this.storedBudgetLogged = false;
+    /**
+     * 上一轮存储扫描已把所有会话裁决完(没有待重试的失败、配额外的子会话或待唤醒的 root)。
+     * 之后不再每 3 秒重新列出全部存储会话——会话一多, 光列表就能把 CPU 顶满(issue #99)。
+     * 设置变化或手动解除暂停会让被跳过的会话重新有资格, 那时清掉它再扫一轮。
+     */
+    this.storedSweepSettled = false;
+    /** 本轮扫描是否留下了要下一轮处理的会话。 */
+    this.storedSweepRetry = false;
     this.stopStoredSweep = new AbortController();
     this.disposeSessionEvents = ctx.on("session/event", (session, event) => {
       try {
@@ -1972,6 +3073,16 @@ var AutoContinueRunner = class {
       } catch (error) {
         console.error(
           `[auto-continue] 会话事件处理异常 ${session.id}: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    });
+    this.disposeAssistantStreams = ctx.on("agent/assistant-stream", ({ agent, frame }) => {
+      if (frame.type !== "chunk") return;
+      try {
+        this.onStreamChunk(agent.session.id, frame.chunk);
+      } catch (error) {
+        console.error(
+          `[auto-continue] 流式片段处理异常 ${agent.session.id}: ${error instanceof Error ? error.message : String(error)}`
         );
       }
     });
@@ -2075,6 +3186,7 @@ var AutoContinueRunner = class {
   }
   configurationChanged() {
     if (this.disposed) return;
+    this.reopenStoredSweep();
     for (const [sessionId, state] of this.states) {
       const config = this.sessionConfig(sessionId);
       if (config.resumeCompletedTurns && state.loopEnabled === false) this.resetLoopIterations(state);
@@ -2093,6 +3205,7 @@ var AutoContinueRunner = class {
   handleNoticeAction(sessionId, action) {
     if (action === "unpause") {
       if (sessionId !== void 0) this.pauseUntil.delete(sessionId);
+      this.reopenStoredSweep();
       this.log(`解除暂停 ${sessionId ?? "?"}`);
     } else if (action === "reset-stats") {
       this.dayStats = emptyDayStats();
@@ -2111,7 +3224,11 @@ var AutoContinueRunner = class {
     this.wakeBootScan?.();
     this.wakeBootScan = void 0;
     this.disposeSessionEvents();
+    this.disposeAssistantStreams();
     this.disposeInboxEvents();
+    for (const controller of this.reviveControllers) controller.abort();
+    this.reviveControllers.clear();
+    this.deferredHandoffs.clear();
     this.prioritizedFollowups.clear();
     for (const state of this.states.values()) {
       if (state.pendingTimer !== void 0) clearTimeout(state.pendingTimer);
@@ -2289,6 +3406,7 @@ var AutoContinueRunner = class {
    */
   onHostEvent(session, event) {
     const sessionId = session.id;
+    this.flushDeferredHandoffs(sessionId);
     const sessionState = this.states.get(sessionId);
     if (session.header?.origin === "subagent") {
       this.markSubagent(sessionId, sessionState ?? this.state(sessionId), session.header.parentSession);
@@ -2304,8 +3422,7 @@ var AutoContinueRunner = class {
       const state = this.state(sessionId);
       if (state.tools.recordCall(event)) {
         state.shortRun = 0;
-        state.sameTextRun = 0;
-        state.lastAssistantText = "";
+        if (this.isNewSameTextCall(state, event)) state.sameTextRun = 0;
         if (this.tracksOutput(state, event)) state.turnOutput = "visible";
       }
     } else if (event.type === "tool/result") {
@@ -2318,18 +3435,18 @@ var AutoContinueRunner = class {
       if (repeat !== void 0) this.checkLoop(sessionId, state, repeat);
     } else if (event.type === "assistant/chunk") {
       const state = this.state(sessionId);
+      const chunk = event.data.chunk;
       if (this.tracksOutput(state, event)) {
-        const chunk = event.data.chunk;
-        const visible = chunk.type === "text-delta" && visibleText(chunk.text) !== "" || chunk.type === "tool-call-delta" || chunk.type === "block-end" && this.hasVisibleContent([chunk.block]) || chunk.type === "block-start" && chunk.blockType !== "reasoning" && chunk.blockType !== "text";
-        if (visible) state.turnOutput = "visible";
+        if (this.chunkVisible(chunk)) state.turnOutput = "visible";
         else if (state.turnOutput === "empty" && chunk.type !== "usage" && chunk.type !== "finish") state.turnOutput = "silent";
       }
-      this.onAssistantChunk(sessionId, state, event);
+      this.onAssistantChunk(sessionId, state, chunk);
     } else if (event.type === "assistant/message") {
       const state = this.state(sessionId);
       if (this.tracksOutput(state, event)) {
         if (this.hasVisibleContent(event.data.message.content)) state.turnOutput = "visible";
         else if (state.turnOutput === "empty") state.turnOutput = "silent";
+        if (state.turnStopMarker !== "") state.turnVisibleText += this.assistantText(event);
       }
       this.onAssistantMessage(sessionId, state, event);
     }
@@ -2337,6 +3454,9 @@ var AutoContinueRunner = class {
   }
   tracksOutput(state, event) {
     return state.running === true && state.outputTurn === event.data.turn && event.seq > state.outputStartSeq;
+  }
+  chunkVisible(chunk) {
+    return chunk.type === "text-delta" && visibleText(chunk.text) !== "" || chunk.type === "tool-call-delta" || chunk.type === "block-end" && this.hasVisibleContent([chunk.block]) || chunk.type === "block-start" && chunk.blockType !== "reasoning" && chunk.blockType !== "text";
   }
   /** Treat unknown block kinds conservatively: only reasoning and blank text are silent. */
   hasVisibleContent(content) {
@@ -2355,8 +3475,8 @@ var AutoContinueRunner = class {
     if (!Array.isArray(content)) return "";
     return content.filter((part) => part.type === "text").map((part) => part.text).join("");
   }
-  assistantChunkText(event) {
-    return event.data.chunk.type === "text-delta" ? event.data.chunk.text : "";
+  assistantChunkText(chunk) {
+    return chunk.type === "text-delta" ? chunk.text : "";
   }
   normalizedSegment(text) {
     return visibleText(text).replace(/\s+/g, " ");
@@ -2410,6 +3530,7 @@ var AutoContinueRunner = class {
     const normalized = this.normalizedSegment(segment);
     const config = this.getConfig();
     if (normalized === "") return;
+    if (this.noteStreamWindow(sessionId, state, normalized)) return;
     if (normalized.length < config.loopShortChars) {
       state.streamLastSegment = "";
       state.streamRepeatRun = 0;
@@ -2429,11 +3550,43 @@ var AutoContinueRunner = class {
       this.interruptLoop(sessionId, state);
     }
   }
-  onAssistantChunk(sessionId, state, event) {
+  /**
+   * 滚动窗口唯一率: 不看段长, 也不要求相邻, 所以短行交替复读(A/B/A/B)和短行
+   * 连续复读都能命中。没有字母数字的段(分隔线、代码围栏、括号)不进窗口。
+   * 返回 true 表示已打断。
+   */
+  noteStreamWindow(sessionId, state, normalized) {
+    if (!/[\p{L}\p{N}]/u.test(normalized)) return false;
+    const window = state.streamWindow;
+    window.push(normalized);
+    if (window.length > STREAM_WINDOW_SEGMENTS) window.shift();
+    if (window.length < STREAM_WINDOW_SEGMENTS) return false;
+    const unique = new Set(window).size;
+    if (unique > STREAM_WINDOW_MAX_UNIQUE) return false;
+    this.log(
+      `检测到流式消息内复读 ${sessionId}: 最近 ${STREAM_WINDOW_SEGMENTS} 段只有 ${unique} 种不同文本`
+    );
+    this.interruptLoop(sessionId, state);
+    return state.loopFired;
+  }
+  /**
+   * Live chunk path (0.3.0): mirrors the persisted `assistant/chunk` branch so
+   * output tracking and the intra-message stream guard see the same frames.
+   */
+  onStreamChunk(sessionId, chunk) {
+    const state = this.states.get(sessionId);
+    if (state === void 0) return;
+    if (state.running === true && state.outputTurn !== void 0) {
+      if (this.chunkVisible(chunk)) state.turnOutput = "visible";
+      else if (state.turnOutput === "empty" && chunk.type !== "usage" && chunk.type !== "finish") state.turnOutput = "silent";
+    }
+    this.onAssistantChunk(sessionId, state, chunk);
+  }
+  onAssistantChunk(sessionId, state, chunk) {
     if (!this.sessionConfig(sessionId).loopGuard || !state.running || state.loopFired) return;
-    const chunk = this.assistantChunkText(event);
-    if (chunk === "") return;
-    const merged = `${state.streamTail}${chunk}`.replace(/\r/g, "");
+    const text = this.assistantChunkText(chunk);
+    if (text === "") return;
+    const merged = `${state.streamTail}${text}`.replace(/\r/g, "");
     const pieces = merged.split(/\n(?:[ \t]*\n)+/u);
     const tail = pieces.pop() ?? "";
     for (const piece of pieces) this.noteStreamSegment(sessionId, state, piece);
@@ -2441,11 +3594,31 @@ var AutoContinueRunner = class {
       state.streamTail = tail;
       return;
     }
-    state.streamTail = tail.slice(-STREAM_TAIL_MAX_CHARS);
+    const lines = tail.split("\n");
+    const rest = lines.pop() ?? "";
+    for (const line of lines) {
+      const normalized = this.normalizedSegment(line);
+      if (normalized !== "" && this.noteStreamWindow(sessionId, state, normalized)) {
+        state.streamTail = "";
+        return;
+      }
+    }
+    state.streamTail = rest.slice(-STREAM_TAIL_MAX_CHARS);
     if (/\S/u.test(tail)) {
       state.streamLastSegment = "";
       state.streamRepeatRun = 0;
     }
+  }
+  /** 记录相同文本期间的一次工具调用; 返回它是否是本轮没见过的新动作。 */
+  isNewSameTextCall(state, event) {
+    const data = event.data;
+    if (typeof data.name !== "string") return true;
+    const key = `${data.name}
+${typeof data.arguments === "string" ? data.arguments : ""}`;
+    if (state.sameTextCalls.has(key)) return false;
+    if (state.sameTextCalls.size >= SAME_TEXT_CALLS_LIMIT) state.sameTextCalls.clear();
+    state.sameTextCalls.add(key);
+    return true;
   }
   onAssistantMessage(sessionId, state, event) {
     if (!this.sessionConfig(sessionId).loopGuard) return;
@@ -2456,6 +3629,7 @@ var AutoContinueRunner = class {
     } else {
       state.lastAssistantText = trimmed;
       state.sameTextRun = trimmed === "" ? 0 : 1;
+      state.sameTextCalls.clear();
     }
     if (trimmed.length < this.getConfig().loopShortChars) {
       const now = Date.now();
@@ -2473,6 +3647,7 @@ var AutoContinueRunner = class {
     if (streamTail !== "") this.noteStreamSegment(sessionId, state, streamTail);
     state.streamLastSegment = "";
     state.streamRepeatRun = 0;
+    state.streamWindow = [];
     this.checkLoop(sessionId, state);
   }
   /** 两个循环信号的公共检查; 命中且本回合未打断过则打断。 */
@@ -2532,10 +3707,15 @@ var AutoContinueRunner = class {
         state.lastShortAt = 0;
         state.lastAssistantText = "";
         state.sameTextRun = 0;
+        state.sameTextCalls.clear();
         state.streamTail = "";
         state.streamLastSegment = "";
         state.streamRepeatRun = 0;
+        state.streamWindow = [];
         state.loopFired = false;
+        state.turnStopMarker = this.sessionConfig(sessionId).loopStopMarker;
+        state.turnLoopEpoch = state.loopEpoch;
+        state.turnVisibleText = "";
         state.turnOutput = "empty";
         state.outputTurn = event.data.turn;
         state.outputStartSeq = event.seq;
@@ -2549,6 +3729,11 @@ var AutoContinueRunner = class {
         state.running = false;
         const loopCancelPending = state.loopFired;
         state.loopFired = false;
+        const turnVisibleText = state.turnVisibleText;
+        state.turnVisibleText = "";
+        const turnStopMarker = state.turnStopMarker;
+        state.turnStopMarker = "";
+        const markerStillApplies = state.turnLoopEpoch === state.loopEpoch;
         this.cancelPending(sessionId, "收到新的 turn/end");
         const turnOutput = state.outputTurn === event.data.turn ? state.turnOutput : "unknown";
         state.turnOutput = "unknown";
@@ -2571,6 +3756,7 @@ var AutoContinueRunner = class {
           state.lastFailureAt = Date.now();
           this.noteRecovery(sessionId, "error");
           if (this.sessionConfig(sessionId).resumeCompletedTurns) {
+            if (state.loopStopped) break;
             this.schedule(sessionId, LOOP_SILENT_REASON);
           } else if (this.sessionConfig(sessionId).resumeSilentTurns) {
             this.schedule(sessionId, `turn/end:${reasonKind}:silent`);
@@ -2581,12 +3767,24 @@ var AutoContinueRunner = class {
           if (this.sessionConfig(sessionId).resumeCompletedTurns) {
             if (turnOutput === "visible") {
               state.consecutive = 0;
+              state.recovering = false;
               state.lastFailure = void 0;
               this.noteRecovery(sessionId, "completed");
             }
+            if (!state.loopStopped && turnStopMarker !== "" && markerStillApplies && stopMarkerReported(turnVisibleText, turnStopMarker)) {
+              state.loopStopped = true;
+              this.log(`自主循环: 回合文本命中完成标记, 停止继续 ${sessionId}`);
+              const config = this.sessionConfig(sessionId);
+              if (config.notify) {
+                const copy = NOTICE_COPY[config.locale];
+                this.notify(sessionId, copy.loopDoneTitle, copy.loopDoneBody(sessionId), this.notifyOptions(sessionId, config.locale));
+              }
+            }
+            if (state.loopStopped) break;
             this.schedule(sessionId, LOOP_COMPLETED_REASON, true);
           } else if (turnOutput === "visible") {
             state.consecutive = 0;
+            state.recovering = false;
             state.lastFailure = void 0;
             this.noteRecovery(sessionId, "completed");
           }
@@ -2599,9 +3797,11 @@ var AutoContinueRunner = class {
             state.lastShortAt = 0;
             state.lastAssistantText = "";
             state.sameTextRun = 0;
+            state.sameTextCalls.clear();
             state.streamTail = "";
             state.streamLastSegment = "";
             state.streamRepeatRun = 0;
+            state.streamWindow = [];
             state.tools.resetRepeat();
             const cooldown = this.cooldownFor(state);
             const remaining = cooldown - (Date.now() - state.lastAttemptAt);
@@ -2621,6 +3821,7 @@ var AutoContinueRunner = class {
             }
           } else {
             state.consecutive = 0;
+            state.recovering = false;
             state.pendingRecoveryAt = 0;
           }
         } else if (reasonKind === "blocked") {
@@ -2649,6 +3850,7 @@ var AutoContinueRunner = class {
         if (isOurEcho(state, event)) break;
         if (event.data.source.kind === "user") {
           state.consecutive = 0;
+          state.recovering = false;
           this.resetLoopIterations(state);
           this.cancelPending(sessionId, "用户手动发送消息");
         }
@@ -2661,7 +3863,13 @@ var AutoContinueRunner = class {
   onTurnFailure(sessionId, reason, failure) {
     const config = this.getConfig();
     if (this.isSubagentSession(sessionId)) {
-      if (!this.subagentRecoveryEnabled(sessionId)) return;
+      if (!this.subagentRecoveryEnabled(sessionId)) {
+        const parent = this.parentOf(sessionId);
+        if (parent !== void 0 && parent !== "" && this.ctx.agents.get(parent) === void 0) {
+          this.deferHandoff(parent, sessionId, this.handoffText(sessionId, reason));
+        }
+        return;
+      }
     } else if (sessionMode(config.sessionModes, sessionId) === "off") return;
     if (config.classify && !isTransientFailure(failure, config.retryableErrorPatterns)) {
       const copy = NOTICE_COPY[config.locale];
@@ -2806,6 +4014,7 @@ var AutoContinueRunner = class {
     }, config.graceMs);
     state.pendingTimer = timer;
     state.pendingReason = reason;
+    state.recovering = true;
     const template = this.templateFor(config, reason);
     this.log(
       `检测到非人为中断 ${sessionId}(${reason}), ${config.graceMs}ms 后自动发送「${template}」`
@@ -2819,6 +4028,7 @@ var AutoContinueRunner = class {
     const state = this.state(sessionId);
     if (state.cooldownRetryTimer !== void 0) clearTimeout(state.cooldownRetryTimer);
     state.pendingReason = reason;
+    state.recovering = true;
     state.cooldownRetryTimer = setTimeout(() => {
       state.cooldownRetryTimer = void 0;
       state.pendingReason = void 0;
@@ -2867,6 +4077,212 @@ var AutoContinueRunner = class {
     }
     if (cancelled) this.log(`取消 ${sessionId} 的自动继续(${why})`);
   }
+  /** Attach the loader-provided subagent service; it may load after this plugin. */
+  setSubagentPromptProvider(provider) {
+    this.subagentPromptProvider = provider;
+  }
+  subagentPrompts() {
+    const provided = this.subagentPromptProvider?.();
+    if (provided !== void 0 && provided !== null) return provided;
+    try {
+      return this.ctx.get("subagents");
+    } catch {
+      return void 0;
+    }
+  }
+  /** Copy for one child hand-off, built once so a deferred delivery matches. */
+  handoffText(sessionId, reason) {
+    const code = this.state(sessionId).lastFailure?.code ?? reason;
+    return HANDOFF_COPY[this.sessionConfig(sessionId).locale](sessionId, code);
+  }
+  /**
+   * Revive a disposed child through the host's cold resume and deliver the
+   * continuation to it. Falls back to the main-conversation hand-off when the
+   * host cannot resume (no persistence, no live parent, not a direct child).
+   * The child's own recovery mode decides; the parent only has to be alive to
+   * authorize the call.
+   */
+  async reviveChild(sessionId, reason, text, force, checkGoal) {
+    if (this.disposed || this.getConfig().paused) return;
+    if (!this.subagentRecoveryEnabled(sessionId)) return;
+    const state = this.state(sessionId);
+    if (state.reviveInFlight === true) {
+      this.log(`冷恢复跳过 ${sessionId}: 已有请求在途中`);
+      return;
+    }
+    const config = this.sessionConfig(sessionId);
+    if (!force) {
+      if (Date.now() - state.lastAttemptAt < this.cooldownFor(state)) {
+        this.log(`冷恢复跳过 ${sessionId}: 处于冷却期`);
+        return;
+      }
+      if (state.consecutive >= config.maxConsecutive) {
+        this.log(`冷恢复跳过 ${sessionId}: 已连续自动继续 ${state.consecutive} 次`);
+        return;
+      }
+    }
+    if (checkGoal) {
+      state.reviveInFlight = true;
+      let held;
+      try {
+        held = await this.storedGoalHold(sessionId, config);
+      } finally {
+        state.reviveInFlight = false;
+      }
+      if (this.disposed) return;
+      if (held !== void 0) {
+        state.recovering = false;
+        this.log(`冷恢复跳过 ${sessionId}: goal 处于 ${held}, 不替用户续跑`);
+        return;
+      }
+    }
+    const parent = this.parentOf(sessionId);
+    if (parent === void 0 || parent === "") return;
+    const handoff = this.handoffText(sessionId, reason);
+    const parentAgent = this.ctx.agents.get(parent);
+    if (parentAgent === void 0) {
+      this.deferHandoff(parent, sessionId, handoff);
+      return;
+    }
+    const prompts = this.subagentPrompts();
+    if (typeof prompts?.prompt !== "function") {
+      this.handOffToParent(sessionId, reason, handoff);
+      return;
+    }
+    state.lastAttemptAt = Date.now();
+    state.consecutive += 1;
+    state.reviveInFlight = true;
+    const controller = new AbortController();
+    this.reviveControllers.add(controller);
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, REVIVE_TIMEOUT_MS);
+    try {
+      await prompts.prompt(
+        {
+          parentSessionId: parent,
+          childSessionId: sessionId,
+          mode: "continuable",
+          requestId: randomUUID2(),
+          content: [{ type: "text", text }],
+          delivery: "queue"
+        },
+        controller.signal
+      );
+      this.log(`已冷恢复子代理 ${sessionId}`);
+    } catch (error) {
+      if (this.disposed) return;
+      this.log(`冷恢复 ${sessionId} 失败${timedOut ? "(超时)" : ""}: ${error instanceof Error ? error.message : String(error)}`);
+      this.handOffToParent(sessionId, reason, handoff);
+    } finally {
+      clearTimeout(timeout);
+      this.reviveControllers.delete(controller);
+      state.reviveInFlight = false;
+    }
+  }
+  /** Existing state of a session, without materializing one just to read it. */
+  parentState(sessionId) {
+    return this.states.get(sessionId);
+  }
+  /** Whether this session already has a continuation on the way. */
+  hasPendingSend(state) {
+    return state.pendingTimer !== void 0 || state.cooldownRetryTimer !== void 0 || state.loopRetryTimer !== void 0 || state.offlineWait !== void 0 || state.offlineTimer !== void 0;
+  }
+  /**
+   * Ask the child's main conversation to take over a failure the plugin cannot
+   * repair itself: the child handle is gone, so only the root can continue it.
+   * The main conversation's Off is respected because this writes a user message
+   * into it; a child's own mode is never overridden by that Off for cold resume.
+   */
+  handOffToParent(sessionId, reason, text) {
+    if (this.disposed || this.getConfig().paused) return;
+    if (!this.subagentRecoveryEnabled(sessionId)) return;
+    const parent = this.parentOf(sessionId);
+    if (parent === void 0 || parent === "") return;
+    if (this.explicitMode(parent) === "off") return;
+    const state = this.state(sessionId);
+    const now = Date.now();
+    if (state.handedOffAt !== void 0 && now - state.handedOffAt < HANDOFF_COOLDOWN_MS) return;
+    const handoff = text ?? this.handoffText(sessionId, reason);
+    const parentAgent = this.ctx.agents.get(parent);
+    if (parentAgent === void 0) {
+      this.deferHandoff(parent, sessionId, handoff);
+      return;
+    }
+    const parentState = this.parentState(parent);
+    if (parentState !== void 0 && (parentState.recovering === true || this.hasPendingSend(parentState))) {
+      this.log(`移交跳过 ${sessionId}: 主会话 ${parent} 正在自行恢复`);
+      return;
+    }
+    try {
+      this.sendHandoff(parent, parentAgent, handoff);
+      state.handedOffAt = now;
+      this.log(`已将子代理 ${sessionId} 的失败移交主会话 ${parent}`);
+    } catch (error) {
+      this.log(`移交 ${sessionId} 失败: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  /**
+   * Post a hand-off into the main conversation the same way a continuation is
+   * sent: with the configured message source, and registered as our own echo so
+   * the parent does not read it as the user stepping in (which would reset its
+   * retry and loop counters and cancel whatever it had queued).
+   */
+  sendHandoff(parent, parentAgent, text) {
+    const parentState = this.state(parent);
+    const message = createUserMessage({
+      content: [{ type: "text", text }],
+      source: { kind: this.getConfig().usePluginSource ? AUTO_CONTINUE_SOURCE_KIND : "user" }
+    });
+    trackPendingEcho(parentState, message.id);
+    try {
+      parentAgent.followup(message);
+    } catch (error) {
+      forgetPendingEcho(parentState, message.id);
+      throw error;
+    }
+  }
+  /** Keep one hand-off until its main conversation has a live agent again. */
+  deferHandoff(parent, sessionId, text) {
+    if (!this.getConfig().resumeSubagentSessions) return;
+    const state = this.state(sessionId);
+    const now = Date.now();
+    if (state.handedOffAt !== void 0 && now - state.handedOffAt < HANDOFF_COOLDOWN_MS) return;
+    let pending = this.deferredHandoffs.get(parent);
+    if (pending === void 0) {
+      pending = /* @__PURE__ */ new Map();
+      this.deferredHandoffs.set(parent, pending);
+    }
+    pending.set(sessionId, text);
+    this.log(`移交暂存 ${sessionId}: 主会话 ${parent} 无 live agent`);
+  }
+  /** Deliver queued hand-offs once their main conversation is live again. */
+  flushDeferredHandoffs(parent) {
+    const pending = this.deferredHandoffs.get(parent);
+    if (pending === void 0 || pending.size === 0) return;
+    if (this.explicitMode(parent) === "off") {
+      this.deferredHandoffs.delete(parent);
+      return;
+    }
+    const parentAgent = this.ctx.agents.get(parent);
+    if (parentAgent === void 0) return;
+    this.deferredHandoffs.delete(parent);
+    const now = Date.now();
+    for (const [child, text] of pending) {
+      if (!this.subagentRecoveryEnabled(child)) continue;
+      const state = this.state(child);
+      if (state.handedOffAt !== void 0 && now - state.handedOffAt < HANDOFF_COOLDOWN_MS) continue;
+      try {
+        this.sendHandoff(parent, parentAgent, text);
+        state.handedOffAt = now;
+        this.log(`已移交暂存子代理 ${child} 给主会话 ${parent}`);
+      } catch (error) {
+        this.log(`暂存移交 ${child} 失败: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
   fire(sessionId, reason, force = false) {
     if (this.disposed) return;
     const state = this.state(sessionId);
@@ -2874,7 +4290,13 @@ var AutoContinueRunner = class {
     const manualResume = force && reason === MANUAL_NOTIFICATION_REASON;
     if (reason.endsWith(":silent") && !config.resumeSilentTurns) return;
     if (isLoopReason(reason) && !config.resumeCompletedTurns) return;
-    if (this.isSubagentSession(sessionId) && !this.subagentRecoveryEnabled(sessionId)) return;
+    if (this.isSubagentSession(sessionId) && !this.subagentRecoveryEnabled(sessionId)) {
+      const parent = this.parentOf(sessionId);
+      if (parent !== void 0 && parent !== "" && this.ctx.agents.get(parent) === void 0) {
+        this.deferHandoff(parent, sessionId, this.handoffText(sessionId, reason));
+      }
+      return;
+    }
     if (config.paused && !manualResume) {
       this.log(`跳过 ${sessionId}(${reason}): 自动继续已暂停`);
       return;
@@ -2893,9 +4315,19 @@ var AutoContinueRunner = class {
     }
     const template = this.templateFor(config, reason);
     const text = this.buildContinueText(config, state, template);
+    const resumesInterruption = !manualResume && !isLoopReason(reason) && !reason.startsWith("loop:") && !reason.endsWith(":silent") && !reason.includes("max-tokens");
     const agent = this.ctx.agents.get(sessionId);
     if (agent === void 0) {
+      if (this.isSubagentSession(sessionId) && this.subagentRecoveryEnabled(sessionId)) {
+        void this.reviveChild(sessionId, reason, text, manualResume, resumesInterruption);
+      }
       this.log(`跳过 ${sessionId}(${reason}): 无 live agent`);
+      return;
+    }
+    const heldGoal = resumesInterruption ? this.heldGoalPhase(agent, config) : void 0;
+    if (heldGoal !== void 0) {
+      state.recovering = false;
+      this.log(`跳过 ${sessionId}(${reason}): goal 处于 ${heldGoal}, 不替用户续跑`);
       return;
     }
     state.lastAttemptAt = Date.now();
@@ -2915,6 +4347,7 @@ var AutoContinueRunner = class {
         this.prioritizedFollowups.delete(message.id);
       }
       const now = Date.now();
+      state.recovering = true;
       this.rearmGoal(sessionId, config);
       if (reason !== LOOP_COMPLETED_REASON) state.consecutive += 1;
       if (isLoopReason(reason)) state.loopIterations += 1;
@@ -2959,6 +4392,8 @@ var AutoContinueRunner = class {
   resetLoopIterations(state) {
     state.loopIterations = 0;
     state.loopCapNotified = false;
+    state.loopStopped = false;
+    state.loopEpoch += 1;
   }
   /** 自主循环轮数上限: 触顶后静默停下, 每次触顶只提示一次。 */
   loopCapReached(sessionId, state, config) {
@@ -3004,6 +4439,7 @@ var AutoContinueRunner = class {
     const token = {};
     state.offlineWait = token;
     state.pendingReason = reason;
+    state.recovering = true;
     void this.checkConnectivity().then((online) => {
       if (this.disposed || state.offlineWait !== token) return;
       if (online) {
@@ -3041,15 +4477,16 @@ var AutoContinueRunner = class {
    * - 已失败 → 不加护栏(重试工具本来就是目的)
    */
   buildContinueText(config, state, template) {
-    let text = fillTemplate(template, {
+    const guard = this.currentGuard(state);
+    const unanswered = (guard.kind === "pending" || guard.kind === "failed") && guard.tool === ASK_USER_QUESTION_TOOL;
+    let text = fillTemplate(unanswered ? config.continueTextQuestion : template, {
       facts: state.lastFailure,
       tool: state.tools.lastTool(),
       turn: state.lastTurn,
       errorCount: state.consecutive + 1,
       elapsedMs: state.lastFailureAt > 0 ? Date.now() - state.lastFailureAt : void 0
     });
-    if (!config.guardTools) return text;
-    const guard = this.currentGuard(state);
+    if (unanswered || !config.guardTools) return text;
     if (guard.kind === "pending") {
       text += ` ${fillTemplate(config.guardPendingText, { tool: guard.tool, result: guard.result })}`;
     } else if (guard.kind === "done") {
@@ -3068,9 +4505,16 @@ var AutoContinueRunner = class {
       try {
         if (await this.scanInterrupted()) return;
         const config = this.getConfig();
-        if (!config.paused && config.scanOnBoot && this.storedSweep === void 0) {
+        if (!config.paused && config.scanOnBoot && this.storedSweep === void 0 && !this.storedSweepSettled) {
           this.childScanned = 0;
-          this.storedSweep = this.sweepStoredSessions(config, deadline).then(() => this.wakeInterruptedChildren(config, deadline)).catch((error) => {
+          this.storedSweepRetry = false;
+          this.storedSweep = this.sweepStoredSessions(config, deadline).then(async (complete) => {
+            await this.wakeInterruptedChildren(config, deadline);
+            if (complete && !this.storedSweepRetry && this.childInterrupts.size === 0) {
+              this.storedSweepSettled = true;
+              this.log("存储扫描已裁决全部会话, 启动窗口内不再重新列出");
+            }
+          }).catch((error) => {
             if (!this.disposed) this.ctx.logger.error(`Stored session scan failed: ${String(error)}`);
           }).finally(() => {
             this.storedSweep = void 0;
@@ -3151,6 +4595,12 @@ var AutoContinueRunner = class {
             this.onTurnFailure(sessionId, "scan:turn/end:error", failure);
             continue;
           }
+        }
+        state.consecutive = Math.max(state.consecutive, this.continuationsInLog(events, config));
+        if (state.consecutive >= config.maxConsecutive) {
+          this.bootScannedSessions.add(session);
+          this.log(`跳过 ${sessionId}(启动扫描): 重启前已连续自动继续 ${state.consecutive} 次, 等待用户介入或成功回合`);
+          continue;
         }
         candidates.push({
           session,
@@ -3235,9 +4685,15 @@ var AutoContinueRunner = class {
    * live agent。宿主重启后 agent 仅在客户端打开会话时才懒加载, 不物化
    * 则启动扫描永远看不到它们; 谓词与上方扫描一致, 仅失败类原因。
    */
+  /** 设置或暂停状态变了: 之前跳过的会话可能重新有资格, 允许存储扫描再跑一轮。 */
+  reopenStoredSweep() {
+    this.storedSweepSettled = false;
+    this.wakeBootScan?.();
+  }
+  /** 扫一轮存储会话; 返回本轮是否走完(中途因截止、暂停或物化失败退出为 false)。 */
   async sweepStoredSessions(config, deadline) {
     const query = this.ctx.get("sessionQuery");
-    if (query === void 0) return;
+    if (query === void 0) return false;
     const records = await this.readStored((signal) => query.listSessions(signal), deadline);
     if (!Array.isArray(records)) throw new TypeError("stored session listing is not an array");
     if (!this.storedSweepAnnounced) {
@@ -3263,8 +4719,9 @@ var AutoContinueRunner = class {
       }
     }
     let observed = 0;
+    const roots = [];
     for (const record2 of records) {
-      if (this.disposed || Date.now() >= deadline || this.getConfig().paused || !this.getConfig().scanOnBoot) return;
+      if (this.disposed || Date.now() >= deadline || this.getConfig().paused || !this.getConfig().scanOnBoot) return false;
       if (typeof record2?.header?.id !== "string" || record2.header.id === "") {
         this.logBootScanFailure(void 0, new TypeError("stored session record has no id"));
         continue;
@@ -3278,13 +4735,31 @@ var AutoContinueRunner = class {
         continue;
       }
       if (record2.live || this.storedSwept.has(sessionId)) continue;
+      roots.push({ sessionId, header: record2.header, recency: 0, index: roots.length });
+    }
+    if (roots.length > 0) {
+      const cache = this.projectionCache();
+      for (const root of roots) root.recency = this.storedRecency(cache, root.header);
+      roots.sort((left, right) => right.recency - left.recency || left.index - right.index);
+    }
+    for (const root of roots) {
+      if (this.disposed || Date.now() >= deadline || this.getConfig().paused || !this.getConfig().scanOnBoot) return false;
+      if (!this.storedReadIds.has(root.sessionId) && this.storedReadIds.size >= STORED_SWEEP_READ_LIMIT) {
+        if (!this.storedBudgetLogged) {
+          this.storedBudgetLogged = true;
+          this.log(`存储扫描冷读已达上限 ${STORED_SWEEP_READ_LIMIT} 个会话, 其余会话本次启动跳过`);
+        }
+        return true;
+      }
+      const sessionId = root.sessionId;
+      this.storedReadIds.add(sessionId);
       this.storedSwept.add(sessionId);
       observed += 1;
       let observation;
       try {
         const stored = await this.readStored((signal) => query.observeSession(sessionId, { projectionMode: "all", signal }), deadline);
         observation = stored;
-        if (this.disposed) return;
+        if (this.disposed) return false;
         if (this.sessionConfig(sessionId).paused) {
           this.storedSwept.delete(sessionId);
           continue;
@@ -3333,24 +4808,25 @@ var AutoContinueRunner = class {
           }
         }
         const presetId = stored.projections?.values.agentPreset ?? stored.header.agentPreset;
-        const loggedConfig = foldRequestHeader(events)?.config;
+        const loggedConfig = lastRequestHeader(events)?.config;
         if (!await this.materializeStored(
           sessionId,
           presetId,
           loggedConfig === void 0 ? void 0 : { provider: loggedConfig.provider, model: loggedConfig.model }
         )) {
           this.storedSwept.delete(sessionId);
-          return;
+          return false;
         }
         this.storedSweepFailures.delete(sessionId);
         this.wakeBootScan?.();
         this.ctx.logger.info(openTurn ? `扫描物化存储会话 ${sessionId}(日志止于 turn/start, 视作 interrupted), 交给启动扫描接管` : `扫描物化存储会话 ${sessionId}(turn/end:${reasonKind}), 交给启动扫描接管`);
       } catch (error) {
-        if (this.disposed) return;
+        if (this.disposed) return false;
         const failures = (this.storedSweepFailures.get(sessionId) ?? 0) + 1;
         if (failures < SWEEP_MAX_FAILURES) {
           this.storedSweepFailures.set(sessionId, failures);
           this.storedSwept.delete(sessionId);
+          this.storedSweepRetry = true;
         } else {
           this.storedSweepFailures.delete(sessionId);
         }
@@ -3361,6 +4837,31 @@ var AutoContinueRunner = class {
           await new Promise((resolve) => setTimeout(resolve, 0));
         }
       }
+    }
+    return true;
+  }
+  /** The optional projection checkpoint cache; absent on hosts that do not ship it. */
+  projectionCache() {
+    try {
+      return this.ctx.get(PROJECTION_CACHE_SERVICE_KEY);
+    } catch {
+      return void 0;
+    }
+  }
+  /**
+   * 冷读排序提示: 投影检查点里的最近活动时间, 没有检查点时回退到会话创建时间。
+   * 检查点只会落后于日志、不会超前, 所以这个数只用来排序, 不用来跳过会话。
+   */
+  storedRecency(cache, header) {
+    const created = typeof header.createdAt === "number" ? header.createdAt : 0;
+    if (cache === void 0) return created;
+    try {
+      const block = cache.cachedSnapshot(header, ["timeContext", "sessionListMetadata"]);
+      const values = block?.values;
+      const at = values?.timeContext?.lastMessageTime ?? values?.sessionListMetadata?.lastPromptAt;
+      return typeof at === "number" && Number.isFinite(at) ? at : created;
+    } catch {
+      return created;
     }
   }
   /**
@@ -3377,8 +4878,11 @@ var AutoContinueRunner = class {
     if (record2.persisted !== true) return;
     if (this.childSwept.has(sessionId)) return;
     if (this.ctx.agents.get(sessionId) !== void 0) return;
-    if (this.childScanned >= CHILD_SWEEP_LIMIT) return;
     if (this.ownSessionConfig(sessionId).paused) return;
+    if (this.childScanned >= CHILD_SWEEP_LIMIT) {
+      this.storedSweepRetry = true;
+      return;
+    }
     const rootId = resolveRootHeader(header, headersById);
     if (rootId === void 0 || rootId === sessionId) {
       if (!this.childDirtyLogged.has(sessionId)) {
@@ -3403,6 +4907,11 @@ var AutoContinueRunner = class {
       if (events.length === 0) return;
       const cause = classifyChildInterruption(events, config);
       if (cause === void 0) return;
+      const held = this.goalHold(stored.projections?.values.goal?.goal?.phase, config);
+      if (held !== void 0) {
+        this.log(`子会话 ${sessionId} 的 goal 处于 ${held}, 不列入 root ${rootId} 的唤醒`);
+        return;
+      }
       const tail = events[events.length - 1];
       const list = this.childInterrupts.get(rootId) ?? [];
       list.push({
@@ -3416,6 +4925,7 @@ var AutoContinueRunner = class {
       this.log(`子会话 ${sessionId} 重启时被打断(${cause}), 记入 root ${rootId}`);
     } catch (error) {
       this.childSwept.delete(sessionId);
+      this.storedSweepRetry = true;
       if (!this.disposed) {
         this.ctx.logger.info(
           `子会话 ${sessionId} 冷读失败: ${error instanceof Error ? error.message : String(error)}`
@@ -3458,9 +4968,14 @@ var AutoContinueRunner = class {
     if (Date.now() - state.lastAttemptAt < this.cooldownFor(state)) return false;
     const batch = children.map((child) => `${child.id}:${child.cause}`).sort().join(",");
     if (this.childWoken.get(rootId) === batch) return true;
-    if (!await this.rootAcceptsWake(rootId, deadline)) return true;
+    if (!await this.rootAcceptsWake(rootId, config, deadline)) return true;
     const agent = await this.ensureLiveAgent(rootId, deadline);
     if (agent === void 0 || this.disposed) return false;
+    const heldGoal = this.heldGoalPhase(agent, config);
+    if (heldGoal !== void 0) {
+      this.log(`跳过唤醒 ${rootId}: goal 处于 ${heldGoal}, 不替用户续跑`);
+      return true;
+    }
     const text = this.buildChildResumeText(config, children);
     const message = createUserMessage({
       content: [{ type: "text", text }],
@@ -3476,7 +4991,7 @@ var AutoContinueRunner = class {
     return true;
   }
   /** 父会话只在"干净结束"或"被宿主关闭"时接受唤醒; 用户手动停止的绝不复活。 */
-  async rootAcceptsWake(sessionId, deadline) {
+  async rootAcceptsWake(sessionId, config, deadline) {
     const query = this.ctx.get("sessionQuery");
     if (query === void 0) return false;
     let events;
@@ -3507,9 +5022,14 @@ var AutoContinueRunner = class {
     if (lastStart !== void 0 && (end === void 0 || lastStart.seq > end.seq)) return false;
     if (end === void 0) return false;
     const kind = readReasonKind(end.data.reason);
-    if (kind === "completed") return true;
-    if (kind === "aborted") return isHostCancel(end.data.reason);
-    return false;
+    if (kind !== "completed" && !(kind === "aborted" && isHostCancel(end.data.reason))) return false;
+    const state = this.state(sessionId);
+    state.consecutive = Math.max(state.consecutive, this.continuationsInLog(events, config));
+    if (state.consecutive >= config.maxConsecutive) {
+      this.log(`跳过唤醒 ${sessionId}: 重启前已连续自动继续 ${state.consecutive} 次, 等待用户介入或成功回合`);
+      return false;
+    }
+    return true;
   }
   /** 发送需要 live agent; 存储会话沿既有物化路径拉起, 复用 preset 与模型回装。 */
   async ensureLiveAgent(sessionId, deadline) {
@@ -3527,7 +5047,7 @@ var AutoContinueRunner = class {
       );
       stored = observation;
       presetId = observation.projections?.values.agentPreset ?? observation.header.agentPreset;
-      const loggedConfig = foldRequestHeader(validateSessionEvents(observation.events))?.config;
+      const loggedConfig = lastRequestHeader(validateSessionEvents(observation.events))?.config;
       if (loggedConfig !== void 0) model = { provider: loggedConfig.provider, model: loggedConfig.model };
     } catch {
       return void 0;
@@ -3546,8 +5066,7 @@ var AutoContinueRunner = class {
       const cause = CHILD_CAUSE_COPY[config.locale][child.cause];
       return `- ${child.id} ${label}${preset} — ${cause}`;
     });
-    const header = config.locale === "zh" ? "重启时你开的以下子代理 / 团队成员会话被打断, 没有跑完。请逐个检查, 按需要继续或收尾:" : "These child sessions you started (subagent / team member) were interrupted by a restart and did not finish. Check each one and either continue it or wrap it up:";
-    const tail = config.locale === "zh" ? "要继续的用 send_message / subagent 重新拉起对应会话(重启后它们并未加载); 已完成或不再需要的, 说明结论即可。" : "Use send_message (or subagent) to bring back the ones that should continue — they are not loaded after the restart; for finished or abandoned ones, just state the conclusion.";
+    const { header, tail } = CHILD_RESUME_COPY[config.locale];
     return [header, ...lines, tail].join("\n");
   }
   /**
@@ -3556,7 +5075,7 @@ var AutoContinueRunner = class {
    */
   rearmGoal(sessionId, config) {
     if (!config.resumeGoals) return;
-    const goals = this.ctx.get(GOALS_SERVICE_KEY);
+    const goals = this.goals();
     if (goals === void 0) return;
     const agent = this.ctx.agents.get(sessionId);
     if (agent === void 0) return;
@@ -3570,6 +5089,10 @@ var AutoContinueRunner = class {
       }
       const ref = view.ref ?? { id: view.id, revision };
       if (view.phase === "active" && view.activation === "disarmed") {
+        if (goalStoppedByUser(snapshotSessionEvents(agent.session))) {
+          this.log(`会话 ${sessionId}: goal 是用户停下的, 不重新武装(等用户自己恢复)`);
+          return;
+        }
         goals.resume(agent, ref);
         this.log(`会话 ${sessionId}: goal 被重启失活, 已重新武装`);
         return;
@@ -3583,6 +5106,95 @@ var AutoContinueRunner = class {
         `goal 恢复失败 ${sessionId}: ${error instanceof Error ? error.message : String(error)}`
       );
     }
+  }
+  goals() {
+    return this.ctx.get(GOALS_SERVICE_KEY);
+  }
+  /**
+   * A paused or blocked goal is a decision to stop and wait; a continue sent anyway reads as the
+   * user resuming it. `resumePausedGoals` is the user's standing permission to resume paused
+   * goals, so it lets those through.
+   */
+  heldGoalPhase(agent, config) {
+    let phase;
+    try {
+      const goals = this.goals();
+      if (goals === void 0) return void 0;
+      phase = goals.get(agent)?.phase;
+    } catch {
+      return "unreadable";
+    }
+    return this.goalHold(phase, config);
+  }
+  goalHold(phase, config) {
+    if (phase === "blocked") return phase;
+    if (phase === "paused" && !(config.resumeGoals && config.resumePausedGoals)) return phase;
+    return void 0;
+  }
+  /** `heldGoalPhase` for a session without a live agent, read from its stored goal projection. */
+  async storedGoalHold(sessionId, config) {
+    if (this.goals() === void 0) return void 0;
+    const query = this.ctx.get("sessionQuery");
+    if (query === void 0) return "unreadable";
+    let stored;
+    try {
+      const observation = await this.readStored(
+        (signal) => query.observeSession(sessionId, { projectionMode: "all", signal }),
+        Date.now() + STORED_READ_TIMEOUT_MS
+      );
+      stored = observation;
+      return this.goalHold(observation.projections?.values.goal?.goal?.phase, config);
+    } catch (error) {
+      if (error?.code === "SESSION_QUERY_SESSION_NOT_FOUND") return void 0;
+      return "unreadable";
+    } finally {
+      stored?.[Symbol.dispose]?.();
+    }
+  }
+  /**
+   * Continuations this plugin sent since the last message from the user, manual stop or turn
+   * with visible output, read from the log so the consecutive cap survives a host restart.
+   * Mirrors the in-memory count: a continuation right after a visible completion is a loop
+   * round and does not count. With `usePluginSource` off a continuation is a `user` message
+   * matching one of the configured continue texts, so a user message identical to one of them
+   * is counted too; that can only stop recovery earlier, never later.
+   */
+  continuationsInLog(events, config) {
+    const ours = continueTextMatcher(config);
+    let count = 0;
+    let visible = false;
+    let maintenance = false;
+    let afterSuccess = false;
+    for (const event of events) {
+      if (event.type === "turn/start") {
+        visible = false;
+        maintenance = isMaintenanceTurnStart(event);
+      } else if (event.type === "tool/call") {
+        visible = true;
+      } else if (event.type === "assistant/chunk") {
+        if (this.chunkVisible(event.data.chunk)) visible = true;
+      } else if (event.type === "assistant/message") {
+        if (this.hasVisibleContent(event.data.message?.content)) visible = true;
+      } else if (event.type === "turn/end") {
+        if (maintenance) continue;
+        const reason = event.data.reason;
+        const kind = readReasonKind(reason);
+        afterSuccess = kind === "completed" && visible;
+        const userStop = kind === "aborted" && !isHostCancel(reason) && !isLoopGuardCancelReason(reason.reason);
+        if (afterSuccess || userStop) count = 0;
+      } else if (event.type === "user/message") {
+        const source = event.data.source?.kind;
+        const text = messageText(event.data.content);
+        if (isHandoffText(text)) continue;
+        if (source === AUTO_CONTINUE_SOURCE_KIND || source === "user" && ours(text)) {
+          if (!afterSuccess) count += 1;
+        } else if (source === "user") {
+          count = 0;
+        }
+        if (source === AUTO_CONTINUE_SOURCE_KIND || source === "user") afterSuccess = false;
+      }
+    }
+    return count;
   }
   /**
    * 按会话记录的 preset 组合把存储会话恢复为 live agent(镜像会话控制
@@ -3959,7 +5571,7 @@ var Directives = class _Directives {
     let tagNames;
     if (doc && tagEntries.length > 0 && isNode(doc.contents)) {
       const tags = {};
-      visit(doc.contents, (_key, node) => {
+      visit(doc.contents, (_key2, node) => {
         if (isNode(node) && node.tag)
           tags[node.tag] = true;
       });
@@ -3990,7 +5602,7 @@ function anchorIsValid(anchor) {
 function anchorNames(root) {
   const anchors = /* @__PURE__ */ new Set();
   visit(root, {
-    Value(_key, node) {
+    Value(_key2, node) {
       if (node.anchor)
         anchors.add(node.anchor);
     }
@@ -4160,7 +5772,7 @@ var Alias = class extends NodeBase {
     } else {
       nodes = [];
       visit(doc, {
-        Node: (_key, node) => {
+        Node: (_key2, node) => {
           if (isAlias(node) || hasAnchor(node))
             nodes.push(node);
         }
@@ -9988,7 +11600,7 @@ var settingsFields = {
   /** Active browser/UI locale mirrored by the client. */
   locale: z2.string().default("en"),
   /** Send continue messages with the plugin source instead of the legacy user source. */
-  usePluginSource: z2.boolean().default(false),
+  usePluginSource: z2.boolean().default(true),
   /** Text automatically sent after an interruption. */
   continueText: z2.string().default(""),
   /** Text sent when the output token ceiling is reached (same placeholders as `continueText`). */
@@ -10005,6 +11617,8 @@ var settingsFields = {
   continueTextLoop: z2.string().default(""),
   /** Text sent when a turn is recovered after a harness restart closed it as interrupted. */
   continueTextInterrupted: z2.string().default(""),
+  /** Text sent instead of a continue text (and its guard note) while the user has not answered the last `ask_user_question`. */
+  continueTextQuestion: z2.string().default(""),
   /** Idempotency guard: inspect the last tool call before resuming and steer the model. */
   guardTools: z2.boolean().default(true),
   /** Guard text appended when the last tool call has no confirmed result (it may have partially executed). */
@@ -10066,7 +11680,9 @@ var settingsFields = {
   /** How often (ms) a held recovery re-checks connectivity. */
   offlineCheckMs: z2.natural().min(1e3).default(15e3),
   /** Autonomous-loop round cap per session; 0 means unlimited. */
-  loopMaxIterations: z2.natural().default(0)
+  loopMaxIterations: z2.natural().default(0),
+  /** Stop the autonomous loop when a completed turn's visible text contains this marker (empty = never). */
+  loopStopMarker: z2.string().default("")
 };
 var AutoContinueSchema = z2.object(settingsFields);
 var entrySchema = z2.object({
@@ -10096,6 +11712,12 @@ function apply(ctx, config) {
     disposeEngine?.();
     const readConfig = () => resolveConfig(legacyConfig?.() ?? readEntry());
     const runner = new AutoContinueRunner(engineCtx, readConfig);
+    engineCtx.inject(["subagents"], (subagentCtx) => {
+      runner.setSubagentPromptProvider(
+        () => subagentCtx.subagents
+      );
+      subagentCtx.effect(() => () => runner.setSubagentPromptProvider(void 0));
+    });
     const writableSettings = () => {
       const settings = engineCtx.get("settings");
       return settings?.writable && typeof settings.mutate === "function" ? settings : void 0;

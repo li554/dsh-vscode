@@ -33,37 +33,14 @@ __export(index_exports, {
   name: () => name
 });
 module.exports = __toCommonJS(index_exports);
+var import_dsh_client_ui_primitives3 = require("@deepseek-ai/dsh-client-ui-primitives");
 
 // src/client/candidates.ts
-var PREVIEW_CHARS = 80;
-var DEFAULT_CANDIDATE_LIMIT = 100;
-function messagePreviewOf(message) {
-  const text = message.content.map((block) => block.type === "text" && typeof block.text === "string" ? block.text : "").join("").replace(/\s+/g, " ").trim();
-  return text.length <= PREVIEW_CHARS ? text : `${text.slice(0, PREVIEW_CHARS - 1)}\u2026`;
-}
 function formatCandidateTime(time) {
   const d = new Date(time);
   const hh = String(d.getHours()).padStart(2, "0");
   const mm = String(d.getMinutes()).padStart(2, "0");
   return `${hh}:${mm}`;
-}
-function rewindCandidatesOf(snap, limit = DEFAULT_CANDIDATE_LIMIT) {
-  const candidates = [];
-  for (let i = snap.order.length - 1; i >= 0 && candidates.length < limit; i--) {
-    const key = snap.order[i];
-    if (key === void 0) continue;
-    const node = snap.nodes.get(key);
-    if (node === void 0 || node.kind !== "user" && node.kind !== "steering") continue;
-    candidates.push({
-      seq: node.data.seq,
-      time: node.data.time,
-      preview: messagePreviewOf(node.data)
-    });
-  }
-  return candidates;
-}
-function rewindCandidatesOfChat(snap) {
-  return rewindCandidatesOf(snap);
 }
 function rewindOptionsFromCandidates(candidates, t) {
   return candidates.map((candidate) => ({
@@ -73,112 +50,82 @@ function rewindOptionsFromCandidates(candidates, t) {
   }));
 }
 
-// src/client/hidden.ts
-var ENGINE_COMMAND = "rewind-plugin";
-var LEGACY_ENGINE_COMMAND = "rewind";
-var ENGINE_COMMANDS = /* @__PURE__ */ new Set([ENGINE_COMMAND, LEGACY_ENGINE_COMMAND]);
-function chatNodesOf(chat) {
-  if (chat === void 0) return EMPTY_NODES;
-  const values = chat.nodes.values;
-  if (typeof values === "function") return [...values.call(chat.nodes)];
-  const nodes = [];
-  for (const key of chat.order) {
-    const node = chat.nodes.get(key);
-    if (node !== void 0) nodes.push(node);
+// src/client/errors.ts
+function contractErrorKey(code) {
+  switch (code) {
+    case "head-changed":
+      return "error.head-changed";
+    case "turn-running":
+      return "error.turn-running";
+    case "commit-in-flight":
+      return "error.commit-in-flight";
+    default:
+      return "error.internal";
   }
-  return nodes;
 }
-var EMPTY_NODES = [];
-function resolveChatWatch(resolveView, sessionId, cb) {
-  const view = resolveView(sessionId);
-  return view?.subscribe?.(cb) ?? (() => {
-  });
+function availabilityKey(reason) {
+  switch (reason) {
+    case "no-checkpoint":
+      return "files.unavailable.no-checkpoint";
+    case "store-unsupported":
+      return "files.unavailable.store-unsupported";
+    default:
+      return "files.unavailable";
+  }
 }
-function chatSnapshotOf(chatView) {
-  return chatView?.getSnapshot() ?? void 0;
+
+// src/client/log.ts
+var NS = "dsh-rewind";
+var DEBUG_KEY = "dsh-rewind.debug";
+var ALWAYS_ON = /* @__PURE__ */ new Set(["error", "warn"]);
+function switchValue() {
+  try {
+    return window.localStorage.getItem(DEBUG_KEY) ?? "";
+  } catch {
+    return "";
+  }
 }
-function messageTextAt(chat, seq) {
-  if (chat === void 0) return void 0;
-  for (const node of chatNodesOf(chat)) {
-    if (node.kind !== "user" && node.kind !== "steering") continue;
-    const data = node.data;
-    if (data.seq === seq) {
-      return data.content?.map((block) => block.type === "text" && typeof block.text === "string" ? block.text : "").join("");
+function matches(value, ns) {
+  for (const entry of value.split(",")) {
+    const part = entry.trim();
+    if (part === "") continue;
+    if (part === "*" || part === `${NS}*`) return true;
+    if (part.endsWith("*")) {
+      if (ns.startsWith(part.slice(0, -1))) return true;
+    } else if (ns === part) {
+      return true;
     }
   }
-  return void 0;
+  return false;
 }
-function imageRefsOf(content) {
-  const images = [];
-  for (const block of content ?? []) {
-    if (block.type !== "image") continue;
-    const attachment = block.attachment;
-    if (typeof attachment?.attachmentId !== "string" || typeof attachment.mediaType !== "string") continue;
-    images.push({
-      attachmentId: attachment.attachmentId,
-      mediaType: attachment.mediaType,
-      bytes: typeof attachment.bytes === "number" ? attachment.bytes : void 0,
-      width: typeof attachment.width === "number" ? attachment.width : void 0,
-      height: typeof attachment.height === "number" ? attachment.height : void 0,
-      name: typeof attachment.name === "string" ? attachment.name : void 0
-    });
+function tag(scope) {
+  return `[${NS}:${scope}]`;
+}
+function log(level, scope, message, data) {
+  if (ALWAYS_ON.has(level)) {
+    console[level](tag(scope), message, data);
+    return;
   }
-  return images;
+  if (!matches(switchValue(), `${NS}:${scope}`)) return;
+  console.info(tag(scope), message, data);
 }
-function messageAttachmentsAt(chat, seq) {
-  if (chat === void 0) return void 0;
-  for (const node of chatNodesOf(chat)) {
-    if (node.kind !== "user" && node.kind !== "steering") continue;
-    const data = node.data;
-    if (data.seq !== seq) continue;
-    return imageRefsOf(data.content);
-  }
-  return void 0;
-}
-function targetSeqOfArgs(args) {
-  if (args === void 0 || args === null) return void 0;
-  const match = args.match(/@(\d+)/);
-  return match !== null ? Number(match[1]) : void 0;
-}
-function isExecutedRewindCommand(node, seq) {
-  if (node.name === null || !ENGINE_COMMANDS.has(node.name) || node.outcome?.kind !== "success") return false;
-  if (node.outcome.sourceEventSeq === void 0) return false;
-  const args = node.args ?? "";
-  return new RegExp(`(?:^|\\s)@${seq}(?:\\s|$)`).test(args);
-}
-function isPreviewCommand(command) {
-  return (command.args ?? "").includes("preview");
-}
-function isCandidateCommand(command) {
-  return (command.args ?? "").includes("__candidates");
-}
-function rewindCutsOf(nodes) {
-  const cuts = [];
-  for (const node of nodes) {
-    if (node.kind !== "command") continue;
-    const command = node.data;
-    if (command.name === null || !ENGINE_COMMANDS.has(command.name)) continue;
-    if (isPreviewCommand(command) || isCandidateCommand(command)) continue;
-    if (command.outcome?.kind !== "success") continue;
-    const marker = command.outcome.sourceEventSeq;
-    if (marker === void 0) continue;
-    const target = targetSeqOfArgs(command.args);
-    if (target === void 0 || target > marker) continue;
-    cuts.push({ target, marker });
-  }
-  return cuts;
-}
+var rewindLog = {
+  error: (scope, message, data) => log("error", scope, message, data),
+  warn: (scope, message, data) => log("warn", scope, message, data),
+  info: (scope, message, data) => log("info", scope, message, data),
+  debug: (scope, message, data) => log("debug", scope, message, data)
+};
 
 // src/client/styles.ts
 var CLASS = {
   action: "dsh-rewind-action",
   popover: "dsh-rewind-popover",
-  popoverBelow: "dsh-rewind-popover-below",
   popoverTitle: "dsh-rewind-popover-title",
   popoverTarget: "dsh-rewind-popover-target",
   popoverOption: "dsh-rewind-popover-option",
   popoverOptionLabel: "dsh-rewind-popover-option-label",
   popoverOptionHint: "dsh-rewind-popover-option-hint",
+  popoverOptionStatus: "dsh-rewind-popover-option-status",
   popoverImpact: "dsh-rewind-popover-impact",
   popoverNote: "dsh-rewind-popover-note",
   popoverActions: "dsh-rewind-popover-actions",
@@ -240,80 +187,9 @@ var STYLE = `
   max-height: calc(100dvh - 12px - max(12px, var(--dsh-frame-overlay-top, 12px)));
   overflow-x: hidden;
   overflow-y: auto;
-  position-area: none;
-  top: max(12px, var(--dsh-frame-overlay-top, 12px));
-  bottom: max(12px, calc(anchor(top) + 4px));
-  left: max(12px, anchor(left));
-  right: 12px;
-  position-try-fallbacks: --dsh-rewind-window, --dsh-rewind-opposite, --dsh-rewind-wide-opposite, --dsh-rewind-tall, --dsh-rewind-viewport;
-  align-self: end;
-  justify-self: start;
   height: fit-content;
   min-height: 0;
   margin: 0;
-}
-/* Below-first mirror of the official fallback order: same-side wide, opposite
-   anchored, opposite wide (the official window rule), tall, viewport. */
-.dsh-rewind-popover.dsh-rewind-popover-below {
-  top: max(12px, calc(anchor(bottom) + 4px));
-  bottom: 12px;
-  align-self: start;
-  position-try-fallbacks: --dsh-rewind-below-window, --dsh-rewind-below-opposite, --dsh-rewind-window, --dsh-rewind-tall, --dsh-rewind-viewport;
-}
-@position-try --dsh-rewind-below-window {
-  position-area: none;
-  top: max(12px, calc(anchor(bottom) + 4px));
-  bottom: 12px;
-  left: 12px;
-  right: 12px;
-  margin: 0;
-  align-self: start;
-  justify-self: safe end;
-}
-@position-try --dsh-rewind-below-opposite {
-  top: max(12px, var(--dsh-frame-overlay-top, 12px));
-  bottom: max(12px, calc(anchor(top) + 4px));
-  align-self: end;
-}
-@position-try --dsh-rewind-window {
-  position-area: none;
-  top: max(12px, var(--dsh-frame-overlay-top, 12px));
-  bottom: max(12px, calc(anchor(top) + 4px));
-  left: 12px;
-  right: 12px;
-  margin: 0;
-  align-self: safe end;
-  justify-self: safe end;
-}
-@position-try --dsh-rewind-opposite {
-  top: max(12px, calc(anchor(bottom) + 4px));
-  bottom: 12px;
-  align-self: start;
-}
-@position-try --dsh-rewind-wide-opposite {
-  top: max(12px, calc(anchor(bottom) + 4px));
-  bottom: 12px;
-  left: 12px;
-  right: 12px;
-  align-self: start;
-  justify-self: safe end;
-}
-@position-try --dsh-rewind-tall {
-  position-area: none;
-  top: max(12px, var(--dsh-frame-overlay-top, 12px));
-  bottom: 12px;
-  left: max(12px, anchor(left));
-  right: 12px;
-  margin: 0;
-  align-self: safe start;
-  justify-self: start;
-}
-@position-try --dsh-rewind-viewport {
-  position-area: none;
-  inset: max(12px, var(--dsh-frame-overlay-top, 12px)) 12px 12px;
-  margin: 0;
-  align-self: safe start;
-  justify-self: safe end;
 }
 .dsh-rewind-popover-title {
   font-size: 12px;
@@ -347,7 +223,7 @@ var STYLE = `
   text-align: left;
   cursor: pointer;
 }
-.dsh-rewind-popover-option:hover {
+.dsh-rewind-popover-option:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 /* Arrow navigation moves real focus, so the focused row carries the pointer's
@@ -359,8 +235,11 @@ var STYLE = `
   outline: none;
 }
 .dsh-rewind-popover-option:disabled {
-  opacity: 0.4;
   cursor: default;
+}
+/* Mute the disabled label, not the hint that carries the probe's reason. */
+.dsh-rewind-popover-option:disabled .dsh-rewind-popover-option-label {
+  color: var(--dsw-alias-label-tertiary);
 }
 .dsh-rewind-popover-option-label {
   font-weight: 500;
@@ -369,6 +248,13 @@ var STYLE = `
   font-size: 12px;
   line-height: 16px;
   color: var(--dsw-alias-label-tertiary);
+}
+/* The both row's hint is the probe's status line: keep it on one line so the
+   settle cannot resize the panel. */
+.dsh-rewind-popover-option-status {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .dsh-rewind-popover-impact {
   margin: 4px 0 10px;
@@ -479,11 +365,7 @@ var popoverEl = null;
 var popoverAnchor = null;
 var disposeOutside = null;
 var liveSessionId = null;
-var composerFocuser = null;
-var anchorSequence = 0;
-function registerComposerFocuser(focus) {
-  composerFocuser = focus;
-}
+var liveComposerFocus = null;
 function markOpen(anchor) {
   popoverAnchor = anchor;
   anchor.setAttribute("aria-expanded", "true");
@@ -504,64 +386,16 @@ function closePopover() {
   markClosed();
   const sessionId = liveSessionId;
   liveSessionId = null;
+  const focus = liveComposerFocus;
+  liveComposerFocus = null;
   if (sessionId !== null) {
     try {
-      composerFocuser?.(sessionId);
+      focus?.(sessionId);
     } catch {
     }
   }
 }
-function findCommand(chat, match) {
-  if (chat === void 0) return void 0;
-  let found;
-  for (const node of chatNodesOf(chat)) {
-    if (node.kind !== "command") continue;
-    const command = node.data;
-    if (!match(command)) continue;
-    if (found === void 0 || command.seq >= found.seq) found = command;
-  }
-  return found;
-}
-function knownCommandSeqs(session, chatOf, match) {
-  const known = /* @__PURE__ */ new Set();
-  const chat = chatOf(session);
-  if (chat === void 0) return known;
-  for (const node of chatNodesOf(chat)) {
-    if (node.kind !== "command") continue;
-    const command = node.data;
-    if (match(command)) known.add(command.seq);
-  }
-  return known;
-}
-function waitForCommand(session, chatOf, match, timeoutMs = 8e3, watch) {
-  return new Promise((resolve) => {
-    let settled = false;
-    const settle = (value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      unsubscribe();
-      resolve(value);
-    };
-    const check = () => {
-      const node = findCommand(chatOf(session), match);
-      if (node?.outcome !== null && node?.outcome !== void 0) {
-        settle({ kind: node.outcome.kind, text: node.outcome.text });
-      }
-    };
-    const unsubscribe = watch(check);
-    const timer = setTimeout(() => settle(null), timeoutMs);
-    check();
-  });
-}
-var UNAVAILABLE = () => Promise.resolve({ kind: "error", text: "host query is unavailable" });
-var previewCall = UNAVAILABLE;
-function registerPreviewCall(call) {
-  previewCall = call ?? UNAVAILABLE;
-}
-function previewImpact(sessionId, seq) {
-  return previewCall(sessionId, seq);
-}
+var UNAVAILABLE = () => Promise.resolve({ kind: "error", code: "internal", message: "contract preview is unavailable" });
 function el(tag2, className, text) {
   const node = document.createElement(tag2);
   node.className = className;
@@ -576,7 +410,7 @@ function modeOption(label, hint, onClick) {
   const hintEl = el("span", CLASS.popoverOptionHint, hint);
   button.append(labelEl, hintEl);
   button.addEventListener("click", onClick);
-  return button;
+  return { button, hint: hintEl };
 }
 function focusableButtons(root) {
   return Array.from(root.querySelectorAll("button")).filter((button) => !button.disabled && !button.classList.contains(CLASS.popoverGhost));
@@ -600,7 +434,7 @@ function moveFocusByKey(root, event) {
   return true;
 }
 function renderImpactStep(root, opts, back, recheck, cached) {
-  const { session, seq, t } = opts;
+  const { session, target, t } = opts;
   const impact = el("div", CLASS.popoverImpact, t("popover.impact.loading"));
   const actions = el("div", CLASS.popoverActions);
   const backButton = document.createElement("button");
@@ -619,17 +453,22 @@ function renderImpactStep(root, opts, back, recheck, cached) {
   focusFirst(root);
   recheck();
   void (async () => {
-    const outcome = cached ?? await previewImpact(session.sessionId, seq);
+    const outcome = cached ?? await opts.previewCall(session.sessionId, target);
     if (outcome === null) {
-      impact.textContent = t("popover.impact.failed", { message: "preview request timed out" });
+      impact.textContent = t("popover.impact.failed", { message: t("popover.check.timeout") });
       return;
     }
     if (outcome.kind === "error") {
-      impact.textContent = t("popover.impact.failed", { message: outcome.text });
+      impact.textContent = t("popover.impact.failed", { message: t(contractErrorKey(outcome.code)) });
       return;
     }
-    const restores = outcome.files.filter((file) => file.action === "restore").map((file) => file.path);
-    const deletes = outcome.files.filter((file) => file.action === "delete").map((file) => file.path);
+    const files = outcome.value.files;
+    if (!files.available) {
+      impact.textContent = t("popover.impact.failed", { message: t(availabilityKey(files.reason)) });
+      return;
+    }
+    const restores = files.changes.filter((file) => file.action === "restore").map((file) => file.path);
+    const deletes = files.changes.filter((file) => file.action === "delete").map((file) => file.path);
     if (restores.length === 0 && deletes.length === 0) {
       impact.textContent = t("popover.impact.none");
     } else {
@@ -637,7 +476,7 @@ function renderImpactStep(root, opts, back, recheck, cached) {
         ...restores.map((path) => t("popover.impact.restore", { path })),
         ...deletes.map((path) => t("popover.impact.delete", { path }))
       ];
-      if (outcome.backupOff) {
+      if (!opts.checkpointingEnabled) {
         const list = document.createElement("div");
         list.textContent = lines.join("\n");
         impact.replaceChildren(list, el("div", CLASS.popoverNote, t("popover.backupDisabled")));
@@ -651,24 +490,52 @@ function renderImpactStep(root, opts, back, recheck, cached) {
       closePopover();
       opts.onRewind("both");
     });
-  })().catch(() => {
-    impact.textContent = t("popover.impact.failed", { message: "unexpected error" });
+  })().catch((error) => {
+    rewindLog.error("preview", `impact step failed for ${target}`, error);
+    impact.textContent = t("popover.impact.failed", { message: t("error.internal") });
   }).finally(() => {
     recheck();
   });
 }
 function mountShell(root, anchor, onKeyDown, placement = "above") {
-  if (placement === "below") root.classList.add(CLASS.popoverBelow);
-  const anchorName = `--dsh-rewind-popover-${++anchorSequence}`;
-  const previousAnchorName = anchor.style.getPropertyValue("anchor-name");
-  const previousPriority = anchor.style.getPropertyPriority("anchor-name");
-  const previousList = previousAnchorName.trim();
-  const ownAnchorName = previousList === "" || previousList === "none" ? anchorName : `${previousList} ${anchorName}`;
-  anchor.style.setProperty("anchor-name", ownAnchorName);
-  root.style.setProperty("position-anchor", anchorName);
-  const recheck = () => {
+  const margin = 12;
+  const gap = 4;
+  const preferBelow = placement === "below";
+  let side = null;
+  const position = () => {
     if (!root.isConnected) return;
-    if (!anchor.isConnected && popoverEl === root) closePopover();
+    if (!anchor.isConnected) {
+      if (popoverEl === root) closePopover();
+      return;
+    }
+    const trigger = anchor.getBoundingClientRect();
+    const height = root.offsetHeight;
+    const width = root.offsetWidth;
+    if (side === null) {
+      const fitsBelow = trigger.bottom + gap + height <= window.innerHeight;
+      const fitsAbove = trigger.top - gap - height >= 0;
+      side = preferBelow ? fitsBelow || !fitsAbove ? "below" : "above" : fitsAbove || !fitsBelow ? "above" : "below";
+    }
+    const top = side === "below" ? trigger.bottom + gap : trigger.top - gap - height;
+    const maxLeft = Math.max(margin, window.innerWidth - margin - width);
+    root.style.top = `${Math.round(top)}px`;
+    root.style.left = `${Math.round(Math.min(Math.max(trigger.left, margin), maxLeft))}px`;
+  };
+  let frame = 0;
+  const schedule = () => {
+    if (typeof requestAnimationFrame !== "function") {
+      position();
+      return;
+    }
+    if (frame !== 0) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      position();
+    });
+  };
+  const onScroll = (event) => {
+    if (event.target instanceof Node && root.contains(event.target)) return;
+    schedule();
   };
   const onPointerDown = (event) => {
     const target = event.target;
@@ -680,16 +547,23 @@ function mountShell(root, anchor, onKeyDown, placement = "above") {
     document.addEventListener("keydown", onKeyDown, true);
   }, 0);
   document.body.append(root);
-  recheck();
+  position();
+  const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+    schedule();
+  });
+  observer?.observe(root);
+  window.addEventListener("scroll", onScroll, true);
+  window.addEventListener("resize", schedule);
   const dispose = () => {
     clearTimeout(deferred);
     document.removeEventListener("pointerdown", onPointerDown);
     document.removeEventListener("keydown", onKeyDown, true);
-    if (anchor.style.getPropertyValue("anchor-name") === ownAnchorName) {
-      anchor.style.setProperty("anchor-name", previousAnchorName, previousPriority);
-    }
+    window.removeEventListener("scroll", onScroll, true);
+    window.removeEventListener("resize", schedule);
+    observer?.disconnect();
+    if (frame !== 0) cancelAnimationFrame(frame);
   };
-  return { recheck, dispose };
+  return { recheck: position, dispose };
 }
 function openRetractPopover(opts) {
   const { preview, anchor, t, retract, onRetract } = opts;
@@ -735,49 +609,61 @@ function openRetractPopover(opts) {
 }
 function openPopover(opts) {
   closePopover();
-  liveSessionId = opts.session.sessionId;
   if (opts.retract !== void 0) {
+    if (opts.onRetract === void 0) return;
+    liveSessionId = opts.session.sessionId;
+    liveComposerFocus = opts.focusComposer ?? null;
     openRetractPopover(opts);
     return;
   }
-  const { session, seq, time, preview, anchor, t } = opts;
+  const { session, target, preview, anchor, t } = opts;
   const onRewind = opts.onRewind;
-  if (seq === void 0 || time === void 0 || onRewind === void 0) return;
+  if (target === void 0 || onRewind === void 0) return;
+  liveSessionId = opts.session.sessionId;
+  liveComposerFocus = opts.focusComposer ?? null;
   markOpen(anchor);
-  const durableOpts = { session, seq, time, preview, anchor, t, onRewind };
+  const durableOpts = {
+    session,
+    target,
+    anchor,
+    t,
+    onRewind,
+    checkpointingEnabled: opts.checkpointingEnabled !== false,
+    previewCall: opts.previewCall ?? UNAVAILABLE
+  };
   const root = el("div", CLASS.popover);
   root.setAttribute("role", "dialog");
   root.setAttribute("aria-label", t("popover.title"));
-  let bothState = { state: "loading" };
+  let bothEntry = { hint: t("popover.checking"), enabled: false };
   let impactOutcome = null;
   let step = "modes";
+  let targetText = preview;
   let recheck = () => {
+  };
+  let modes = null;
+  const paintModes = () => {
+    if (modes === null) return;
+    modes.target.textContent = targetText.length > 0 ? targetText : t("popover.noText");
+    modes.both.hint.textContent = bothEntry.hint;
+    modes.both.button.disabled = !bothEntry.enabled;
   };
   const renderModes = () => {
     step = "modes";
-    const previewText = preview.length > 0 ? preview : t("popover.noText");
-    const children = [
+    const target2 = el("div", CLASS.popoverTarget);
+    const chat = modeOption(t("popover.chat"), t("popover.chat.hint"), () => {
+      closePopover();
+      durableOpts.onRewind("conversation");
+    });
+    const both = modeOption(t("popover.both"), "", renderImpact);
+    both.hint.classList.add(CLASS.popoverOptionStatus);
+    modes = { target: target2, both };
+    paintModes();
+    root.replaceChildren(
       el("div", CLASS.popoverTitle, t("popover.title")),
-      el("div", CLASS.popoverTarget, previewText),
-      modeOption(t("popover.chat"), t("popover.chat.hint"), () => {
-        closePopover();
-        durableOpts.onRewind("chat");
-      })
-    ];
-    if (bothState.state === "noChanges") {
-      children.push(el("div", CLASS.popoverImpact, t("popover.noChanges")));
-    } else if (bothState.state === "error") {
-      children.push(el("div", CLASS.popoverImpact, t("popover.impact.failed", { message: bothState.message })));
-    } else {
-      const option = modeOption(
-        t("popover.both"),
-        bothState.state === "loading" ? t("popover.checking") : t("popover.both.hint"),
-        renderImpact
-      );
-      if (bothState.state === "loading") option.disabled = true;
-      children.push(option);
-    }
-    root.replaceChildren(...children);
+      target2,
+      chat.button,
+      both.button
+    );
     focusFirst(root);
     recheck();
   };
@@ -799,79 +685,154 @@ function openPopover(opts) {
   recheck = shell.recheck;
   popoverEl = root;
   disposeOutside = shell.dispose;
+  focusFirst(root);
   void (async () => {
-    const outcome = await previewImpact(session.sessionId, seq);
+    const outcome = await durableOpts.previewCall(session.sessionId, target);
     impactOutcome = outcome;
-    if (outcome !== null && outcome.kind === "success") {
-      bothState = { state: outcome.files.length > 0 ? "hasChanges" : "noChanges" };
+    if (outcome?.kind === "success") {
+      if (targetText === "") targetText = outcome.value.withdraw.text;
+      const files = outcome.value.files;
+      if (!files.available) {
+        bothEntry = { hint: t(availabilityKey(files.reason)), enabled: false };
+      } else {
+        const changed2 = files.changes.length > 0;
+        bothEntry = { hint: t(changed2 ? "popover.both.hint" : "popover.noChanges"), enabled: changed2 };
+      }
     } else {
-      bothState = { state: "error", message: outcome?.kind === "error" ? outcome.text : "preview request timed out" };
+      bothEntry = {
+        hint: outcome?.kind === "error" ? t(contractErrorKey(outcome.code)) : t("popover.check.timeout"),
+        enabled: false
+      };
     }
-    renderModes();
-  })().catch(() => {
-    bothState = { state: "error", message: "unexpected error" };
-    renderModes();
+    paintModes();
+  })().catch((error) => {
+    rewindLog.error("preview", "mode probe failed", error);
+    bothEntry = { hint: t("error.internal"), enabled: false };
+    paintModes();
   });
 }
 
-// src/client/log.ts
-var NS = "dsh-rewind";
-var DEBUG_KEY = "dsh-rewind.debug";
-var ALWAYS_ON = /* @__PURE__ */ new Set(["error", "warn"]);
-function switchValue() {
-  try {
-    return window.localStorage.getItem(DEBUG_KEY) ?? "";
-  } catch {
-    return "";
+// src/client/hidden.ts
+var RETIRED_REWIND_COMMAND = "rewind-plugin";
+function imageRefsOf(content) {
+  const images = [];
+  for (const block of content ?? []) {
+    if (block.type !== "image") continue;
+    const attachment = block.attachment;
+    if (typeof attachment?.attachmentId !== "string" || typeof attachment.mediaType !== "string") continue;
+    images.push({
+      attachmentId: attachment.attachmentId,
+      mediaType: attachment.mediaType,
+      bytes: typeof attachment.bytes === "number" ? attachment.bytes : void 0,
+      width: typeof attachment.width === "number" ? attachment.width : void 0,
+      height: typeof attachment.height === "number" ? attachment.height : void 0,
+      name: typeof attachment.name === "string" ? attachment.name : void 0
+    });
   }
+  return images;
 }
-function matches(value, ns) {
-  for (const entry of value.split(",")) {
-    const part = entry.trim();
-    if (part === "") continue;
-    if (part === "*" || part === `${NS}*`) return true;
-    if (part.endsWith("*")) {
-      if (ns.startsWith(part.slice(0, -1))) return true;
-    } else if (ns === part) {
-      return true;
+var REWIND_MARKER_KIND = "rewind-marker";
+function hasRewindMarker(node) {
+  const data = node.data;
+  return typeof data?.rewind === "object" && data.rewind !== null;
+}
+function rewindCutsOf(nodes) {
+  const cuts = [];
+  for (const node of nodes) {
+    const data = node.data?.rewind;
+    if (typeof data?.target !== "number" || !Number.isSafeInteger(data.target) || data.target < 0) continue;
+    if (typeof data.marker !== "number" || !Number.isSafeInteger(data.marker)) continue;
+    if (data.target > data.marker) continue;
+    cuts.push({ target: data.target, marker: data.marker });
+  }
+  return cuts;
+}
+
+// src/client/marker-node.ts
+var MARKER_SOURCE_KIND = "dsh-rewind";
+function isReplacementSurface(op) {
+  return typeof op === "object" && op !== null && op.op === "replace";
+}
+function markerEvent(value) {
+  if (typeof value !== "object" || value === null) return void 0;
+  return value;
+}
+function markerKey(id) {
+  return `${REWIND_MARKER_KIND.length}:${REWIND_MARKER_KIND}${id}`;
+}
+function rewindMarkerDefinition() {
+  const match = (value) => {
+    const event = markerEvent(value);
+    if (event?.type !== "user/message") return null;
+    if (!isReplacementSurface(event.surfaceOp)) return null;
+    if (event.data.source?.kind !== MARKER_SOURCE_KIND) return null;
+    const id = event.data.id;
+    if (typeof id !== "string" || id.length === 0) return null;
+    const sources = event.sourceEventSeqs;
+    if (!Array.isArray(sources) || sources.length === 0) return null;
+    if (!sources.every((seq) => typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 0)) return null;
+    return { id, role: "start" };
+  };
+  return {
+    kind: REWIND_MARKER_KIND,
+    target: "chat",
+    // A table routes only user/message here; a function would join the
+    // unrestricted set and be called for every event.
+    match: { "user/message": match },
+    start(_context, match2) {
+      const event = markerEvent(match2?.event);
+      const sources = event?.sourceEventSeqs;
+      if (event === void 0 || !Array.isArray(sources) || sources.length === 0) {
+        throw new Error("rewind-marker start requires a marker event");
+      }
+      return { target: sources[0], marker: event.seq };
+    },
+    buildViewNode(context) {
+      const value = context;
+      const data = value.state;
+      const event = value.start?.event;
+      const id = event?.data.id;
+      if (data === void 0 || event === void 0 || typeof id !== "string" || id.length === 0) return null;
+      return {
+        key: markerKey(id),
+        kind: "context",
+        id,
+        target: "chat",
+        anchorSeq: data.marker,
+        location: { kind: "session" },
+        data: {
+          seq: data.marker,
+          time: event.time,
+          content: event.data.content ?? [],
+          source: event.data.source,
+          producer: { role: "inject", label: "dsh-rewind" },
+          form: null,
+          rewind: data
+        },
+        visibility: "hidden"
+      };
     }
-  }
-  return false;
+  };
 }
-function tag(scope) {
-  return `[${NS}:${scope}]`;
+function registerRewindMarker(events) {
+  return events.register(rewindMarkerDefinition());
 }
-function log(level, scope, message, data) {
-  if (ALWAYS_ON.has(level)) {
-    console[level](tag(scope), message, data);
-    return;
-  }
-  if (!matches(switchValue(), `${NS}:${scope}`)) return;
-  console.info(tag(scope), message, data);
-}
-var rewindLog = {
-  error: (scope, message, data) => log("error", scope, message, data),
-  warn: (scope, message, data) => log("warn", scope, message, data),
-  info: (scope, message, data) => log("info", scope, message, data),
-  debug: (scope, message, data) => log("debug", scope, message, data)
-};
 
 // src/client/visibility.ts
-var patches = /* @__PURE__ */ new Map();
-var currentCleanup;
 function installChatViewVisibility(ctx) {
   let stopped = false;
+  const installed = { patches: /* @__PURE__ */ new Map() };
   const start = () => {
     const scope = ctx.inject?.(["uiConversation"], (child) => {
-      if (!stopped) installOn(child.get("uiConversation"), ctx.sessions);
+      if (!stopped) installOn(child.get("uiConversation"), ctx.sessions, installed);
     });
     if (ctx.inject === void 0) {
-      installOn(ctx.get("uiConversation"), ctx.sessions);
+      installOn(ctx.get("uiConversation"), ctx.sessions, installed);
     }
     return () => {
       stopped = true;
-      currentCleanup?.();
-      currentCleanup = void 0;
+      installed.cleanup?.();
+      installed.cleanup = void 0;
       if (typeof scope === "function") scope();
     };
   };
@@ -881,16 +842,26 @@ function installChatViewVisibility(ctx) {
   }
   ctx.effect(start, "dsh-rewind chat visibility");
 }
-function installOn(ui, sessions) {
-  currentCleanup?.();
-  currentCleanup = void 0;
+function installOn(ui, sessions, installed) {
+  installed.cleanup?.();
+  installed.cleanup = void 0;
   if (ui?.views === void 0) return;
+  let disposeMarker;
+  try {
+    if (ui.events === void 0) {
+      rewindLog.error("visibility", "uiConversation.events is unavailable; rewind spans cannot be derived");
+    } else {
+      disposeMarker = registerRewindMarker(ui.events);
+    }
+  } catch (error) {
+    rewindLog.error("visibility", "rewind-marker registration failed", error);
+  }
   const views = ui.views;
   const ensure = () => {
     try {
       const definition = views.entries().find((candidate) => candidate.target === "chat");
       if (definition === void 0 || typeof definition.create !== "function") return;
-      const current = patches.get(definition);
+      const current = installed.patches.get(definition);
       const create = definition.create;
       if (current !== void 0 && create === current.wrapper) return;
       const wrapper = function wrappedChatBuilder() {
@@ -898,7 +869,7 @@ function installOn(ui, sessions) {
       };
       const mutable = definition;
       mutable.create = wrapper;
-      patches.set(definition, { original: create, wrapper });
+      installed.patches.set(definition, { original: create, wrapper });
       rewindLog.info("visibility", "installed Chat snapshot visibility wrapper");
       rebuildOpenSessions(ui, sessions);
     } catch (error) {
@@ -912,18 +883,19 @@ function installOn(ui, sessions) {
     rewindLog.warn("visibility", "Chat view subscription failed", error);
   }
   ensure();
-  currentCleanup = () => {
+  installed.cleanup = () => {
     unsubscribe?.();
-    restorePatches();
+    disposeMarker?.();
+    restorePatches(installed);
     rebuildOpenSessions(ui, sessions);
   };
 }
-function restorePatches() {
-  for (const [definition, record] of patches) {
+function restorePatches(installed) {
+  for (const [definition, record] of installed.patches) {
     const mutable = definition;
     if (mutable.create === record.wrapper) mutable.create = record.original;
   }
-  patches = /* @__PURE__ */ new Map();
+  installed.patches.clear();
 }
 function rebuildOpenSessions(ui, sessions) {
   const state = sessions?.list?.getSnapshot();
@@ -945,7 +917,7 @@ var RewindVisibilityBuilder = class {
   constructor(inner) {
     __publicField(this, "inner", inner);
     __publicField(this, "originals", /* @__PURE__ */ new Map());
-    __publicField(this, "commands", /* @__PURE__ */ new Map());
+    __publicField(this, "markers", /* @__PURE__ */ new Map());
     __publicField(this, "byTurn", /* @__PURE__ */ new Map());
     __publicField(this, "turnProcess", /* @__PURE__ */ new Map());
     __publicField(this, "derived", /* @__PURE__ */ new Map());
@@ -963,17 +935,17 @@ var RewindVisibilityBuilder = class {
   }
   apply(input) {
     const affected = /* @__PURE__ */ new Set();
-    let commandsChanged = false;
+    let markersChanged = false;
     for (const node of input.upserts) {
       const previous = this.originals.get(node.key);
       const previousTurn = previous === void 0 ? void 0 : turnOf(previous);
       const nextTurn = turnOf(node);
       if (previousTurn !== void 0) affected.add(previousTurn);
       if (nextTurn !== void 0) affected.add(nextTurn);
-      if (previous?.kind === "command" || node.kind === "command") commandsChanged = true;
+      if (previous !== void 0 && hasRewindMarker(previous) || hasRewindMarker(node)) markersChanged = true;
       this.setOriginal(node);
     }
-    if (commandsChanged) this.refreshCuts();
+    if (markersChanged) this.refreshCuts();
     if (this.cutSignature !== this.lastSignature) {
       this.lastSignature = this.cutSignature;
       return this.inner.replace({ nodes: this.deriveAll(), timeline: input.timeline, ...changed(input) });
@@ -1000,7 +972,7 @@ var RewindVisibilityBuilder = class {
   }
   setAll(nodes) {
     this.originals.clear();
-    this.commands.clear();
+    this.markers.clear();
     this.byTurn.clear();
     this.turnProcess.clear();
     this.derived.clear();
@@ -1011,7 +983,7 @@ var RewindVisibilityBuilder = class {
     const previous = this.originals.get(node.key);
     if (previous !== void 0) this.unindex(previous);
     this.originals.set(node.key, node);
-    if (node.kind === "command") this.commands.set(node.key, node);
+    if (hasRewindMarker(node)) this.markers.set(node.key, node);
     const turn = turnOf(node);
     if (turn === void 0) return;
     const members = this.byTurn.get(turn) ?? /* @__PURE__ */ new Map();
@@ -1020,7 +992,7 @@ var RewindVisibilityBuilder = class {
     if (node.kind === "turn-process") this.turnProcess.set(turn, node.key);
   }
   unindex(node) {
-    if (node.kind === "command") this.commands.delete(node.key);
+    if (hasRewindMarker(node)) this.markers.delete(node.key);
     const turn = turnOf(node);
     if (turn === void 0) return;
     const members = this.byTurn.get(turn);
@@ -1038,7 +1010,7 @@ var RewindVisibilityBuilder = class {
     }
   }
   refreshCuts() {
-    this.cuts = rewindCutsOf(this.commands.values());
+    this.cuts = rewindCutsOf(this.markers.values());
     this.cutSignature = JSON.stringify(
       this.cuts.map((cut) => `${cut.target}:${cut.marker}`).sort()
     );
@@ -1059,12 +1031,13 @@ var RewindVisibilityBuilder = class {
   }
   deriveOne(node, cuts) {
     const base = this.originals.get(node.key) ?? node;
+    if (hasRewindMarker(base)) return hidden(base);
     if (base.kind === "command") {
       const command = base.data;
-      if (command.name !== void 0 && command.name !== null && ENGINE_COMMANDS.has(command.name)) {
+      if (command.name === RETIRED_REWIND_COMMAND) {
         const args = command.args ?? "";
         const probe = args.includes("preview") || args.includes("__candidates");
-        const executed = command.outcome?.kind === "success" && command.outcome.sourceEventSeq !== void 0;
+        const executed = command.outcome?.kind === "success";
         if (probe || executed) return hidden(base);
       }
       return base;
@@ -1105,7 +1078,7 @@ function changed(input) {
 var import_react = require("react");
 var import_jsx_runtime = require("react/jsx-runtime");
 var CHAT_NODE_SLOT = "conversation.chat.node";
-var ROW_KEYS = /* @__PURE__ */ new Set(["user", "steering"]);
+var ROW_KEY = "steering";
 var SHIPPED_ROW_PRIORITY = 0;
 var NO_SLOT_CHAIN = () => null;
 var TICK_KEY = "dsh-rewind:mount";
@@ -1118,10 +1091,10 @@ function rendererOf(component) {
 function targetOf(props) {
   const sessionId = props["sessionId"];
   const data = props["node"]?.data;
-  if (typeof sessionId !== "string" || typeof data?.seq !== "number" || typeof data.time !== "number") return void 0;
-  return { sessionId, seq: data.seq, time: data.time };
+  if (typeof sessionId !== "string" || typeof data?.seq !== "number") return void 0;
+  return { sessionId, seq: data.seq };
 }
-function rowWithAction(official, render) {
+function rowWithAction(official, render, onFault) {
   return function RowWithAction(props) {
     const row = official(typeof props["renderSlotChain"] === "function" ? props : { ...props, renderSlotChain: NO_SLOT_CHAIN });
     const target = targetOf(props);
@@ -1142,7 +1115,8 @@ function rowWithAction(official, render) {
             element
           ] })
         });
-      } catch {
+      } catch (error) {
+        onFault(error);
         return actionsRow;
       }
     };
@@ -1154,11 +1128,17 @@ function installRowAction({ slots, render }) {
   };
   const readEntries = (key) => slots.entries(key);
   const taken = /* @__PURE__ */ new Map();
+  let faultReported = false;
+  const reportFault = (error) => {
+    if (faultReported) return;
+    faultReported = true;
+    rewindLog.warn("action", "rewind action render failed; the official actions row was kept", error);
+  };
   const takeOver = (entry) => {
     if (taken.has(entry)) return false;
     const official = rendererOf(entry.component);
     if (official === void 0) return false;
-    const replacement = rowWithAction(official, render);
+    const replacement = rowWithAction(official, render, reportFault);
     taken.set(entry, { original: entry.component, replacement });
     entry.component = replacement;
     return true;
@@ -1174,7 +1154,7 @@ function installRowAction({ slots, render }) {
     let changed2 = false;
     for (const entry of readEntries(CHAT_NODE_SLOT)) {
       const key = entry.options.key;
-      if (key === void 0 || !ROW_KEYS.has(key)) continue;
+      if (key !== ROW_KEY) continue;
       if ((entry.options.priority ?? SHIPPED_ROW_PRIORITY) !== SHIPPED_ROW_PRIORITY) continue;
       changed2 = takeOver(entry) || changed2;
     }
@@ -1192,14 +1172,22 @@ function installRowAction({ slots, render }) {
 }
 
 // src/client/action.tsx
+var import_react2 = require("react");
 var import_dsh_client_ui_primitives = require("@deepseek-ai/dsh-client-ui-primitives");
+
+// src/client/icon.tsx
 var import_jsx_runtime2 = require("react/jsx-runtime");
-var ICON = /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("svg", { width: "15", height: "15", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: [
-  /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("path", { d: "M6.5 2.5 2.5 6.5l4 4", stroke: "currentColor", strokeWidth: "1.25", strokeLinecap: "round", strokeLinejoin: "round" }),
-  /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("path", { d: "M2.5 6.5h7a4 4 0 0 1 4 4v1.5", stroke: "currentColor", strokeWidth: "1.25", strokeLinecap: "round" })
-] });
+function RewindIcon({ size = 15, className }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("svg", { width: size, height: size, viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", className, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("path", { d: "M6.5 2.5 2.5 6.5l4 4", stroke: "currentColor", strokeWidth: "1.25", strokeLinecap: "round", strokeLinejoin: "round" }),
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("path", { d: "M2.5 6.5h7a4 4 0 0 1 4 4v1.5", stroke: "currentColor", strokeWidth: "1.25", strokeLinecap: "round" })
+  ] });
+}
+
+// src/client/action.tsx
+var import_jsx_runtime3 = require("react/jsx-runtime");
 function RewindActionButton({ t, titleKey, ariaKey, pending = false, onOpen }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(import_dsh_client_ui_primitives.Tooltip, { label: t(titleKey), side: "bottom", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
+  return /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(import_dsh_client_ui_primitives.Tooltip, { label: t(titleKey), side: "bottom", children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
     "button",
     {
       type: "button",
@@ -1211,24 +1199,55 @@ function RewindActionButton({ t, titleKey, ariaKey, pending = false, onOpen }) {
         event.stopPropagation();
         onOpen(event.currentTarget);
       },
-      children: ICON
+      children: /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(RewindIcon, { size: 15 })
     }
   ) });
 }
-function rewindActionRenderer(t, eligible, open) {
-  return (row) => eligible(row.sessionId) ? /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(
-    RewindActionButton,
+function GatedRowAction(props) {
+  const takeover = (0, import_react2.useSyncExternalStore)(props.takeover.subscribe, props.takeover.getSnapshot, props.takeover.getSnapshot);
+  if (takeover.buttonYield) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(RewindActionButton, { t: props.t, titleKey: props.titleKey, ariaKey: props.ariaKey, onOpen: props.open });
+}
+function gatedEntry(t, eligible, open, takeover) {
+  return (props) => eligible(props.sessionId) ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+    GatedRowAction,
     {
+      takeover,
       t,
       titleKey: "button.title",
       ariaKey: "button.aria",
-      onOpen: (anchor) => open(row, anchor)
+      open: (anchor) => open(props, anchor)
     }
   ) : null;
 }
+function rewindActionRenderer(t, eligible, open, takeover) {
+  return gatedEntry(t, eligible, open, takeover);
+}
+function textOf(nodes, messageId) {
+  for (const node of nodes.values()) {
+    if (node.kind !== "user" || node.data.messageId !== messageId) continue;
+    return (node.data.content ?? []).map((block) => block.type === "text" ? block.text ?? "" : "").join("");
+  }
+  return "";
+}
+function rewindSlotEntry(eligible, open, takeover) {
+  return function UserActionEntry(props) {
+    const nodes = props.useChat((snapshot) => snapshot.nodes);
+    return gatedEntry(
+      props.t,
+      eligible,
+      (target, anchor) => open(
+        { sessionId: target.sessionId, messageId: target.messageId },
+        anchor,
+        textOf(nodes, target.messageId)
+      ),
+      takeover
+    )(props);
+  };
+}
 
 // src/client/pending-mount.tsx
-var import_react2 = require("react");
+var import_react3 = require("react");
 var import_react_dom = require("react-dom");
 
 // src/client/pending.ts
@@ -1240,7 +1259,7 @@ function inboxOf(session) {
     return void 0;
   }
 }
-function textOf(content) {
+function textOf2(content) {
   const texts = content.filter((block) => block.type === "text");
   if (texts.length === 0) return null;
   return texts.map((block) => block.text ?? "").join("");
@@ -1250,7 +1269,7 @@ function attachmentsCountOf(content) {
 }
 function steeringItemsOf(nextStep) {
   return (nextStep ?? []).filter((item) => item.source?.kind === "user").map((item) => {
-    const text = textOf(item.content);
+    const text = textOf2(item.content);
     return {
       id: item.id,
       text,
@@ -1274,10 +1293,161 @@ function retractSpan(steering, targetId) {
   return steering.slice(index).map((item) => item.id);
 }
 
+// src/client/host-api.ts
+var TIMEOUT_MS = 8e3;
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isResult(value) {
+  if (!isRecord(value)) return false;
+  if (value["ok"] === true) return true;
+  if (value["ok"] !== false || !isRecord(value["error"])) return false;
+  const error = value["error"];
+  return typeof error["code"] === "string" && typeof error["message"] === "string";
+}
+function isAbort(error) {
+  const name2 = error?.name;
+  return name2 === "AbortError" || name2 === "TimeoutError";
+}
+function isAvailability(value) {
+  return value === "no-checkpoint" || value === "store-unsupported";
+}
+function isSkipReason(value) {
+  return value === "oversized" || value === "parent-changed" || value === "unsafe" || value === "missing";
+}
+function isChange(value) {
+  return isRecord(value) && typeof value["path"] === "string" && (value["action"] === "restore" || value["action"] === "delete");
+}
+function isSkipped(value) {
+  return isRecord(value) && typeof value["path"] === "string" && isSkipReason(value["reason"]);
+}
+function isWithdraw(value) {
+  return isRecord(value) && typeof value["text"] === "string" && Array.isArray(value["attachments"]);
+}
+function isFilesPreview(value) {
+  if (!isRecord(value)) return false;
+  if (value["available"] === false) return isAvailability(value["reason"]);
+  return value["available"] === true && Array.isArray(value["changes"]) && value["changes"].every(isChange) && Array.isArray(value["skipped"]) && value["skipped"].every(isSkipped);
+}
+function isFilesCommit(value) {
+  if (!isRecord(value)) return false;
+  if (value["applied"] === false) return isAvailability(value["reason"]);
+  return value["applied"] === true && Array.isArray(value["restored"]) && value["restored"].every((path) => typeof path === "string") && Array.isArray(value["deleted"]) && value["deleted"].every((path) => typeof path === "string") && Array.isArray(value["skipped"]) && value["skipped"].every(isSkipped) && Array.isArray(value["failed"]) && value["failed"].every((failed) => isRecord(failed) && typeof failed["path"] === "string" && typeof failed["message"] === "string");
+}
+function isPreviewValue(value) {
+  return isRecord(value) && typeof value["headSeq"] === "number" && Number.isSafeInteger(value["headSeq"]) && isWithdraw(value["withdraw"]) && isFilesPreview(value["files"]);
+}
+function isCommitValue(value) {
+  if (!isRecord(value)) return false;
+  const conversation = value["conversation"];
+  if (conversation !== void 0) {
+    if (!isRecord(conversation) || conversation["rewound"] !== true) return false;
+  }
+  const files = value["files"];
+  return files === void 0 ? conversation !== void 0 : isFilesCommit(files);
+}
+function init(signal) {
+  return {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    signal
+  };
+}
+async function settle(response, route) {
+  const result = await response.json().catch(() => void 0);
+  if (!isResult(result)) throw new Error(`invalid response for ${route}`);
+  return result;
+}
+function failure(result) {
+  return { kind: "error", code: result.error.code, message: result.error.message };
+}
+function isCandidate(value) {
+  if (!isRecord(value)) return false;
+  return typeof value["seq"] === "number" && Number.isSafeInteger(value["seq"]) && typeof value["time"] === "number" && Number.isFinite(value["time"]) && typeof value["preview"] === "string";
+}
+async function candidatesOverApi(sessionId) {
+  try {
+    const response = await fetch("./api/dsh-rewind/candidates", {
+      ...init(AbortSignal.timeout(TIMEOUT_MS)),
+      body: JSON.stringify({ sessionId })
+    });
+    if (!response.ok) return void 0;
+    const result = await settle(response, "candidates");
+    if (!result.ok) {
+      rewindLog.warn("preview", "candidates request rejected", result.error);
+      return void 0;
+    }
+    if (!isRecord(result.value) || !Array.isArray(result.value["candidates"])) {
+      throw new Error("invalid candidates response");
+    }
+    return result.value["candidates"].filter(isCandidate);
+  } catch (error) {
+    if (!isAbort(error)) rewindLog.warn("preview", "candidates request threw", error);
+    return void 0;
+  }
+}
+function targetBody(target) {
+  return typeof target === "number" ? { seq: target } : { messageId: target };
+}
+function targetLabel(target) {
+  return typeof target === "number" ? `@${target}` : `#${target}`;
+}
+async function previewOverApi(sessionId, target) {
+  const label = targetLabel(target);
+  try {
+    const request = init(AbortSignal.timeout(TIMEOUT_MS));
+    request.body = JSON.stringify({ sessionId, ...targetBody(target) });
+    const response = await fetch("./api/dsh-rewind/v1/preview", request);
+    const result = await settle(response, "preview");
+    if (!result.ok) {
+      rewindLog.warn("preview", `preview request failed for ${label}`, result.error);
+      return failure(result);
+    }
+    if (!isPreviewValue(result.value)) {
+      rewindLog.warn("preview", `preview request returned an invalid result for ${label}`);
+      return { kind: "error", code: "internal", message: "invalid preview response" };
+    }
+    return { kind: "success", value: result.value };
+  } catch (error) {
+    if (isAbort(error)) {
+      rewindLog.warn("preview", `preview request timed out for ${label}`);
+      return null;
+    }
+    rewindLog.warn("preview", `preview request threw for ${label}`, error);
+    return { kind: "error", code: "internal", message: error instanceof Error ? error.message : String(error) };
+  }
+}
+async function commitOverApi(sessionId, target, headSeq, mode) {
+  const label = targetLabel(target);
+  try {
+    const request = init(AbortSignal.timeout(TIMEOUT_MS));
+    request.body = JSON.stringify({ sessionId, ...targetBody(target), headSeq, mode });
+    const response = await fetch("./api/dsh-rewind/v1/commit", request);
+    const result = await settle(response, "commit");
+    if (!result.ok) {
+      rewindLog.warn("commit", `commit request failed for ${label}`, result.error);
+      return failure(result);
+    }
+    if (!isCommitValue(result.value)) {
+      rewindLog.warn("commit", `commit request returned an invalid result for ${label}`);
+      return { kind: "error", code: "internal", message: "invalid commit response" };
+    }
+    return { kind: "success", value: result.value };
+  } catch (error) {
+    if (isAbort(error)) {
+      rewindLog.warn("commit", `commit request timed out for ${label}`);
+      return null;
+    }
+    rewindLog.warn("commit", `commit request threw for ${label}`, error);
+    return { kind: "error", code: "internal", message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 // src/client/rewind-flow.ts
 var COMPOSER_EDITABLE_SELECTOR = "[data-composer-input]";
-function fillComposerEditable(text) {
-  const editable = document.querySelector(COMPOSER_EDITABLE_SELECTOR);
+var CONVERSATION_SESSION_SELECTOR = "[data-conversation-session]";
+function fillComposerEditable(text, sessionId) {
+  const editable = composerSurface(sessionId);
   if (editable === null) return false;
   editable.focus();
   const selection = document.getSelection();
@@ -1298,10 +1468,10 @@ function fillComposerEditable(text) {
   editable.dispatchEvent(new Event("input", { bubbles: true }));
   return true;
 }
-function fillComposer(text) {
-  return fillComposerEditable(text);
+function fillComposer(text, sessionId) {
+  return fillComposerEditable(text, sessionId);
 }
-function writeComposer(text, facade) {
+function writeComposer(text, facade, sessionId) {
   if (facade !== void 0) {
     try {
       facade.setDraft(text);
@@ -1313,78 +1483,65 @@ function writeComposer(text, facade) {
     } catch {
     }
   }
-  return fillComposer(text);
+  return fillComposer(text, sessionId);
 }
-async function runRewindAndFill(session, seq, mode, isMainViewSession, chatOf, watchChat, setComposerText, restoreImages) {
-  const known = knownCommandSeqs(session, chatOf, (node) => isExecutedRewindCommand(node, seq));
-  let result;
-  try {
-    result = await session.command(`/${ENGINE_COMMAND} @${seq} ${mode}`);
-  } catch (error) {
-    rewindLog.warn("refill", `rewind command threw, skipping refill @${seq}`, error);
+function imageRefsOfWithdraw(attachments) {
+  return imageRefsOf(attachments);
+}
+async function runRewindAndFill(session, target, mode, isMainViewSession, setComposerText, restoreImages, failureText) {
+  const textOfFailure = (code) => failureText?.(code) ?? code;
+  const preview = await previewOverApi(session.sessionId, target);
+  if (preview === null) {
+    rewindLog.warn("refill", `preview request timed out for ${target}; no rewind`);
+    showHint(session.sessionId, textOfFailure("internal"));
     return;
   }
-  if (!result.ok) {
-    rewindLog.warn("refill", `rewind command rejected for @${seq}`, result.error);
+  if (preview.kind === "error") {
+    rewindLog.warn("refill", `preview rejected ${target}: ${preview.code}`, preview.message);
+    showHint(session.sessionId, textOfFailure(preview.code));
     return;
   }
-  if (result.value?.matched !== true) {
-    rewindLog.warn("refill", `rewind command was not matched for @${seq}`);
+  const withdraw = preview.value.withdraw;
+  const result = await commitOverApi(session.sessionId, target, preview.value.headSeq, mode);
+  if (result === null) {
+    rewindLog.warn("refill", `commit request timed out for ${target}`);
+    showHint(session.sessionId, textOfFailure("internal"));
     return;
   }
-  let outcome;
-  try {
-    outcome = await waitForCommand(session, chatOf, (node) => isExecutedRewindCommand(node, seq) && !known.has(node.seq), 2e4, (cb) => watchChat(session.sessionId, cb));
-  } catch (error) {
-    rewindLog.warn("refill", `waiting for rewind @${seq} outcome threw`, error);
+  if (result.kind === "error") {
+    rewindLog.warn("refill", `commit rejected ${target}: ${result.code}`, result.message);
+    showHint(session.sessionId, textOfFailure(result.code));
     return;
   }
-  if (outcome === null) {
-    rewindLog.warn("refill", `rewind @${seq} never settled within timeout, no refill`);
-    return;
+  if (result.value.files?.applied === false) {
+    rewindLog.warn("refill", `file effect unavailable for ${target}: ${result.value.files.reason}`);
   }
-  if (outcome.kind !== "success") {
-    showHint(outcome.text ?? "rewind failed");
-    return;
-  }
-  if (!isMainViewSession(session.sessionId)) {
-    return;
-  }
-  let text;
-  let images;
-  try {
-    const chat = chatOf(session);
-    text = messageTextAt(chat, seq);
-    images = messageAttachmentsAt(chat, seq);
-  } catch (error) {
-    rewindLog.warn("refill", `reading target content for @${seq} threw`, error);
-    return;
-  }
-  if (restoreImages !== void 0 && images !== void 0 && images.length > 0) {
+  if (!isMainViewSession(session.sessionId)) return;
+  const images = imageRefsOfWithdraw(withdraw.attachments);
+  if (restoreImages !== void 0 && images.length > 0) {
     try {
       await restoreImages(session.sessionId, images);
     } catch (error) {
-      rewindLog.warn("refill", `image restore for @${seq} threw`, error);
+      rewindLog.warn("refill", `image restore for ${target} threw`, error);
     }
   }
-  if (text === void 0 || text === "") {
-    return;
-  }
-  if (composerText().trim() !== "") {
-    return;
-  }
+  if (withdraw.text === "") return;
+  if (composerText(session.sessionId).trim() !== "") return;
   try {
-    setComposerText(session.sessionId, text);
+    setComposerText(session.sessionId, withdraw.text);
   } catch (error) {
-    rewindLog.warn("refill", `composer refill @${seq} threw`, error);
-    return;
+    rewindLog.warn("refill", `composer refill ${target} threw`, error);
   }
 }
-function composerSurface() {
-  return document.querySelector(COMPOSER_EDITABLE_SELECTOR);
+function composerSurface(sessionId) {
+  for (const surface of document.querySelectorAll(COMPOSER_EDITABLE_SELECTOR)) {
+    const owner = surface.closest(CONVERSATION_SESSION_SELECTOR);
+    if (owner?.dataset.conversationSession === sessionId) return surface;
+  }
+  return null;
 }
-function showHint(text) {
-  const surface = composerSurface();
+function showHint(sessionId, text) {
+  const surface = composerSurface(sessionId);
   const hint = document.createElement("div");
   hint.className = CLASS.guardHint;
   hint.setAttribute("role", "status");
@@ -1398,8 +1555,8 @@ function showHint(text) {
   }
   window.setTimeout(() => hint.remove(), 3200);
 }
-function composerText() {
-  const surface = composerSurface();
+function composerText(sessionId) {
+  const surface = composerSurface(sessionId);
   if (surface === null) return "";
   return surface.textContent ?? "";
 }
@@ -1432,13 +1589,13 @@ async function retractPending(session, itemId, text, setComposerText, restoreIma
       rewindLog.warn("retract", `image restore for ${itemId} threw`, error);
     }
   }
-  if (text !== null && text !== "" && composerText().trim() === "") {
+  if (text !== null && text !== "" && composerText(session.sessionId).trim() === "") {
     setComposerText(session.sessionId, text);
   }
 }
 
 // src/client/pending-mount.tsx
-var import_jsx_runtime3 = require("react/jsx-runtime");
+var import_jsx_runtime4 = require("react/jsx-runtime");
 var PENDING_SEAT_SELECTOR = "[data-pending-steering]";
 var MESSAGE_ATTACHMENT_SELECTOR = "[data-message-attachments]";
 var SESSION_CONTENT_SELECTOR = "[data-conversation-session]";
@@ -1522,7 +1679,7 @@ function RetractButton({ target, sessionId, deps }) {
       }
     });
   };
-  return /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+  return /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
     RewindActionButton,
     {
       t: deps.t,
@@ -1534,12 +1691,17 @@ function RetractButton({ target, sessionId, deps }) {
   );
 }
 function PendingRetractLayer({ sessionId, deps }) {
-  const [targets, setTargets] = (0, import_react2.useState)(NO_TARGETS);
-  const [, forceRender] = (0, import_react2.useReducer)((count) => count + 1, 0);
-  (0, import_react2.useLayoutEffect)(() => deps.subscribeLocale(() => {
+  const [targets, setTargets] = (0, import_react3.useState)(NO_TARGETS);
+  const claimed = (0, import_react3.useSyncExternalStore)(
+    deps.takeover.subscribe,
+    () => deps.takeover.getSnapshot().claimed,
+    () => false
+  );
+  const [, forceRender] = (0, import_react3.useReducer)((count) => count + 1, 0);
+  (0, import_react3.useLayoutEffect)(() => deps.subscribeLocale(() => {
     forceRender();
   }), [deps]);
-  (0, import_react2.useLayoutEffect)(() => {
+  (0, import_react3.useLayoutEffect)(() => {
     let stopped = false;
     let queued = false;
     let observer = null;
@@ -1565,6 +1727,11 @@ function PendingRetractLayer({ sessionId, deps }) {
     };
     const refresh = () => {
       if (stopped) return;
+      if (claimed) {
+        setTargets(NO_TARGETS);
+        stopObserver();
+        return;
+      }
       const session2 = resolveSession(deps, sessionId);
       const steering = session2 === void 0 ? [] : steeringItemsOf(inboxOf(session2)?.["next-step"]);
       if (session2 === void 0 || steering.length === 0 || isRewindInertSession(session2.getSnapshot())) {
@@ -1598,105 +1765,285 @@ function PendingRetractLayer({ sessionId, deps }) {
       unsubscribe?.();
       stopObserver();
     };
-  }, [sessionId, deps]);
+  }, [sessionId, deps, claimed]);
   return targets.map((target) => (0, import_react_dom.createPortal)(
-    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(RetractButton, { target, sessionId, deps }, target.itemId),
+    /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(RetractButton, { target, sessionId, deps }, target.itemId),
     target.container,
     target.itemId
   ));
 }
 function createPendingBridge(deps) {
   return function PendingBridge({ sessionId }) {
-    return /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(PendingRetractLayer, { sessionId, deps });
+    return /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(PendingRetractLayer, { sessionId, deps });
   };
 }
 
-// src/client/host-api.ts
-var TIMEOUT_MS = 8e3;
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+// src/client/command-takeover.ts
+function logRefusal(reason) {
+  rewindLog.warn("command", `the command takeover was not granted: ${reason}`);
 }
-function isResult(value) {
-  if (!isRecord(value)) return false;
-  if (value["ok"] === true) return true;
-  if (value["ok"] !== false || !isRecord(value["error"])) return false;
-  const error = value["error"];
-  return typeof error["code"] === "string" && typeof error["message"] === "string" && isRecord(error["details"]);
-}
-function isImpact(value) {
-  return isRecord(value) && typeof value["path"] === "string" && (value["action"] === "restore" || value["action"] === "delete");
-}
-function isCandidate(value) {
-  return isRecord(value) && Number.isSafeInteger(value["seq"]) && typeof value["time"] === "number" && Number.isFinite(value["time"]) && typeof value["preview"] === "string";
-}
-function isAbort(error) {
-  const name2 = error?.name;
-  return name2 === "AbortError" || name2 === "TimeoutError";
-}
-function init(payload, signal) {
+function createCommandFace(options) {
+  const live = /* @__PURE__ */ new Map();
+  let taken = false;
+  let disposed = false;
+  const keep = (contribution) => {
+    try {
+      live.set(contribution.name, { contribution, dispose: options.register(contribution) });
+    } catch (error) {
+      rewindLog.warn("command", `the ${contribution.name} client command was refused`, error);
+    }
+  };
+  const withdraw = (restore) => {
+    const commands = [...live.values()];
+    const failed = [];
+    for (const command of [...commands].reverse()) {
+      try {
+        command.dispose();
+        live.delete(command.contribution.name);
+      } catch (error) {
+        failed.push(command);
+        rewindLog.warn("command", `the ${command.contribution.name} client command was not removed`, error);
+      }
+    }
+    if (failed.length === 0) return commands;
+    if (restore) {
+      for (const command of commands) {
+        if (!failed.includes(command)) keep(command.contribution);
+      }
+    }
+    return void 0;
+  };
+  for (const contribution of options.contributions) keep(contribution);
+  const service = {
+    commands: {
+      async takeover() {
+        if (disposed) {
+          logRefusal("unloaded");
+          return null;
+        }
+        if (options.readOwner() === "self") {
+          logRefusal("native-owner");
+          return null;
+        }
+        if (taken) {
+          logRefusal("already-taken");
+          return null;
+        }
+        const withdrawn = withdraw(true);
+        if (withdrawn === void 0) {
+          logRefusal("withdraw-failed");
+          return null;
+        }
+        for (const command of withdrawn) {
+          try {
+            options.dismiss(command.contribution.name);
+          } catch (error) {
+            rewindLog.warn("command", `the ${command.contribution.name} command popup was not dismissed`, error);
+          }
+        }
+        taken = true;
+        let released = false;
+        return {
+          dispose: () => {
+            if (released) return;
+            released = true;
+            if (disposed || !taken) return;
+            taken = false;
+            for (const command of withdrawn) keep(command.contribution);
+          }
+        };
+      }
+    }
+  };
   return {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
-    signal
+    service,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      taken = false;
+      withdraw(false);
+    }
   };
 }
-async function settleQuery(response, route) {
-  if (!response.ok) throw new Error(`transport failure for ${route}: HTTP ${response.status}`);
-  const result = await response.json();
-  if (!isResult(result)) throw new Error(`invalid response for ${route}`);
-  return result;
-}
-async function previewOverApi(sessionId, seq) {
-  try {
-    const response = await fetch("./api/dsh-rewind/preview", init({ sessionId, seq }, AbortSignal.timeout(TIMEOUT_MS)));
-    const result = await settleQuery(response, "preview");
-    if (!result.ok) {
-      rewindLog.warn("preview", `preview request failed for @${seq}`, result.error);
-      return { kind: "error", text: result.error.message };
-    }
-    const value = result.value;
-    if (!isRecord(value) || typeof value["backupOff"] !== "boolean" || !Array.isArray(value["files"]) || !value["files"].every(isImpact)) {
-      rewindLog.warn("preview", `preview request returned an invalid result for @${seq}`);
-      return { kind: "error", text: "invalid preview response" };
-    }
-    return { kind: "success", files: value["files"], backupOff: value["backupOff"] };
-  } catch (error) {
-    if (isAbort(error)) {
-      rewindLog.warn("preview", `preview request timed out for @${seq}`);
-      return null;
-    }
-    rewindLog.warn("preview", `preview request threw for @${seq}`, error);
-    return { kind: "error", text: error instanceof Error ? error.message : String(error) };
+
+// src/client/command-names.ts
+var REWIND = "rewind";
+var UNDO = "undo";
+var REWIND_COMMANDS = [REWIND, UNDO];
+
+// src/client/command-conflicts.ts
+var CommandConflicts = class {
+  /** @param read - one Session's Host catalog read. */
+  constructor(read) {
+    __publicField(this, "read", read);
+    __publicField(this, "owns", { [REWIND]: false, [UNDO]: false });
+    __publicField(this, "generation", 0);
   }
-}
-async function candidatesOverApi(sessionId) {
-  try {
-    const response = await fetch("./api/dsh-rewind/candidates", init({ sessionId }, AbortSignal.timeout(TIMEOUT_MS)));
-    const result = await settleQuery(response, "candidates");
-    if (!result.ok) {
-      rewindLog.warn("preview", "candidate request failed", result.error);
-      return void 0;
-    }
-    const value = result.value;
-    if (!isRecord(value) || !Array.isArray(value["candidates"]) || !value["candidates"].every(isCandidate)) {
-      rewindLog.warn("preview", "candidate request returned an invalid result");
-      return void 0;
-    }
-    return value["candidates"];
-  } catch (error) {
-    rewindLog.warn("preview", "candidate request threw", error);
-    return void 0;
+  /** Whether the name is free; optimistic until a read completes. */
+  allows(name2) {
+    return !this.owns[name2];
   }
+  /**
+   * Replace the snapshot with one Session's catalog.
+   * A stale read or a failed read leaves the previous snapshot in place.
+   * @param sessionId - Session whose catalog applies.
+   */
+  async check(sessionId) {
+    const generation = ++this.generation;
+    const names = await this.read(sessionId).catch(() => void 0);
+    if (generation !== this.generation || names === void 0) return;
+    this.owns = { [REWIND]: names.includes(REWIND), [UNDO]: names.includes(UNDO) };
+  }
+};
+
+// src/client/button-face.ts
+function logRefusal2(reason) {
+  rewindLog.warn("button", `the button takeover was not granted: ${reason}`);
+}
+function createButtonFace(options) {
+  let taken = false;
+  let disposed = false;
+  const service = {
+    takeover() {
+      if (disposed) {
+        logRefusal2("unloaded");
+        return null;
+      }
+      if (options.readOwner() === "self") {
+        logRefusal2("native-owner");
+        return null;
+      }
+      if (options.isFullClaimed()) {
+        logRefusal2("full-claim");
+        return null;
+      }
+      if (taken) {
+        logRefusal2("already-taken");
+        return null;
+      }
+      taken = true;
+      options.setButtonTaken(true);
+      options.closePopover();
+      let released = false;
+      return {
+        dispose: () => {
+          if (released) return;
+          released = true;
+          if (disposed || !taken) return;
+          taken = false;
+          options.setButtonTaken(false);
+        }
+      };
+    },
+    open(input) {
+      if (disposed) return false;
+      return options.open(input);
+    },
+    available(sessionId) {
+      return !disposed && options.available(sessionId);
+    }
+  };
+  return {
+    service,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (taken) {
+        taken = false;
+        options.setButtonTaken(false);
+      }
+    }
+  };
+}
+
+// src/client/claim.ts
+var CLAIM_ATTRIBUTE = "data-dsh-rewind-claim";
+function claimOf(document2) {
+  const raw = document2?.documentElement?.getAttribute(CLAIM_ATTRIBUTE)?.trim();
+  return raw === void 0 || raw === "" ? void 0 : raw;
+}
+function createTakeoverStore(options) {
+  const document2 = options.document;
+  const owner = () => options.readOwner() === "self" ? "self" : "auto";
+  let buttonTaken = false;
+  let snapshot = resolve();
+  const listeners = /* @__PURE__ */ new Set();
+  let disposed = false;
+  function resolve() {
+    const currentOwner = owner();
+    const claim = claimOf(document2);
+    const claimed = currentOwner === "auto" && claim !== void 0;
+    return { owner: currentOwner, claim, claimed, buttonTaken, buttonYield: claimed || buttonTaken };
+  }
+  function publish() {
+    if (disposed) return;
+    const next = resolve();
+    if (next.owner === snapshot.owner && next.claim === snapshot.claim && next.claimed === snapshot.claimed && next.buttonTaken === snapshot.buttonTaken && next.buttonYield === snapshot.buttonYield) return;
+    snapshot = next;
+    for (const listener of [...listeners]) {
+      try {
+        listener();
+      } catch (error) {
+        rewindLog.warn("claim", "takeover listener threw", error);
+      }
+    }
+  }
+  let unsubscribeOwner = () => {
+  };
+  try {
+    unsubscribeOwner = options.subscribeOwner(publish);
+  } catch (error) {
+    rewindLog.warn("claim", "owner-setting subscription failed", error);
+  }
+  let observer;
+  if (document2?.documentElement !== void 0 && typeof MutationObserver !== "undefined") {
+    try {
+      observer = new MutationObserver(publish);
+      observer.observe(document2.documentElement, { attributes: true, attributeFilter: [CLAIM_ATTRIBUTE] });
+    } catch (error) {
+      rewindLog.warn("claim", "claim observation failed", error);
+    }
+  }
+  return {
+    getSnapshot: () => snapshot,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    setButtonTaken(taken) {
+      if (disposed || buttonTaken === taken) return;
+      buttonTaken = taken;
+      publish();
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      buttonTaken = false;
+      snapshot = { ...snapshot, buttonTaken: false, buttonYield: snapshot.claimed };
+      listeners.clear();
+      observer?.disconnect();
+      try {
+        unsubscribeOwner();
+      } catch (error) {
+        rewindLog.warn("claim", "owner-setting unsubscribe failed", error);
+      }
+    }
+  };
 }
 
 // src/client/build-info.ts
-var PLUGIN_VERSION = true ? "0.22.1" : "dev";
+var PLUGIN_VERSION = true ? "0.28.1" : "dev";
 var PLUGIN_PACKAGE = "dsh-rewind-plugin";
-var BUILD_HASH = true ? "6759af87" : "dev";
+var BUILD_HASH = true ? "d2aaba95" : "dev";
 
 // src/client/locales.ts
 var en = {
+  "command.rewindLabel": "Rewind",
+  "command.undoLabel": "Undo",
+  "command.description": "Rewind the conversation and/or files to a previous point",
+  "command.undoDescription": "Alias of /rewind",
   "button.title": "Rewind",
   "button.aria": "Rewind to this message",
   "button.retract.aria": "Rewind to this pending message",
@@ -1707,6 +2054,7 @@ var en = {
   "popover.both": "Rewind conversation and files",
   "popover.both.hint": "Context and restore workspace files",
   "popover.checking": "Checking for file changes\u2026",
+  "popover.check.timeout": "File check timed out",
   "popover.noChanges": "No restorable file changes",
   "popover.backupDisabled": "Snapshots off; the restore may be incomplete",
   "popover.impact.loading": "Fetching impact list\u2026",
@@ -1715,6 +2063,13 @@ var en = {
   "popover.impact.restore": "Restore {path}",
   "popover.impact.delete": "Delete {path}",
   "popover.confirm": "Confirm rewind",
+  "error.head-changed": "Conversation changed; recheck the target",
+  "error.turn-running": "A turn is running; stop it and retry",
+  "error.commit-in-flight": "A rewind is already running",
+  "error.internal": "The rewind could not be completed",
+  "files.unavailable": "File restore unavailable",
+  "files.unavailable.no-checkpoint": "No snapshot for this message; cannot restore",
+  "files.unavailable.store-unsupported": "Snapshot format too new; cannot restore",
   "popover.back": "Back",
   "popover.retract.title": "Rewind to this pending message",
   "popover.retract.target": "Pending \xB7 {preview}",
@@ -1738,6 +2093,10 @@ var en = {
   "cleanup.unavailable": "This plugin is not loaded, so it cannot be configured right now"
 };
 var zh = {
+  "command.rewindLabel": "\u56DE\u9000",
+  "command.undoLabel": "\u64A4\u9500",
+  "command.description": "\u628A\u5BF9\u8BDD\u548C/\u6216\u6587\u4EF6\u56DE\u9000\u5230\u4E4B\u524D\u7684\u67D0\u6761\u6D88\u606F",
+  "command.undoDescription": "/rewind \u7684\u522B\u540D",
   "button.title": "\u56DE\u9000",
   "button.aria": "\u56DE\u9000\u5230\u6B64\u6D88\u606F",
   "button.retract.aria": "\u56DE\u9000\u5230\u6B64\u63D2\u8BDD\u6D88\u606F",
@@ -1748,6 +2107,7 @@ var zh = {
   "popover.both": "\u56DE\u9000\u5BF9\u8BDD\u548C\u6587\u4EF6",
   "popover.both.hint": "\u56DE\u9000\u4E0A\u4E0B\u6587\u5E76\u8FD8\u539F\u5DE5\u4F5C\u533A\u6587\u4EF6",
   "popover.checking": "\u6B63\u5728\u68C0\u67E5\u6587\u4EF6\u53D8\u66F4\u2026",
+  "popover.check.timeout": "\u68C0\u67E5\u6587\u4EF6\u53D8\u66F4\u8D85\u65F6",
   "popover.noChanges": "\u65E0\u53EF\u8FD8\u539F\u7684\u6587\u4EF6\u53D8\u66F4",
   "popover.backupDisabled": "\u5FEB\u7167\u5907\u4EFD\u5DF2\u5173\u95ED\uFF0C\u8FD8\u539F\u53EF\u80FD\u4E0D\u5145\u5206",
   "popover.impact.loading": "\u6B63\u5728\u83B7\u53D6\u5F71\u54CD\u6E05\u5355\u2026",
@@ -1756,6 +2116,13 @@ var zh = {
   "popover.impact.restore": "\u8FD8\u539F {path}",
   "popover.impact.delete": "\u5220\u9664 {path}",
   "popover.confirm": "\u786E\u8BA4\u56DE\u9000",
+  "error.head-changed": "\u4F1A\u8BDD\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4\u76EE\u6807",
+  "error.turn-running": "\u672C\u8F6E\u4ECD\u5728\u8FD0\u884C\uFF0C\u8BF7\u505C\u6B62\u540E\u91CD\u8BD5",
+  "error.commit-in-flight": "\u8BE5\u4F1A\u8BDD\u5DF2\u6709\u56DE\u9000\u6B63\u5728\u6267\u884C",
+  "error.internal": "\u56DE\u9000\u672A\u80FD\u5B8C\u6210",
+  "files.unavailable": "\u6587\u4EF6\u8FD8\u539F\u4E0D\u53EF\u7528",
+  "files.unavailable.no-checkpoint": "\u8BE5\u6D88\u606F\u6CA1\u6709\u5FEB\u7167\uFF0C\u65E0\u6CD5\u8FD8\u539F",
+  "files.unavailable.store-unsupported": "\u5FEB\u7167\u683C\u5F0F\u8FC7\u65B0\uFF0C\u65E0\u6CD5\u8FD8\u539F",
   "popover.back": "\u8FD4\u56DE",
   "popover.retract.title": "\u56DE\u9000\u5230\u8FD9\u6761\u63D2\u8BDD\u6D88\u606F",
   "popover.retract.target": "\u63D2\u8BDD\u4E2D \xB7 {preview}",
@@ -1779,6 +2146,10 @@ var zh = {
   "cleanup.unavailable": "\u8BE5\u63D2\u4EF6\u5F53\u524D\u672A\u52A0\u8F7D\uFF0C\u6682\u65F6\u65E0\u6CD5\u914D\u7F6E"
 };
 var ja = {
+  "command.rewindLabel": "\u5DFB\u304D\u623B\u3057",
+  "command.undoLabel": "\u5143\u306B\u623B\u3059",
+  "command.description": "\u4F1A\u8A71\u3084\u30D5\u30A1\u30A4\u30EB\u3092\u4EE5\u524D\u306E\u6642\u70B9\u307E\u3067\u5DFB\u304D\u623B\u3057\u307E\u3059",
+  "command.undoDescription": "/rewind \u306E\u30A8\u30A4\u30EA\u30A2\u30B9",
   "button.title": "\u5DFB\u304D\u623B\u3057",
   "button.aria": "\u3053\u306E\u30E1\u30C3\u30BB\u30FC\u30B8\u307E\u3067\u5DFB\u304D\u623B\u3059",
   "button.retract.aria": "\u3053\u306E\u4FDD\u7559\u4E2D\u306E\u30E1\u30C3\u30BB\u30FC\u30B8\u307E\u3067\u5DFB\u304D\u623B\u3059",
@@ -1787,8 +2158,9 @@ var ja = {
   "popover.chat": "\u4F1A\u8A71\u306E\u307F\u5DFB\u304D\u623B\u3059",
   "popover.chat.hint": "\u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u306E\u307F\u5BFE\u8C61\u3067\u3001\u30EF\u30FC\u30AF\u30B9\u30DA\u30FC\u30B9\u306F\u5909\u66F4\u3057\u307E\u305B\u3093",
   "popover.both": "\u4F1A\u8A71\u3068\u30D5\u30A1\u30A4\u30EB\u3092\u5DFB\u304D\u623B\u3059",
-  "popover.both.hint": "\u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u3092\u5DFB\u304D\u623B\u3057\u3001\u30EF\u30FC\u30AF\u30B9\u30DA\u30FC\u30B9\u306E\u30D5\u30A1\u30A4\u30EB\u3092\u5FA9\u5143\u3057\u307E\u3059",
+  "popover.both.hint": "\u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u3068\u30D5\u30A1\u30A4\u30EB\u3092\u5FA9\u5143",
   "popover.checking": "\u30D5\u30A1\u30A4\u30EB\u306E\u5909\u66F4\u3092\u78BA\u8A8D\u4E2D\u2026",
+  "popover.check.timeout": "\u30D5\u30A1\u30A4\u30EB\u5909\u66F4\u306E\u78BA\u8A8D\u304C\u30BF\u30A4\u30E0\u30A2\u30A6\u30C8",
   "popover.noChanges": "\u5FA9\u5143\u3067\u304D\u308B\u30D5\u30A1\u30A4\u30EB\u306E\u5909\u66F4\u306F\u3042\u308A\u307E\u305B\u3093",
   "popover.backupDisabled": "\u30B9\u30CA\u30C3\u30D7\u30B7\u30E7\u30C3\u30C8\u304C\u7121\u52B9\u306A\u305F\u3081\u3001\u5FA9\u5143\u304C\u4E0D\u5B8C\u5168\u306B\u306A\u308B\u53EF\u80FD\u6027\u304C\u3042\u308A\u307E\u3059",
   "popover.impact.loading": "\u5F71\u97FF\u30EA\u30B9\u30C8\u3092\u53D6\u5F97\u4E2D\u2026",
@@ -1797,6 +2169,13 @@ var ja = {
   "popover.impact.restore": "{path} \u3092\u5FA9\u5143",
   "popover.impact.delete": "{path} \u3092\u524A\u9664",
   "popover.confirm": "\u5DFB\u304D\u623B\u3057\u3092\u5B9F\u884C",
+  "error.head-changed": "\u4F1A\u8A71\u304C\u5909\u5316\u3057\u307E\u3057\u305F\u3002\u5BFE\u8C61\u3092\u518D\u78BA\u8A8D",
+  "error.turn-running": "\u30BF\u30FC\u30F3\u304C\u5B9F\u884C\u4E2D\u3067\u3059\u3002\u505C\u6B62\u3057\u3066\u518D\u8A66\u884C",
+  "error.commit-in-flight": "\u3053\u306E\u4F1A\u8A71\u3067\u306F\u56DE\u9000\u304C\u5B9F\u884C\u4E2D\u3067\u3059",
+  "error.internal": "\u56DE\u9000\u3092\u5B8C\u4E86\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F",
+  "files.unavailable": "\u30D5\u30A1\u30A4\u30EB\u3092\u5FA9\u5143\u3067\u304D\u307E\u305B\u3093",
+  "files.unavailable.no-checkpoint": "\u30B9\u30CA\u30C3\u30D7\u30B7\u30E7\u30C3\u30C8\u304C\u306A\u304F\u5FA9\u5143\u3067\u304D\u307E\u305B\u3093",
+  "files.unavailable.store-unsupported": "\u30B9\u30CA\u30C3\u30D7\u30B7\u30E7\u30C3\u30C8\u5F62\u5F0F\u304C\u65B0\u3057\u3059\u304E\u307E\u3059",
   "popover.back": "\u623B\u308B",
   "popover.retract.title": "\u3053\u306E\u4FDD\u7559\u4E2D\u306E\u30E1\u30C3\u30BB\u30FC\u30B8\u307E\u3067\u5DFB\u304D\u623B\u3059",
   "popover.retract.target": "\u4FDD\u7559\u4E2D \xB7 {preview}",
@@ -1820,6 +2199,10 @@ var ja = {
   "cleanup.unavailable": "\u3053\u306E\u30D7\u30E9\u30B0\u30A4\u30F3\u306F\u73FE\u5728\u8AAD\u307F\u8FBC\u307E\u308C\u3066\u3044\u306A\u3044\u305F\u3081\u3001\u8A2D\u5B9A\u3067\u304D\u307E\u305B\u3093"
 };
 var es = {
+  "command.rewindLabel": "Rebobinar",
+  "command.undoLabel": "Deshacer",
+  "command.description": "Rebobinar la conversaci\xF3n y/o los archivos a un punto anterior",
+  "command.undoDescription": "Alias de /rewind",
   "button.title": "Rebobinar",
   "button.aria": "Rebobinar hasta este mensaje",
   "button.retract.aria": "Rebobinar hasta este mensaje pendiente",
@@ -1828,8 +2211,9 @@ var es = {
   "popover.chat": "Rebobinar solo la conversaci\xF3n",
   "popover.chat.hint": "Solo el contexto; el espacio de trabajo no se modifica",
   "popover.both": "Rebobinar conversaci\xF3n y archivos",
-  "popover.both.hint": "Contexto y restauraci\xF3n de los archivos del espacio de trabajo",
+  "popover.both.hint": "Contexto y restauraci\xF3n de archivos",
   "popover.checking": "Comprobando cambios en los archivos\u2026",
+  "popover.check.timeout": "Se agot\xF3 el tiempo de comprobaci\xF3n",
   "popover.noChanges": "No hay cambios de archivo restaurables",
   "popover.backupDisabled": "Instant\xE1neas desactivadas; la restauraci\xF3n puede ser incompleta",
   "popover.impact.loading": "Obteniendo la lista de impacto\u2026",
@@ -1838,6 +2222,13 @@ var es = {
   "popover.impact.restore": "Restaurar {path}",
   "popover.impact.delete": "Eliminar {path}",
   "popover.confirm": "Confirmar rebobinado",
+  "error.head-changed": "Conversaci\xF3n cambiada; revisa el objetivo",
+  "error.turn-running": "Turno en ejecuci\xF3n; detenlo y reintenta",
+  "error.commit-in-flight": "Ya hay un retroceso en curso",
+  "error.internal": "No se pudo completar el retroceso",
+  "files.unavailable": "Restauraci\xF3n de archivos no disponible",
+  "files.unavailable.no-checkpoint": "Sin instant\xE1nea; no se puede restaurar",
+  "files.unavailable.store-unsupported": "Formato nuevo; no restaurable",
   "popover.back": "Atr\xE1s",
   "popover.retract.title": "Rebobinar hasta este mensaje pendiente",
   "popover.retract.target": "Pendiente \xB7 {preview}",
@@ -1861,6 +2252,10 @@ var es = {
   "cleanup.unavailable": "Este plugin no est\xE1 cargado, por lo que no se puede configurar ahora"
 };
 var fr = {
+  "command.rewindLabel": "Rembobiner",
+  "command.undoLabel": "Annuler",
+  "command.description": "Rembobiner la conversation et/ou les fichiers \xE0 un point ant\xE9rieur",
+  "command.undoDescription": "Alias de /rewind",
   "button.title": "Rembobiner",
   "button.aria": "Rembobiner jusqu\u2019\xE0 ce message",
   "button.retract.aria": "Rembobiner jusqu\u2019\xE0 ce message en attente",
@@ -1869,8 +2264,9 @@ var fr = {
   "popover.chat": "Rembobiner la conversation uniquement",
   "popover.chat.hint": "Contexte uniquement ; l\u2019espace de travail reste intact",
   "popover.both": "Rembobiner la conversation et les fichiers",
-  "popover.both.hint": "Contexte et restauration des fichiers de l\u2019espace de travail",
+  "popover.both.hint": "Contexte et restauration des fichiers",
   "popover.checking": "V\xE9rification des modifications de fichiers\u2026",
+  "popover.check.timeout": "D\xE9lai de v\xE9rification d\xE9pass\xE9",
   "popover.noChanges": "Aucune modification de fichier restaurable",
   "popover.backupDisabled": "Instantan\xE9s d\xE9sactiv\xE9s ; la restauration peut \xEAtre incompl\xE8te",
   "popover.impact.loading": "R\xE9cup\xE9ration de la liste d\u2019impact\u2026",
@@ -1879,6 +2275,13 @@ var fr = {
   "popover.impact.restore": "Restaurer {path}",
   "popover.impact.delete": "Supprimer {path}",
   "popover.confirm": "Confirmer le rembobinage",
+  "error.head-changed": "Conversation modifi\xE9e ; v\xE9rifiez la cible",
+  "error.turn-running": "Tour en cours ; arr\xEAtez-le et r\xE9essayez",
+  "error.commit-in-flight": "Un retour est d\xE9j\xE0 en cours",
+  "error.internal": "Le rembobinage a \xE9chou\xE9",
+  "files.unavailable": "Restauration de fichiers indisponible",
+  "files.unavailable.no-checkpoint": "Aucune sauvegarde ; restauration impossible",
+  "files.unavailable.store-unsupported": "Format trop r\xE9cent ; non restaurable",
   "popover.back": "Retour",
   "popover.retract.title": "Rembobiner jusqu\u2019\xE0 ce message en attente",
   "popover.retract.target": "En attente \xB7 {preview}",
@@ -1902,6 +2305,10 @@ var fr = {
   "cleanup.unavailable": "Ce plugin n\u2019est pas charg\xE9, il ne peut donc pas \xEAtre configur\xE9 pour le moment"
 };
 var de = {
+  "command.rewindLabel": "Zur\xFCckspulen",
+  "command.undoLabel": "R\xFCckg\xE4ngig",
+  "command.description": "Unterhaltung und/oder Dateien auf einen fr\xFCheren Stand zur\xFCckspulen",
+  "command.undoDescription": "Alias von /rewind",
   "button.title": "Zur\xFCckspulen",
   "button.aria": "Bis zu dieser Nachricht zur\xFCckspulen",
   "button.retract.aria": "Bis zu dieser ausstehenden Nachricht zur\xFCckspulen",
@@ -1910,8 +2317,9 @@ var de = {
   "popover.chat": "Nur Unterhaltung zur\xFCckspulen",
   "popover.chat.hint": "Nur Kontext; Arbeitsbereich bleibt unver\xE4ndert",
   "popover.both": "Unterhaltung und Dateien zur\xFCckspulen",
-  "popover.both.hint": "Kontext und Wiederherstellung der Arbeitsbereichsdateien",
+  "popover.both.hint": "Kontext und Dateiwiederherstellung",
   "popover.checking": "Datei\xE4nderungen werden gepr\xFCft\u2026",
+  "popover.check.timeout": "Zeit\xFCberschreitung bei der Pr\xFCfung",
   "popover.noChanges": "Keine wiederherstellbaren Datei\xE4nderungen",
   "popover.backupDisabled": "Snapshots deaktiviert; die Wiederherstellung kann unvollst\xE4ndig sein",
   "popover.impact.loading": "Auswirkungsliste wird abgerufen\u2026",
@@ -1920,6 +2328,13 @@ var de = {
   "popover.impact.restore": "{path} wiederherstellen",
   "popover.impact.delete": "{path} l\xF6schen",
   "popover.confirm": "Zur\xFCckspulen best\xE4tigen",
+  "error.head-changed": "Unterhaltung ge\xE4ndert; Ziel pr\xFCfen",
+  "error.turn-running": "Durchlauf l\xE4uft; bitte stoppen",
+  "error.commit-in-flight": "R\xFCcksprung l\xE4uft bereits",
+  "error.internal": "R\xFCckspulen fehlgeschlagen",
+  "files.unavailable": "Dateiwiederherstellung nicht verf\xFCgbar",
+  "files.unavailable.no-checkpoint": "Kein Snapshot; nicht wiederherstellbar",
+  "files.unavailable.store-unsupported": "Format zu neu; nicht wiederherstellbar",
   "popover.back": "Zur\xFCck",
   "popover.retract.title": "Bis zu dieser ausstehenden Nachricht zur\xFCckspulen",
   "popover.retract.target": "Ausstehend \xB7 {preview}",
@@ -1943,6 +2358,10 @@ var de = {
   "cleanup.unavailable": "Dieses Plugin ist nicht geladen und kann daher gerade nicht konfiguriert werden"
 };
 var ru = {
+  "command.rewindLabel": "\u041E\u0442\u043A\u0430\u0442\u0438\u0442\u044C",
+  "command.undoLabel": "\u041E\u0442\u043C\u0435\u043D\u0438\u0442\u044C",
+  "command.description": "\u041E\u0442\u043A\u0430\u0442\u0438\u0442\u044C \u0431\u0435\u0441\u0435\u0434\u0443 \u0438/\u0438\u043B\u0438 \u0444\u0430\u0439\u043B\u044B \u043A \u0431\u043E\u043B\u0435\u0435 \u0440\u0430\u043D\u043D\u0435\u043C\u0443 \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u044E",
+  "command.undoDescription": "\u041F\u0441\u0435\u0432\u0434\u043E\u043D\u0438\u043C /rewind",
   "button.title": "\u041E\u0442\u043A\u0430\u0442\u0438\u0442\u044C",
   "button.aria": "\u041E\u0442\u043A\u0430\u0442\u0438\u0442\u044C \u043A \u044D\u0442\u043E\u043C\u0443 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044E",
   "button.retract.aria": "\u041E\u0442\u043A\u0430\u0442\u0438\u0442\u044C \u043A \u044D\u0442\u043E\u043C\u0443 \u043E\u0436\u0438\u0434\u0430\u044E\u0449\u0435\u043C\u0443 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044E",
@@ -1951,8 +2370,9 @@ var ru = {
   "popover.chat": "\u041E\u0442\u043A\u0430\u0442\u0438\u0442\u044C \u0442\u043E\u043B\u044C\u043A\u043E \u0431\u0435\u0441\u0435\u0434\u0443",
   "popover.chat.hint": "\u0422\u043E\u043B\u044C\u043A\u043E \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442; \u0440\u0430\u0431\u043E\u0447\u0430\u044F \u043E\u0431\u043B\u0430\u0441\u0442\u044C \u043D\u0435 \u0438\u0437\u043C\u0435\u043D\u044F\u0435\u0442\u0441\u044F",
   "popover.both": "\u041E\u0442\u043A\u0430\u0442\u0438\u0442\u044C \u0431\u0435\u0441\u0435\u0434\u0443 \u0438 \u0444\u0430\u0439\u043B\u044B",
-  "popover.both.hint": "\u041A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 \u0438 \u0432\u043E\u0441\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435 \u0444\u0430\u0439\u043B\u043E\u0432 \u0440\u0430\u0431\u043E\u0447\u0435\u0439 \u043E\u0431\u043B\u0430\u0441\u0442\u0438",
+  "popover.both.hint": "\u041A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 \u0438 \u0432\u043E\u0441\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435 \u0444\u0430\u0439\u043B\u043E\u0432",
   "popover.checking": "\u041F\u0440\u043E\u0432\u0435\u0440\u043A\u0430 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u0439 \u0444\u0430\u0439\u043B\u043E\u0432\u2026",
+  "popover.check.timeout": "\u0412\u0440\u0435\u043C\u044F \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0438 \u0438\u0441\u0442\u0435\u043A\u043B\u043E",
   "popover.noChanges": "\u041D\u0435\u0442 \u0432\u043E\u0441\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u043C\u044B\u0445 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u0439 \u0444\u0430\u0439\u043B\u043E\u0432",
   "popover.backupDisabled": "\u0421\u043D\u0438\u043C\u043A\u0438 \u043E\u0442\u043A\u043B\u044E\u0447\u0435\u043D\u044B; \u0432\u043E\u0441\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435 \u043C\u043E\u0436\u0435\u0442 \u0431\u044B\u0442\u044C \u043D\u0435\u043F\u043E\u043B\u043D\u044B\u043C",
   "popover.impact.loading": "\u041F\u043E\u043B\u0443\u0447\u0435\u043D\u0438\u0435 \u0441\u043F\u0438\u0441\u043A\u0430 \u0432\u043B\u0438\u044F\u043D\u0438\u044F\u2026",
@@ -1961,6 +2381,13 @@ var ru = {
   "popover.impact.restore": "\u0412\u043E\u0441\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C {path}",
   "popover.impact.delete": "\u0423\u0434\u0430\u043B\u0438\u0442\u044C {path}",
   "popover.confirm": "\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044C \u043E\u0442\u043A\u0430\u0442",
+  "error.head-changed": "\u0414\u0438\u0430\u043B\u043E\u0433 \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0441\u044F; \u043F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0446\u0435\u043B\u044C",
+  "error.turn-running": "\u0425\u043E\u0434 \u0432\u044B\u043F\u043E\u043B\u043D\u044F\u0435\u0442\u0441\u044F; \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u0435 \u0435\u0433\u043E",
+  "error.commit-in-flight": "\u041E\u0442\u043A\u0430\u0442 \u0443\u0436\u0435 \u0432\u044B\u043F\u043E\u043B\u043D\u044F\u0435\u0442\u0441\u044F",
+  "error.internal": "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0432\u044B\u043F\u043E\u043B\u043D\u0438\u0442\u044C \u043E\u0442\u043A\u0430\u0442",
+  "files.unavailable": "\u0412\u043E\u0441\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435 \u0444\u0430\u0439\u043B\u043E\u0432 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E",
+  "files.unavailable.no-checkpoint": "\u041D\u0435\u0442 \u0441\u043D\u0438\u043C\u043A\u0430; \u0432\u043E\u0441\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435 \u043D\u0435\u0432\u043E\u0437\u043C\u043E\u0436\u043D\u043E",
+  "files.unavailable.store-unsupported": "\u041D\u043E\u0432\u044B\u0439 \u0444\u043E\u0440\u043C\u0430\u0442; \u043D\u0435 \u0432\u043E\u0441\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C",
   "popover.back": "\u041D\u0430\u0437\u0430\u0434",
   "popover.retract.title": "\u041E\u0442\u043A\u0430\u0442\u0438\u0442\u044C \u043A \u044D\u0442\u043E\u043C\u0443 \u043E\u0436\u0438\u0434\u0430\u044E\u0449\u0435\u043C\u0443 \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u044E",
   "popover.retract.target": "\u041E\u0436\u0438\u0434\u0430\u0435\u0442 \xB7 {preview}",
@@ -1984,6 +2411,10 @@ var ru = {
   "cleanup.unavailable": "\u042D\u0442\u043E\u0442 \u043F\u043B\u0430\u0433\u0438\u043D \u043D\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043D, \u043F\u043E\u044D\u0442\u043E\u043C\u0443 \u0441\u0435\u0439\u0447\u0430\u0441 \u0435\u0433\u043E \u043D\u0435\u043B\u044C\u0437\u044F \u043D\u0430\u0441\u0442\u0440\u043E\u0438\u0442\u044C"
 };
 var pt = {
+  "command.rewindLabel": "Rebobinar",
+  "command.undoLabel": "Desfazer",
+  "command.description": "Rebobinar a conversa e/ou os arquivos para um ponto anterior",
+  "command.undoDescription": "Alias de /rewind",
   "button.title": "Rebobinar",
   "button.aria": "Rebobinar at\xE9 esta mensagem",
   "button.retract.aria": "Rebobinar at\xE9 esta mensagem pendente",
@@ -1992,8 +2423,9 @@ var pt = {
   "popover.chat": "Rebobinar apenas a conversa",
   "popover.chat.hint": "Apenas o contexto; o espa\xE7o de trabalho n\xE3o \xE9 alterado",
   "popover.both": "Rebobinar conversa e arquivos",
-  "popover.both.hint": "Contexto e restaura\xE7\xE3o dos arquivos do espa\xE7o de trabalho",
+  "popover.both.hint": "Contexto e restaura\xE7\xE3o de arquivos",
   "popover.checking": "Verificando altera\xE7\xF5es nos arquivos\u2026",
+  "popover.check.timeout": "Tempo esgotado na verifica\xE7\xE3o",
   "popover.noChanges": "Nenhuma altera\xE7\xE3o de arquivo restaur\xE1vel",
   "popover.backupDisabled": "Snapshots desativados; a restaura\xE7\xE3o pode ficar incompleta",
   "popover.impact.loading": "Obtendo a lista de impacto\u2026",
@@ -2002,6 +2434,13 @@ var pt = {
   "popover.impact.restore": "Restaurar {path}",
   "popover.impact.delete": "Excluir {path}",
   "popover.confirm": "Confirmar rebobinamento",
+  "error.head-changed": "Conversa mudou; revise o destino",
+  "error.turn-running": "Turno em execu\xE7\xE3o; pare e tente de novo",
+  "error.commit-in-flight": "J\xE1 h\xE1 um retrocesso em andamento",
+  "error.internal": "N\xE3o foi poss\xEDvel concluir o retrocesso",
+  "files.unavailable": "Restaura\xE7\xE3o de arquivos indispon\xEDvel",
+  "files.unavailable.no-checkpoint": "Sem snapshot; n\xE3o \xE9 poss\xEDvel restaurar",
+  "files.unavailable.store-unsupported": "Formato novo; n\xE3o restaur\xE1vel",
   "popover.back": "Voltar",
   "popover.retract.title": "Rebobinar at\xE9 esta mensagem pendente",
   "popover.retract.target": "Pendente \xB7 {preview}",
@@ -2028,7 +2467,7 @@ var CLIENT_DICTS = { en, zh, ja, es, fr, de, ru, pt };
 
 // src/client/settings-card.tsx
 var import_dsh_client_ui_primitives2 = require("@deepseek-ai/dsh-client-ui-primitives");
-var import_jsx_runtime4 = require("react/jsx-runtime");
+var import_jsx_runtime5 = require("react/jsx-runtime");
 var SETTINGS_ENTRY_ID = "dsh-rewind-plugin";
 var DEFAULT_MAX_AGE_DAYS = 30;
 function autoCleanupEnabledField() {
@@ -2077,7 +2516,7 @@ function SettingsCard(props) {
   const disabled = !state.writable || state.saving;
   const checkpointing = state.checkpointingEnabled.text === "true";
   const cleanupEnabled = state.enabled.text === "true";
-  return /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(
+  return /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
     import_dsh_client_ui_primitives2.SettingsForm,
     {
       labels: formLabels(t),
@@ -2085,10 +2524,10 @@ function SettingsCard(props) {
       onSave: props.save,
       onDiscard: props.discard,
       children: [
-        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsh-rewind-settings-section", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsh-rewind-settings-toggle-row", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "dsh-rewind-settings-toggle-label", children: t("backup.title") }),
-            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+        /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "dsh-rewind-settings-section", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "dsh-rewind-settings-toggle-row", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "dsh-rewind-settings-toggle-label", children: t("backup.title") }),
+            /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
               import_dsh_client_ui_primitives2.Switch,
               {
                 checked: checkpointing,
@@ -2100,13 +2539,13 @@ function SettingsCard(props) {
               }
             )
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "dsh-rewind-settings-hint", children: t(checkpointing ? "backup.on" : "backup.off") })
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { className: "dsh-rewind-settings-hint", children: t(checkpointing ? "backup.on" : "backup.off") })
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "dsh-rewind-settings-divider" }),
-        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsh-rewind-settings-section", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "dsh-rewind-settings-toggle-row", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "dsh-rewind-settings-toggle-label", children: t("cleanup.auto") }),
-            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "dsh-rewind-settings-divider" }),
+        /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "dsh-rewind-settings-section", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "dsh-rewind-settings-toggle-row", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "dsh-rewind-settings-toggle-label", children: t("cleanup.auto") }),
+            /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
               import_dsh_client_ui_primitives2.Switch,
               {
                 checked: cleanupEnabled,
@@ -2118,9 +2557,9 @@ function SettingsCard(props) {
               }
             )
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("p", { className: "dsh-rewind-settings-hint", children: t(cleanupEnabled ? "cleanup.auto.on" : "cleanup.auto.off") })
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("p", { className: "dsh-rewind-settings-hint", children: t(cleanupEnabled ? "cleanup.auto.on" : "cleanup.auto.off") })
         ] }),
-        cleanupEnabled ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+        cleanupEnabled ? /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(
           import_dsh_client_ui_primitives2.SettingsValueField,
           {
             id: "dsh-rewind-cleanup-maxage",
@@ -2148,16 +2587,33 @@ function SettingsCard(props) {
 
 // src/client/index.ts
 var name = "dsh-rewind";
-var inject = ["slots", "sessions", "locale", "commandUi", "configForms"];
-var NS2 = "rewind";
+var inject = ["slots", "sessions", "locale", "commandUi", "configForms", "remote", "remote.commands"];
+var NS2 = "dsh-rewind";
 var HEADER_ACTIONS_SLOT = "conversation.session.header.actions";
-var COMPOSER_EDITABLE_SELECTOR2 = "[data-composer-input]";
+var USER_ACTIONS_SLOT = "conversation.chat.user-actions";
 function apply(ctx) {
   rewindLog.info("boot", `loaded v${PLUGIN_VERSION} (build ${BUILD_HASH})`);
   ctx.effect(function* () {
     yield ctx.locale.register(NS2, CLIENT_DICTS);
     const t = ctx.locale.bind(NS2);
-    registerPreviewCall(previewOverApi);
+    const settingsScope = (() => {
+      try {
+        return ctx.configForms.get(SETTINGS_ENTRY_ID);
+      } catch {
+        return void 0;
+      }
+    })();
+    const checkpointingEnabled = () => settingsScope?.getSnapshot().value?.fileCheckpointingEnabled !== false;
+    const readOwner = () => settingsScope?.getSnapshot().value?.uiOwner === "self" ? "self" : "auto";
+    const takeover = createTakeoverStore({
+      readOwner,
+      subscribeOwner: (listener) => settingsScope?.subscribe(listener) ?? (() => {
+      }),
+      ...typeof document === "undefined" ? {} : { document }
+    });
+    const stopTakeoverWatch = takeover.subscribe(() => {
+      if (takeover.getSnapshot().claimed) closePopover();
+    });
     const style = document.createElement("style");
     style.dataset.plugin = PLUGIN_PACKAGE;
     style.textContent = STYLE;
@@ -2165,18 +2621,9 @@ function apply(ctx) {
     installChatViewVisibility(ctx);
     const sessionOf = (sessionId) => ctx.sessions.binding(sessionId)?.session;
     const isMainViewSession = (sessionId) => (ctx.sessions.list.getSnapshot().byId[sessionId]?.retainedBy.mainView ?? 0) > 0;
+    const isSideSession = (sessionId) => ctx.sessions.list.getSnapshot().byId[sessionId]?.origin === "side";
     const subscribeLocale = (cb) => ctx.locale.subscribe(cb);
-    const uiConversation = () => ctx.get("uiConversation");
-    const CHAT_VIEW = "chat";
-    const chatOf = (session) => {
-      if (session === void 0) return void 0;
-      try {
-        const view = uiConversation()?.binding(session.sessionId).target(CHAT_VIEW);
-        return chatSnapshotOf(view);
-      } catch {
-        return void 0;
-      }
-    };
+    const mobile = (0, import_dsh_client_ui_primitives3.isMobileDevice)();
     const composerFacade = (sessionId) => {
       const conversation = ctx.get("conversation");
       const input = conversation?.input;
@@ -2187,7 +2634,7 @@ function apply(ctx) {
           input.for(scope).setDraft(draft);
         },
         focus: () => {
-          input.for(scope).focus();
+          if (!mobile) input.for(scope).focus();
         }
       };
     };
@@ -2247,30 +2694,19 @@ function apply(ctx) {
     };
     const setComposerText = (sessionId, text) => {
       try {
-        return writeComposer(text, composerFacade(sessionId));
+        return writeComposer(text, composerFacade(sessionId), sessionId);
       } catch (error) {
         rewindLog.warn("refill", "composer write threw", error);
         return false;
       }
     };
-    registerComposerFocuser((sessionId) => {
+    const focusComposer = (sessionId) => {
       try {
         composerFacade(sessionId)?.focus();
       } catch (error) {
         rewindLog.warn("refill", "composer focus threw", error);
       }
-    });
-    const watchChat = (sessionId, cb) => resolveChatWatch(
-      (id) => {
-        try {
-          return uiConversation()?.binding(id).target(CHAT_VIEW);
-        } catch {
-          return void 0;
-        }
-      },
-      sessionId,
-      cb
-    );
+    };
     const slots = ctx.slots;
     try {
       const { store, form } = settingsForm(
@@ -2292,100 +2728,195 @@ function apply(ctx) {
       rewindLog.error("settings", "settings card register failed", error);
     }
     const commandUi = ctx.get("commandUi");
-    const hasCandidates = (sessionId) => {
-      const face = sessionId === void 0 ? void 0 : sessionOf(sessionId);
-      if (face === void 0 || isRewindInertSession(face.getSnapshot())) return false;
-      const chat = chatOf(face);
-      return chat !== void 0 && rewindCandidatesOfChat(chat).length > 0;
+    const canRewindIn = (sessionId) => {
+      const face = sessionOf(sessionId);
+      return face !== void 0 && !isRewindInertSession(face.getSnapshot()) && !isSideSession(sessionId);
     };
-    const fetchHostCandidates = async (face) => candidatesOverApi(face.sessionId);
-    const hostCandidatesCache = /* @__PURE__ */ new Map();
-    const composerAnchor = () => {
-      const surface = composerSurface2();
+    const remote = ctx.get("remote");
+    const readHostCommands = async (sessionId) => {
+      if (remote === void 0) return void 0;
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        try {
+          return await ctx.sessions.using(sessionId, { source: "dshRewindCommands" }, async () => {
+            const result = await remote.commands.list(sessionId);
+            if (!result.ok) throw new Error(`command.list failed: ${String(result.error)}`);
+            return result.value.map((command) => command.name);
+          });
+        } catch (error) {
+          if (attempt === 3) {
+            rewindLog.warn("conflicts", "host command catalog unavailable", {
+              sessionId,
+              error: error instanceof Error ? error.message : String(error)
+            });
+            return void 0;
+          }
+          await new Promise((resolve) => {
+            setTimeout(resolve, 250 * attempt);
+          });
+        }
+      }
+      return void 0;
+    };
+    const conflicts = new CommandConflicts(readHostCommands);
+    let current;
+    const syncSession = () => {
+      const { ids, byId } = ctx.sessions.list.getSnapshot();
+      const sessionId = ids.find((id) => (byId[id]?.retainedBy.mainView ?? 0) > 0);
+      if (sessionId === void 0 || sessionId === current) return;
+      current = sessionId;
+      void conflicts.check(sessionId);
+    };
+    yield ctx.sessions.list.subscribe(syncSession);
+    syncSession();
+    yield ctx.on("connection/reset", () => {
+      if (current !== void 0) void conflicts.check(current);
+    });
+    if (remote !== void 0) {
+      yield remote.$on("agent-preset/selected", (sessionId) => {
+        if (current !== void 0 && String(sessionId) === current) void conflicts.check(current);
+      });
+    }
+    const hostCandidates = /* @__PURE__ */ new Map();
+    const fetchHostCandidates = async (face) => {
+      const cached = hostCandidates.get(face.sessionId);
+      const next = await candidatesOverApi(face.sessionId);
+      if (next === void 0) return cached ?? [];
+      hostCandidates.set(face.sessionId, next);
+      return next;
+    };
+    const composerAnchor = (sessionId) => {
+      const surface = composerSurface(sessionId);
       const card = surface?.closest("[data-composer-card]");
       return card ?? surface ?? document.body;
     };
     const rewindPopupSpec = {
-      // The picker exists exactly while the surface has a reachable user
-      // message: a fresh session (no candidates) falls through to the host
-      // command, which fails with "no user messages" — matching the harness's
-      // own decoration convention (see ui-permission-presets).
-      available: (session) => hasCandidates(session.sessionId),
-      ui: {
-        kind: "popupSelect",
-        options: async (session) => {
-          const face = sessionOf(session.sessionId);
-          if (face === void 0) return [];
-          const candidates = await fetchHostCandidates(face);
-          if (candidates !== void 0) hostCandidatesCache.set(session.sessionId, candidates);
-          return candidates === void 0 ? [] : rewindOptionsFromCandidates(candidates, t);
-        },
-        onSelect: (option, session) => {
-          const face = sessionOf(session.sessionId);
-          if (face === void 0) return;
-          const candidate = hostCandidatesCache.get(session.sessionId)?.find(
-            (candidate2) => candidate2.seq === Number(option.id)
-          );
-          if (candidate === void 0) return;
-          openPopover({
-            session: face,
-            seq: candidate.seq,
-            time: candidate.time,
-            preview: candidate.preview,
-            anchor: composerAnchor(),
-            t,
-            onRewind: (mode) => {
-              void runRewindAndFill(face, candidate.seq, mode, isMainViewSession, chatOf, watchChat, setComposerText, restoreImages);
-            }
-          });
-        }
+      kind: "popupSelect",
+      options: async (session) => {
+        const face = sessionOf(session.sessionId);
+        return face === void 0 ? [] : rewindOptionsFromCandidates(await fetchHostCandidates(face), t);
+      },
+      onSelect: (option, session) => {
+        const face = sessionOf(session.sessionId);
+        if (face === void 0) return;
+        const candidate = hostCandidates.get(face.sessionId)?.find((candidate2) => candidate2.seq === Number(option.id));
+        if (candidate === void 0) return;
+        openPopover({
+          session: face,
+          target: candidate.seq,
+          preview: candidate.preview,
+          anchor: composerAnchor(face.sessionId),
+          t,
+          checkpointingEnabled: checkpointingEnabled(),
+          previewCall: previewOverApi,
+          focusComposer,
+          onRewind: (mode) => {
+            void runRewindAndFill(face, candidate.seq, mode, isMainViewSession, setComposerText, restoreImages, (code) => t(contractErrorKey(code)));
+          }
+        });
       }
     };
-    for (const name2 of ["rewind", "undo"]) {
-      yield commandUi.decorate({ name: name2, ...rewindPopupSpec });
-    }
-    const canRewindIn = (sessionId) => {
+    const commandContribution = (name2) => ({
+      name: name2,
+      label: () => t(name2 === REWIND ? "command.rewindLabel" : "command.undoLabel"),
+      description: () => t(name2 === REWIND ? "command.description" : "command.undoDescription"),
+      icon: RewindIcon,
+      available: (session) => canRewindIn(session.sessionId) && conflicts.allows(name2),
+      ui: rewindPopupSpec
+    });
+    const commandFace = createCommandFace({
+      contributions: REWIND_COMMANDS.map((name2) => commandContribution(name2)),
+      register: (contribution) => commandUi.register(contribution),
+      dismiss: (name2) => {
+        commandUi.dismiss(name2);
+      },
+      readOwner
+    });
+    ctx.effect(() => () => commandFace.dispose(), "dsh-rewind command face");
+    const openRewindFor = (sessionId, target, anchor, preview = "", placement = "below") => {
       const face = sessionOf(sessionId);
-      return face !== void 0 && !isRewindInertSession(face.getSnapshot());
-    };
-    const openRewindFor = (row, anchor) => {
-      const face = sessionOf(row.sessionId);
       if (face === void 0) {
         rewindLog.warn("action", "rewind action clicked with no session binding");
-        return;
+        return false;
       }
       openPopover({
         session: face,
-        seq: row.seq,
-        time: row.time,
-        preview: row.text,
+        target,
+        preview,
         anchor,
-        placement: "below",
+        placement,
         t,
+        checkpointingEnabled: checkpointingEnabled(),
+        previewCall: previewOverApi,
+        focusComposer,
         onRewind: (mode) => {
-          void runRewindAndFill(face, row.seq, mode, isMainViewSession, chatOf, watchChat, setComposerText, restoreImages);
+          void runRewindAndFill(face, target, mode, isMainViewSession, setComposerText, restoreImages, (code) => t(contractErrorKey(code)));
         }
       });
+      return true;
     };
+    const buttons = createButtonFace({
+      open: (input) => {
+        if (!canRewindIn(input.sessionId)) return false;
+        if (!(input.anchor instanceof HTMLElement) || !input.anchor.isConnected) return false;
+        return openRewindFor(input.sessionId, input.seq, input.anchor, input.text ?? "", input.placement);
+      },
+      available: canRewindIn,
+      readOwner,
+      isFullClaimed: () => takeover.getSnapshot().claimed,
+      setButtonTaken: (taken) => {
+        takeover.setButtonTaken(taken);
+      },
+      closePopover
+    });
+    ctx.effect(() => () => buttons.dispose(), "dsh-rewind button face");
+    try {
+      const face = { ...commandFace.service, buttons: buttons.service };
+      ctx.provide("dshRewind", face);
+    } catch (error) {
+      rewindLog.error("command", "page-level service registration failed", error);
+    }
     try {
       yield installRowAction({
         slots: ctx.slots,
-        render: rewindActionRenderer(t, canRewindIn, openRewindFor)
+        render: rewindActionRenderer(
+          t,
+          canRewindIn,
+          (row, anchor) => {
+            openRewindFor(row.sessionId, row.seq, anchor, row.text);
+          },
+          takeover
+        )
       });
     } catch (error) {
       rewindLog.error("action", "rewind action mount failed", error);
     }
     try {
+      yield slots.inject(USER_ACTIONS_SLOT, () => slots.register(
+        { name: USER_ACTIONS_SLOT, id: "dsh-rewind", locale: NS2, order: 100 },
+        rewindSlotEntry(
+          canRewindIn,
+          (target, anchor, text) => {
+            openRewindFor(target.sessionId, target.messageId, anchor, text);
+          },
+          takeover
+        )
+      ));
+    } catch (error) {
+      rewindLog.error("action", "rewind action slot registration failed", error);
+    }
+    try {
       yield slots.inject(HEADER_ACTIONS_SLOT, () => slots.register(
         { name: HEADER_ACTIONS_SLOT, id: "dsh-rewind-pending", order: 1e3 },
-        createPendingBridge({ sessionOf, setComposerText, restoreImages, t, subscribeLocale })
+        createPendingBridge({ sessionOf, setComposerText, restoreImages, t, subscribeLocale, takeover })
       ));
     } catch (error) {
       rewindLog.error("retract", "pending retract mount failed", error);
     }
-    const composerSurface2 = () => document.querySelector(COMPOSER_EDITABLE_SELECTOR2);
     yield () => {
+      stopTakeoverWatch();
+      takeover.dispose();
       closePopover();
+      style.remove();
     };
   }, "dsh-rewind client lifecycle");
 }

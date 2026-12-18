@@ -5,6 +5,7 @@ declare class HolographicProvider implements MemoryProviderAdapter {
   private readonly memorySpaces;
   readonly id: "holographic";
   readonly scoreSemantics: import("dsh-mnemon-source-memory-spaces/provider-sdk").ProviderScoreSemantics;
+  private readonly storeCache;
   constructor(memorySpaces: MemorySpaceAuthority);
   discover(connection: MemoryProviderConnection): Promise<ProviderMemorySpace[]>;
   status(body: MemoryBody): Promise<ProviderBodyStatus>;
@@ -16,8 +17,11 @@ declare class HolographicProvider implements MemoryProviderAdapter {
   forget(body: MemoryBody, id: string): Promise<JsonValue>;
   private connection;
   private path;
-  private load;
-  private save;
+  private ensureIndex;
+  private rememberStoreCache;
+  private loadCached;
+  private loadCachedFromPath;
+  private saveToPath;
   private stats;
 }
 //#endregion

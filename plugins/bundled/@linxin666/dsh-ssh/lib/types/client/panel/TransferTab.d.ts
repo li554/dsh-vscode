@@ -1,7 +1,7 @@
 import type { SshApi } from '../api.ts';
-/** Transfer tab props. */
+import { type RenderDirectoryDialog } from './directory-dialog.ts';
 export interface TransferTabProps {
     api: SshApi;
+    renderDirectoryDialog?: RenderDirectoryDialog;
 }
-/** The upload/download tab. */
-export declare function TransferTab({ api }: TransferTabProps): import("react").JSX.Element;
+export declare function TransferTab({ api, renderDirectoryDialog }: TransferTabProps): import("react").JSX.Element;

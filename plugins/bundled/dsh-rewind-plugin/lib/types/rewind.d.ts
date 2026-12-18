@@ -16,23 +16,8 @@
  */
 import type { SessionEvent, UserMessage } from '@deepseek-ai/dsh-session';
 export { REWIND_MARKER_SOURCE } from './marker.ts';
-/** Which of the two rewind modes a rewind executes. */
-export type RewindMode = 'chat' | 'both';
-/**
- * Parse-level rewind target. The command line accepts both forms:
- * - `@<seq>` — an absolute log seq (what the UI button always sends);
- * - `<index>` — a 1-based recency index into the listed candidates
- *   (1 = most recent user message; the step-by-step command flow uses this).
- */
-export type RewindTarget = {
-    kind: 'seq';
-    seq: number;
-} | {
-    kind: 'index';
-    index: number;
-};
 /** Expected failure codes; each maps to a concise human outcome. */
-export type RewindErrorCode = 'no-user-messages' | 'invalid-index' | 'not-a-user-message' | 'not-on-surface';
+export type RewindErrorCode = 'no-user-messages' | 'not-a-user-message' | 'not-on-surface';
 /** A typed rewind failure. The host renders `code` into user-facing copy. */
 export declare class RewindError extends Error {
     readonly code: RewindErrorCode;
@@ -46,8 +31,6 @@ export interface RewindCandidate {
     readonly time: number;
     /** Truncated plain-text preview of the message content. */
     readonly preview: string;
-    /** 1-based recency index in the candidate list (1 = most recent). */
-    readonly index: number;
 }
 /** A validated rewind: the target plus the exact surface range to shadow. */
 export interface RewindPlan {
@@ -88,14 +71,6 @@ export declare function isHumanUserMessageEvent(event: SessionEvent): event is S
 /** Join the text blocks of a message into one plain string. */
 export declare function messagePreview(message: UserMessage): string;
 /**
- * Parse a raw command token into a rewind target. Both forms must be plain
- * decimal integers: a bare `Number()` would also accept `@1e3`, `@0x10` and
- * `@+5`, and would read a bare `@` as seq 0.
- * @param raw - one token: `@123` (absolute seq) or `12` (recency index).
- * @returns the parsed target, or undefined when the token is malformed.
- */
-export declare function parseRewindTarget(raw: string): RewindTarget | undefined;
-/**
  * List the selectable rewind candidates: user messages currently on the
  * surface, most recent first. Shadowed (compacted-away) user messages are
  * intentionally excluded — the rewind boundary cannot be placed where the
@@ -114,6 +89,4 @@ export declare function listRewindCandidates(events: readonly SessionEvent[], su
  * @returns the validated rewind plan.
  * @throws {RewindError} with a typed code when the target is unusable.
  */
-export declare function planRewind(events: readonly SessionEvent[], surface: readonly number[], target: RewindTarget): RewindPlan;
-/** Human rendering of a candidate list line (`/rewind` step 1). */
-export declare function formatCandidate(candidate: RewindCandidate): string;
+export declare function planRewind(events: readonly SessionEvent[], surface: readonly number[], targetSeq: number): RewindPlan;

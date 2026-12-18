@@ -1,5 +1,6 @@
-import { t as descriptor } from "./descriptor-BCPFZAYz.js";
-import { MEMORY_SPACE_PROVIDER_API_VERSION, NORMALIZED_RELEVANCE_SCORE, defineMemorySpaceProvider, defineMemorySpaceProviderDefinition, runProcess } from "dsh-mnemon-source-memory-spaces/provider-sdk";
+import { t as descriptor } from "./descriptor-DfjoDt7C.js";
+import * as providerSdk from "dsh-mnemon-source-memory-spaces/provider-sdk";
+import { MEMORY_SPACE_PROVIDER_API_VERSION, defineMemorySpaceProvider, defineMemorySpaceProviderDefinition, runProcess } from "dsh-mnemon-source-memory-spaces/provider-sdk";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -13,7 +14,9 @@ function isFile(path) {
 		return false;
 	}
 }
-function globalBins(env) {
+function* searchDirectories(env) {
+	yield* (Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "").split(";");
+	yield* providerSdk.configuredWindowsBins?.(env, homedir()) ?? [];
 	const directory = (name) => {
 		const value = Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1]?.trim().replace(/^"(.*)"$/, "$1");
 		return value !== void 0 && isAbsolute(value) ? value : void 0;
@@ -21,7 +24,7 @@ function globalBins(env) {
 	const pnpm = directory("PNPM_HOME");
 	const local = directory("LOCALAPPDATA") ?? join(homedir(), "AppData", "Local");
 	const roaming = directory("APPDATA") ?? join(homedir(), "AppData", "Roaming");
-	return [
+	yield* [
 		pnpm,
 		pnpm === void 0 ? void 0 : join(pnpm, "bin"),
 		directory("NVM_SYMLINK"),
@@ -30,7 +33,6 @@ function globalBins(env) {
 		join(roaming, "npm")
 	].filter((value) => value !== void 0);
 }
-/** npm/pnpm batch shims cannot run with shell:false; execute their verified JS entry. */
 function resolveByteRoverInvocation(command, args, env, cwd = process.cwd()) {
 	if (process.platform !== "win32") return {
 		command,
@@ -38,9 +40,8 @@ function resolveByteRoverInvocation(command, args, env, cwd = process.cwd()) {
 		env
 	};
 	if (/^brv(?:\.cmd)?$/i.test(command)) {
-		const path = Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "";
 		let found;
-		for (const directory of [...path.split(";"), ...globalBins(env)]) {
+		for (const directory of searchDirectories(env)) {
 			if (directory === "") continue;
 			const root = directory.replace(/^"(.*)"$/, "$1");
 			for (const name of /\.cmd$/i.test(command) ? ["brv.cmd"] : ["brv.exe", "brv.cmd"]) {
@@ -94,7 +95,7 @@ function resolveByteRoverInvocation(command, args, env, cwd = process.cwd()) {
 var ByteRoverProvider = class {
 	memorySpaces;
 	id = "byterover";
-	scoreSemantics = NORMALIZED_RELEVANCE_SCORE;
+	scoreSemantics = Object.freeze({ kind: "provider-native" });
 	process;
 	queryTimeoutMs;
 	curateTimeoutMs;
@@ -157,7 +158,7 @@ var ByteRoverProvider = class {
 			"--",
 			request.query.slice(0, 5e3)
 		], this.queryTimeoutMs, signal);
-		if (output.length < 20) return {
+		if (output.length < 20 || /^no relevant (?:context|memories)\b/iu.test(output)) return {
 			results: [],
 			hint: "ByteRover found no relevant memories."
 		};
@@ -166,8 +167,7 @@ var ByteRoverProvider = class {
 			id: `byterover:${createHash("sha256").update(content).digest("hex").slice(0, 24)}`,
 			content,
 			category: "context",
-			source: "external",
-			score: 1
+			source: "external"
 		}] };
 	}
 	async graph(body) {
@@ -194,6 +194,7 @@ var ByteRoverProvider = class {
 			"--",
 			request.content
 		], this.curateTimeoutMs, signal);
+		this.invalidateStatus(body.id);
 		return {
 			action: "stored",
 			provider: this.id,
@@ -241,7 +242,7 @@ const definition = defineMemorySpaceProviderDefinition({
 		kind: "provider",
 		typeId: descriptor.id,
 		packageName: "dsh-mnemon-provider-byterover",
-		version: "0.5.7",
+		version: "0.5.12",
 		label: descriptor.label,
 		icon: descriptor.icon,
 		summary: descriptor.summary,
@@ -252,7 +253,7 @@ const definition = defineMemorySpaceProviderDefinition({
 		capabilities: descriptor.capabilities,
 		fields: descriptor.fields,
 		secrets: descriptor.fields.filter((field) => field.input === "secret").map((field) => field.key),
-		scoreSemantics: "normalized-relevance"
+		scoreSemantics: "provider-native"
 	},
 	create: (context) => new ByteRoverProvider(context.memorySpaces ?? context.memoryBodies, { queryTimeoutMs: context.config.timeoutMs })
 });

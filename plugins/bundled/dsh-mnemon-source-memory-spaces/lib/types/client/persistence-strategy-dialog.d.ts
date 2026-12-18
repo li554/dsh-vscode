@@ -1,5 +1,5 @@
 import type { JSX } from 'react';
-import { type MemoryPersistenceStrategy } from '../contracts.ts';
+import type { MemoryPersistenceStrategy } from '../contracts.ts';
 import type { MemorySpacesPageClient } from './api.ts';
 export interface MemoryPlacementSettings {
     setPath(path: string[], value: unknown): Promise<void>;

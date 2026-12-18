@@ -68,7 +68,7 @@ function ok(label, cond) {
 {
   const events = [system(100), human(200, "hello"), human(250, "second")];
   const surface = [100, 200, 250];
-  const plan = planRewind(events, surface, { kind: "seq", seq: 200 });
+  const plan = planRewind(events, surface, 200);
   ok("plain target: targetSeq", plan.targetSeq === 200);
   ok("plain target: targetIndex", plan.targetIndex === 1);
   ok("plain target: shadowedSeqs", JSON.stringify(plan.shadowedSeqs) === JSON.stringify([200, 250]));
@@ -87,7 +87,7 @@ function ok(label, cond) {
     human(303, "post-compaction user 2")
   ];
   const surface = [100, 301, 302, 303];
-  const plan = planRewind(events, surface, { kind: "seq", seq: 223 });
+  const plan = planRewind(events, surface, 223);
   ok("compaction-shadowed: targetSeq", plan.targetSeq === 223);
   ok("compaction-shadowed: targetIndex points at covering node", plan.targetIndex === 1);
   ok(
@@ -104,7 +104,7 @@ function ok(label, cond) {
   const surface = [100];
   let threw = null;
   try {
-    planRewind(events, surface, { kind: "seq", seq: 200 });
+    planRewind(events, surface, 200);
   } catch (e) {
     threw = e;
   }
@@ -117,7 +117,7 @@ function ok(label, cond) {
   const surface = [100, 200];
   let threw = null;
   try {
-    planRewind(events, surface, { kind: "seq", seq: 999 });
+    planRewind(events, surface, 999);
   } catch (e) {
     threw = e;
   }

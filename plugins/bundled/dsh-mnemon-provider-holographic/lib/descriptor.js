@@ -1,2 +1,2 @@
-import { t as descriptor } from "./descriptor-J7AAezet.js";
+import { t as descriptor } from "./descriptor-DOiJrsiK.js";
 export { descriptor };

@@ -1,13 +1,13 @@
 # DeepSeek Harness for VS Code
 
-[![version](https://img.shields.io/badge/version-0.4.13-blue.svg)](package.json)
+[![version](https://img.shields.io/badge/version-0.5.1-blue.svg)](package.json)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![platform](https://img.shields.io/badge/platform-%40deepseek--ai%2Fdsh%200.2.2--rc.2-4b5563.svg)](docs/upgrade/0.2.2-deltas.md)
+[![platform](https://img.shields.io/badge/platform-%40deepseek--ai%2Fdsh%200.3.0--rc.2-4b5563.svg)](docs/upgrade/0.3.0-rc.2-deltas.md)
 [![vscode](https://img.shields.io/badge/VS%20Code-%E2%89%A51.105-007ACC.svg)](https://code.visualstudio.com/)
 
-在 VS Code 侧边栏里运行完整的 DeepSeek Harness（DSH）：对话、子代理、内置生态插件、SSH、三层记忆、上下文压缩、Git 管理、元素批注与插件管理，开箱即用。扩展自带运行时、网页前端和插件，用户机器不需要额外安装 Node.js、npm、pnpm 或 Python。
+在 VS Code 侧边栏里运行完整的 DeepSeek Harness（DSH）：对话、子代理、内置生态插件、SSH、三层记忆、上下文压缩、Git 管理、元素批注、过程播报与插件管理，开箱即用。扩展自带运行时、网页前端和插件，用户机器不需要额外安装 Node.js、npm、pnpm 或 Python。
 
-当前构建面向 **Windows x64**，平台版本为 `@deepseek-ai/dsh@0.2.2-rc.2`。
+当前构建面向 **Windows x64**，平台版本为 `@deepseek-ai/dsh@0.3.0-rc.2`（与 DSH NEXT 2.0.28-next 内置底座一致）。
 
 ## 恢复机制截图
 
@@ -23,6 +23,7 @@
 - **崩溃恢复与本地服务自检（0.4.9 / 0.4.10）**：启动成功后保存健康配置快照；启动失败、插件加载失败或界面超时未就绪时打开恢复视图，可修复被改坏的随附插件、恢复最近健康配置、检查本地代理服务。
 - **端口冲突自愈**：`dsh.port` 默认从 `37750` 开始；代理端口与 `dsh-annotate` 的 8 个预览端口组成一个 9 端口块，整块被占用时自动切换到下一空闲块。
 - **dsh-annotate 元素批注**：右侧栏 Annotations 页签（`Ctrl+Shift+B`），支持本地开发服务器与工作区内的 HTML 文件（包括嵌套子目录）；在 `dsh-better-sidebar` 中打开 HTML 文件时，可直接点击标签栏的「页面批注」，或从 Annotations 的「侧边栏中打开的 HTML」入口进入。点击页面元素写批注、发送到输入框；自带 loopback 预览代理与 iframe 遮罩。
+- **过程播报（0.5.1）**：内置 `dsh-plugin-progress-narration@0.2.12`，在对话输入框右侧提供气泡按钮，可切换「克制 / 标准 / 话多」三档说话密度，让模型干活时定期用一两句正文播报进度；可关闭；仅对主代理生效，不干扰子代理。
 - **内置浏览器页签（0.4.13）**：扩展默认启用平台 `ui-sidebar-browser`，右侧栏可以浏览 HTTP(S) 与 loopback 页面（Web profile 使用 sandbox iframe；拒绝嵌入的站点需改用外部浏览器；VS Code Webview 内访问本地端口仍受扩展声明的端口映射限制）。
 - **数据与扩展隔离**：会话、设置、记忆与插件数据默认位于 VS Code 的 `globalStorage` 下的独立 DSH_HOME，升级或卸载扩展不会丢失会话；可用 `dsh.dshHome` 指向已有 DSH_HOME。
 
@@ -32,18 +33,19 @@
 
 | 插件 | 版本 | 说明 |
 | --- | --- | --- |
-| `dsh-client-auto-continue` | 0.19.0 | 请求被网络错误等非人为原因中断时自动续写 |
-| `dsh-rewind-plugin` | 0.22.1 | 对话回退/撤销（`/undo`、消息行与头部回退按钮、fork 会话、影子 Git 文件恢复） |
-| `billion-context` | 0.1.214 | 上下文压缩引擎；替代已移除的 `dsh-live-compact`，自带嵌套 `node_modules` |
-| `dsh-mnemon` | 0.5.45 | 三层记忆（Runtime / Documents / Memory Spaces），含随附的 source / strategy / provider 兄弟包与本地 Mnemon 二进制 |
-| `@linxin666/dsh-ssh` | 0.4.18 | SSH 远程：模型工具、设置页主机配置、Web 终端 / SFTP；仅出站连接 |
-| `@duke-dsh-plugins/dsh-git-manager` | 1.7.0 | Git 工作区管理：status/diff、分支、提交历史、worktree 等 |
+| `dsh-client-auto-continue` | 0.24.0 | 请求被网络错误等非人为原因中断时自动续写 |
+| `dsh-rewind-plugin` | 0.28.1 | 对话回退/撤销（`/undo`、消息行与头部回退按钮、fork 会话、影子 Git 文件恢复） |
+| `billion-context` | 0.1.219 | 上下文压缩引擎；替代已移除的 `dsh-live-compact`，自带嵌套 `node_modules` |
+| `dsh-mnemon` | 0.5.71 | 三层记忆（Runtime / Documents / Memory Spaces），含随附的 source / strategy / provider 兄弟包与本地 Mnemon 二进制（0.2.15） |
+| `@linxin666/dsh-ssh` | 0.4.27 | SSH 远程：模型工具、设置页主机配置、Web 终端 / SFTP；仅出站连接（0.4.28+ 需要 DSH ≥0.3.0-rc.3，本版固定在兼容的 0.4.27） |
+| `@duke-dsh-plugins/dsh-git-manager` | 1.7.2 | Git 工作区管理：status/diff、分支、提交历史、worktree 等 |
 | `dsh-archify` | 0.1.0 | 架构图 / 流程图 / 时序图等 Skill |
-| `dsh-better-sidebar` | 0.32.1 | 右侧栏工作台：文件、CodeMirror 编辑器、真实终端、Git、子代理与后台任务页。**浏览器页签由平台的 `ui-sidebar-browser` 提供，0.4.13 起由扩展覆盖层在 web profile 中启用** |
+| `dsh-better-sidebar` | 0.35.1 | 右侧栏工作台：文件、CodeMirror 编辑器、真实终端、Git、子代理与后台任务页。**浏览器页签由平台的 `ui-sidebar-browser` 提供，0.4.13 起由扩展覆盖层在 web profile 中启用** |
 | `dsh-annotate` | 0.1.15 | 页面元素批注：本地 dev server 与工作区 HTML 文件预览、点击元素写批注、发送到输入框；与 better-sidebar 的 HTML 标签页打通（「页面批注」入口），支持嵌套静态页与 Windows 路径；预览服务使用固定端口池 |
+| `dsh-plugin-progress-narration` | 0.2.12 | 过程播报：输入框右侧气泡按钮、三档说话密度与系统提示注入；本地适配 DSH 0.3 主代理识别（`session.header.origin`）、Schemastery 定位与插件头部注释 |
 | `@mlgbnb/dsh-archive-manager` | 1.0.10 | 归档任务列表 / 恢复 / 删除 |
 | `dsh-zh-kit` | 0.1.2 | 中文界面与中文输入体验 |
-| `_hostdeps/` | — | 各插件共享的宿主依赖（ssh2、ws、zod、node-pty、schemastery 等），移植时扁平化进 profile 的 `node_modules` |
+| `_hostdeps/` | — | 各插件共享的宿主依赖（ssh2、ws、zod、yaml、@xterm、@napi-rs/keyring、node-pty、schemastery 等），移植时扁平化进 profile 的 `node_modules` |
 
 > `dsh-mnemon` 的 provider / source / strategy 成员包以兄弟包形式放在 `plugins/bundled/`，由各自 bundle 的 cordis patch 认领，不在 `BUNDLED_PLUGINS` 主列表中。
 
@@ -162,7 +164,7 @@ node .smoke/readme-recovery-shot.cjs
 ### 环境要求
 
 - 日常打包 VSIX：Git、Python 3；打包直接使用仓库已提交的 `vendor/` 与 `plugins/bundled/`，不需要 Node.js / npm。
-- 升级平台或运行冒烟测试：Node.js ≥ 24.9、npm。
+- 升级平台、重建 vendor 或运行冒烟测试：Node.js ≥ 24.22.3（或 ≥26.13.1，平台 `engines.node` 要求）、npm；本地 24.14.0 等更低版本不能用来安装 staging 或启动宿主测试，VS Code 自带的 Electron Node（当前 24.22.3）满足运行时要求。
 - 当前构建目标为 Windows x64。
 
 ### 仓库结构
@@ -174,7 +176,9 @@ dsh-vscode/
 ├── vendor/                   # DSH 平台闭包（已提交，打包时整体打入）
 ├── docs/
 │   ├── images/recovery-view.png
-│   └── upgrade/0.2.2-deltas.md
+│   └── upgrade/
+│       ├── 0.2.2-deltas.md
+│       └── 0.3.0-rc.2-deltas.md
 ├── media/                    # 扩展与活动栏图标（DSH 官方鲸鱼图标）
 ├── .smoke/                   # 打包、平台补丁库、截图脚本与测试
 ├── package.json
@@ -187,7 +191,7 @@ dsh-vscode/
 python .smoke/pack.py
 ```
 
-`pack.py` 在打包前会执行 `platform-patches.py verify`（平台补丁缺失/漂移则拒绝打包），并将平台中非 Windows 的 wasm 回退包（`libreoffice-kit-wasm`、`sharp-wasm32`）裁剪掉。当前产物约 **413 MB**（约 87,000 个文件），包含 README、恢复视图截图、`vendor/` 与 `plugins/bundled/`。打包后可用：
+`pack.py` 在打包前会执行 `platform-patches.py verify`（平台补丁缺失/漂移则拒绝打包），并将平台中非 Windows 的 wasm 回退包（`libreoffice-kit-wasm`、`sharp-wasm32`）裁剪掉。当前产物约 **285 MB**（约 35,000 个文件），包含 README、恢复视图截图、`vendor/` 与 `plugins/bundled/`。打包后可用：
 
 ```bash
 node .smoke/installed-boot.mjs --vsix=dsh-vscode.vsix
@@ -209,18 +213,19 @@ npm install --no-audit --no-fund
 # 4. 冒烟：plugin-compat → platform-api-scan → boot-test → extension-proxy-test
 ```
 
-平台 0.2.2 的破坏性变更、逐项证据与补丁裁决见 [`docs/upgrade/0.2.2-deltas.md`](docs/upgrade/0.2.2-deltas.md) 与 [`.smoke/platform-patches/NOTES-0.2.2.md`](.smoke/platform-patches/NOTES-0.2.2.md)。
+平台 0.3.0-rc.2 的破坏性变更、扩展适配与补丁裁决见 [`docs/upgrade/0.3.0-rc.2-deltas.md`](docs/upgrade/0.3.0-rc.2-deltas.md) 与 [`.smoke/platform-patches/NOTES-0.3.0-rc.2.md`](.smoke/platform-patches/NOTES-0.3.0-rc.2.md)；上一次平台升级的记录仍保存在 [`docs/upgrade/0.2.2-deltas.md`](docs/upgrade/0.2.2-deltas.md) 与 `.smoke/platform-patches/NOTES-0.2.2.md`。
 
 ## 测试与校验
 
 | 脚本 | 作用 |
 | --- | --- |
-| `.smoke/platform-patches.py` | 校验 / 应用 `.smoke/platform-patches/` 中的 10 个平台补丁文件；打包前自动运行 `verify` |
+| `.smoke/platform-patches.py` | 校验 / 应用 `.smoke/platform-patches/` 中的 11 个平台补丁文件；打包前自动运行 `verify` |
 | `.smoke/platform-api-scan.mjs` | 扫描内置插件对平台 `@deepseek-ai/*` 的具名 import，确认 vendor 仍导出；升级平台后先跑它 |
 | `.smoke/plugin-compat.mjs` | 复刻平台兼容性闸门（`engines.dsh` / peer 范围），检查每个随附插件与平台 peer |
 | `.smoke/selfcontained-plugins.mjs` | 校验 `plugins/bundled` 与 `BUNDLED_PLUGINS` 一致、被 patch 认领的兄弟包存在、`_hostdeps` 为真包、声明的图标文件存在 |
 | `.smoke/bundled-patches.mjs` | 守护对内置插件的本地补丁：zh-kit 的 session source、rewind/compaction、auto-continue、dsh-annotate 预览端口池与 better-sidebar 标签页集成等 |
 | `.smoke/annotate-html-test.cjs` | 验证 dsh-annotate 与 better-sidebar 的 HTML 集成：路径/Windows `file:` URL 转换、嵌套静态页扫描与 tab action 补丁 |
+| `.smoke/progress-narration-test.cjs` | 验证过程播报插件的宿主逻辑（三档密度/别名、静默步数阈值、主代理与子代理范围、Schemastery 配置、动态模式）与客户端渲染（输入框入口、浮层、指针拖动/取消/点击提交） |
 | `.smoke/check-hostdeps.py` | 检查随附插件宿主依赖能否从 `_hostdeps` / vendor / 嵌套依赖 / 兄弟包解析 |
 | `.smoke/boot-test.mjs` | 用临时 `DSH_HOME` 启动真实宿主，断言首页、客户端插件 URL、预设名单与退役预设清理；`--electron` 使用 VS Code 的 `Code.exe` |
 | `.smoke/ui-boot-test.mjs` | 用 VS Code 运行时 + headless Edge/Chrome 对 VSIX 或源码树做真实浏览器验收（已安装插件开关/卸载控件、页面渲染、0 个 console error、跳过条目检查） |
@@ -232,7 +237,7 @@ npm install --no-audit --no-fund
 | `.smoke/service-recovery-test.cjs` | 验证代理端口块避让、`EADDRINUSE` 明确拒绝、代理 `/` 健康探测、恢复命令贡献声明 |
 | `.smoke/plugin-repair-test.cjs` | 在临时 profile 移植真实插件并篡改目标 `package.json`，验证目标摘要失配触发重新复制、`forceRepairBundledPlugins` 尊重总开关与安装状态 |
 | `.smoke/legacy-cleanup-test.cjs` | 复现各类升级残留，验证旧插件/旧预设清理且会话、记忆、用户数据与在用插件状态不变 |
-| `.smoke/profile-overlay-test.mjs` | 验证目录选择器 overlay、`--patch` 合成顺序、不修改用户自己的 `cordis.patch.yml` |
+| `.smoke/profile-overlay-test.mjs` | 验证 web profile 覆盖层（启用 `ui-sidebar-browser`、不再固定目录选择器）、`--patch` 合成顺序、`--dump-config` 合成结果，且不修改用户自己的 `cordis.patch.yml` |
 | `.smoke/readme-recovery-shot.cjs` | 用真实 `shellHtml()` + headless 浏览器重新生成 README 的恢复视图截图 |
 
 ## 常见问题
@@ -264,7 +269,7 @@ npm install --no-audit --no-fund
 **问：升级扩展会丢会话或配置吗？数据存在哪里？**
 答：不会。会话、设置、记忆与插件数据在 `dsh.dshHome` 指定的 DSH_HOME（默认 `globalStorage/li554.dsh-vscode/dsh-home`）中，与扩展安装目录无关。升级后旧 profile 中已退役的内置插件会按 `RETIRED_PLUGINS` 自动清理，但会话、记忆与你自己的快照/状态目录不会被该清理逻辑删除。
 
-**问：为什么 VSIX 约 413 MB？**
+**问：为什么 VSIX 约 285 MB？**
 答：平台闭包包含完整运行时、网页前端、Office 套件等依赖。`pack.py` 已剔除非 Windows 的 wasm 回退包（约省 75 MB），其余以体积换取零依赖、开箱即用。
 
 **问：如何清理某个插件的旧副本或旧预设？**
@@ -272,10 +277,12 @@ npm install --no-audit --no-fund
 
 ## 版本变更摘要
 
-更早的 explore/平台升级细节保存在 git 历史、[`docs/upgrade/0.2.2-deltas.md`](docs/upgrade/0.2.2-deltas.md) 与 `.smoke/platform-patches/NOTES-0.2.2.md`；这里是 0.4.x 的关键变更：
+更早的 explore/平台升级细节保存在 git 历史、[`docs/upgrade/0.2.2-deltas.md`](docs/upgrade/0.2.2-deltas.md) 与 `.smoke/platform-patches/NOTES-0.2.2.md`；0.5.0 的平台升级见 [`docs/upgrade/0.3.0-rc.2-deltas.md`](docs/upgrade/0.3.0-rc.2-deltas.md)；这里是 0.4.x / 0.5.x 的关键变更：
 
 | 版本 | 变更 |
 | --- | --- |
+| **0.5.1** | 内置 `dsh-plugin-progress-narration@0.2.12`（过程播报）：输入框右侧气泡按钮、克制/标准/话多三档密度与系统提示注入；适配 DSH 0.3 主代理识别、Schemastery 定位与头部注释；新增宿主/客户端单元测试与已安装插件页 UI 断言 |
+| **0.5.0** | 平台底座升级到 `@deepseek-ai/dsh@0.3.0-rc.2`（与 DSH NEXT 2.0.28-next 相同）；随附插件升级到面向 0.3.0-rc.2 的最新兼容版本；移除 0.3 已不兼容的旧目录选择器 overlay 固定规则，改用平台补丁在嵌入式运行时选择 browse；11 个平台补丁重新移植；做 0.3 客户端/会话/React 19 适配 |
 | **0.4.13** | 默认启用平台内置右侧栏浏览器页签（`ui-sidebar-browser`，通过 `--patch` 覆盖层设置 `disabled: false`） |
 | **0.4.12** | better-sidebar 的 HTML 标签页新增「页面批注」入口（向插件扩展提供 cwd 与绝对路径）；dsh-annotate 可读取当前侧边栏 HTML、扫描嵌套静态页面并修复 Windows `file://` 路径，优先打开当前侧边栏页面而不是自动跳到无关的本地服务 |
 | **0.4.11** | 扩展列表图标与活动栏图标统一为 DSH 官方鲸鱼图标（取自所含 `@deepseek-ai/dsh-web-frontend@0.2.2-rc.2` 的 `icon-512.png` 与 `favicon.svg`，MIT；活动栏 `media/dsh.svg` 改为 `currentColor` 单色版）；无功能变更 |
@@ -295,6 +302,7 @@ npm install --no-audit --no-fund
 - [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) — 上游网页宿主
 - [linxin666/dsh-web](https://github.com/zhu1090093659/dsh-web) — SSH 插件与插件生态
 - [dsh-annotate](https://github.com/alaliqing/dsh-annotate) — 元素批注插件
+- [jevonhou/dsh-progress-narration](https://github.com/jevonhou/dsh-progress-narration) — 过程播报插件
 - [ranxianglei/billion-context](https://github.com/ranxianglei/billion-context) — 上下文压缩引擎
 - 以及其他随附插件作者
 

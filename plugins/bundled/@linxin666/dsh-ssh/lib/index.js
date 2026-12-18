@@ -1,87 +1,149 @@
 import z from "@deepseek-ai/schemastery";
-import { closeSync, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { Client } from "ssh2";
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { isAbsolute as isAbsolute$1, join as join$1 } from "node:path/posix";
+import { Entry } from "@napi-rs/keyring";
 import { spawn } from "node:child_process";
 import { Duplex } from "node:stream";
 import { createServer } from "node:net";
 import { unlink } from "node:fs/promises";
-import { randomBytes } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 //#region src/dsh-home.ts
-/**
-* DSH_HOME resolution shared by the plugin family's Host halves: the
-* environment override wins, the platform home fallback follows. Mirrors
-* what dsh-pet and dsh-liangshen each used to implement locally.
-*/
-/** Expand a leading ~ (or ~user) in a path, platform-style. */
+/** Resolves DSH_HOME and DSH_AGENTS_HOME from non-blank environment overrides, then platform home fallbacks matching @deepseek-ai/dsh-home-paths. */
 function expandHome$1(path, home = homedir()) {
 	const j = home.startsWith("/") ? join$1 : join;
 	if (path === "~") return home;
 	if (path.startsWith("~/") || path.startsWith("~\\")) return j(home, path.slice(2));
 	return path;
 }
-/**
-* Resolve the DSH home directory.
-* @param env - process environment to read DSH_HOME from.
-* @param home - platform home directory fallback (test seam).
-* @returns the absolute DSH home path.
-*/
-function resolveDshHome(env = process.env, home = homedir()) {
+function resolveUserRoot(envValue, defaultDirName, home) {
 	const isPosix = home.startsWith("/");
 	const j = isPosix ? join$1 : join;
 	const isAbs = isPosix ? isAbsolute$1 : isAbsolute;
-	const raw = env.DSH_HOME;
-	if (raw !== void 0 && raw.trim() !== "") {
-		const expanded = expandHome$1(raw.trim(), home);
+	if (envValue !== void 0 && envValue.trim() !== "") {
+		const expanded = expandHome$1(envValue.trim(), home);
 		return isAbs(expanded) ? expanded : j(process.cwd(), expanded);
 	}
-	return j(home, ".dsh");
+	return j(home, defaultDirName);
 }
-/** Resolve the DSH home directory from the live environment. */
+function resolveDshHome(env = process.env, home = homedir()) {
+	return resolveUserRoot(env.DSH_HOME, ".dsh", home);
+}
 function dshHome() {
 	return resolveDshHome();
 }
 //#endregion
+//#region src/secret-vault.ts
+const KEYRING_SERVICE = "dsh-ssh";
+const KEYRING_ACCOUNT = "master-key-v1";
+const KEY_BYTES = 32;
+const IV_BYTES = 12;
+const TAG_BYTES = 16;
+function isSecretEnvelope(value) {
+	if (typeof value !== "object" || value === null) return false;
+	const envelope = value;
+	return envelope.version === 1 && envelope.algorithm === "aes-256-gcm" && typeof envelope.iv === "string" && typeof envelope.tag === "string" && typeof envelope.ciphertext === "string";
+}
+function systemSecretKeyStore() {
+	let entry;
+	const open = () => {
+		entry ??= new Entry(KEYRING_SERVICE, KEYRING_ACCOUNT, process.platform === "linux" ? { linux: { store: "secret-service" } } : void 0);
+		return entry;
+	};
+	return {
+		read: () => open().getPassword(),
+		write: (value) => {
+			open().setPassword(value);
+		}
+	};
+}
+function keyringFailure(action, error, platform = process.platform) {
+	const message = error instanceof Error ? error.message : String(error);
+	return /* @__PURE__ */ new Error(`system keychain ${action} failed: ${message}${platform === "linux" ? "; dsh-ssh needs the Linux Secret Service for stored credentials (host metadata remains readable)" : ""}`);
+}
+var KeyringSecretVault = class {
+	store;
+	key;
+	constructor(store = systemSecretKeyStore()) {
+		this.store = store;
+	}
+	encrypt(value, context) {
+		const iv = randomBytes(IV_BYTES);
+		const cipher = createCipheriv("aes-256-gcm", this.masterKey(true), iv);
+		cipher.setAAD(Buffer.from(context, "utf8"));
+		const ciphertext = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+		return {
+			version: 1,
+			algorithm: "aes-256-gcm",
+			iv: iv.toString("base64"),
+			tag: cipher.getAuthTag().toString("base64"),
+			ciphertext: ciphertext.toString("base64")
+		};
+	}
+	decrypt(envelope, context) {
+		const iv = Buffer.from(envelope.iv, "base64");
+		const tag = Buffer.from(envelope.tag, "base64");
+		if (iv.length !== IV_BYTES || tag.length !== TAG_BYTES) throw new Error("stored SSH secret envelope is invalid");
+		try {
+			const decipher = createDecipheriv("aes-256-gcm", this.masterKey(false), iv);
+			decipher.setAAD(Buffer.from(context, "utf8"));
+			decipher.setAuthTag(tag);
+			return Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, "base64")), decipher.final()]).toString("utf8");
+		} catch (error) {
+			if (error instanceof Error && error.message.startsWith("system keychain")) throw error;
+			throw new Error("stored SSH secret cannot be decrypted; re-enter it or restore the system keychain master key", { cause: error });
+		}
+	}
+	masterKey(create) {
+		if (this.key !== void 0) return this.key;
+		let encoded;
+		try {
+			encoded = this.store.read();
+		} catch (error) {
+			throw keyringFailure("read", error);
+		}
+		if (encoded === null) {
+			if (!create) throw new Error("system keychain has no dsh-ssh master key; stored SSH secrets cannot be decrypted");
+			const created = randomBytes(KEY_BYTES);
+			try {
+				this.store.write(created.toString("base64"));
+			} catch (error) {
+				throw keyringFailure("write", error);
+			}
+			this.key = created;
+			return created;
+		}
+		const decoded = Buffer.from(encoded, "base64");
+		if (decoded.length !== KEY_BYTES || decoded.toString("base64") !== encoded) throw new Error("system keychain contains an invalid dsh-ssh master key");
+		this.key = decoded;
+		return decoded;
+	}
+};
+//#endregion
 //#region src/ssh-config.ts
 /**
-* Minimal `~/.ssh/config` reader for the one-shot host import: Host blocks with
-* `Include` expansion and explicit skip reasons. Values stay raw strings; the
-* store maps them onto a HostPayload.
-*
-* Deliberate simplifications (documented in the package README):
-*   - `Match` blocks are skipped — their options are conditional and must never
-*     merge into the Host block above them.
-*   - A multi-pattern `Host a b` line only exposes its first pattern.
-*   - Include pathnames accept `~`, globs, and several whitespace-separated
-*     pathnames, but not environment variables, `%` tokens, or quoting.
-*   - Relative Include pathnames resolve against the directory of the config
-*     file the import started from (OpenSSH: `~/.ssh` for a user config).
-*   - A file that already contributed lines is never read twice, which doubles
-*     as the Include cycle guard.
+* Minimal importer: expand Include, skip Match, use the first Host pattern,
+* support `~` and segment globs, resolve relative includes against the root
+* config directory, and never read one file twice.
 */
-/** Include recursion guard: a cycle or a runaway chain stops here. */
+/** Bound Include recursion so cycles and runaway chains stop. */
 const MAX_INCLUDE_DEPTH = 16;
-/** The only line shape ssh_config knows: `Keyword value...` (case-insensitive). */
 const LINE_RE = /^([A-Za-z0-9_-]+)\s+(.+)$/;
-/** Expand a leading `~` the way OpenSSH does for user configuration files. */
 function expandTilde(path) {
 	if (path === "~") return homedir();
 	if (path.startsWith("~/")) return join(homedir(), path.slice(2));
 	return path;
 }
-/** Turn one glob segment into a matcher (`*` and `?` only). */
 function segmentMatcher(segment) {
 	const escaped = segment.replace(/[.+^${}()|[\]\\]/g, "\\$&");
 	return new RegExp("^" + escaped.replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
 }
-/**
-* Expand a segment list against the filesystem. Wildcards match whole segments
-* only; matches are sorted so a glob import stays deterministic.
-*/
+/** Match whole path segments and sort results so glob imports stay deterministic. */
 function globSegments(prefix, segments) {
 	const [head, ...rest] = segments;
 	if (head === void 0) return [prefix];
@@ -95,7 +157,7 @@ function globSegments(prefix, segments) {
 	const matcher = segmentMatcher(head);
 	return names.filter((name) => matcher.test(name)).sort().flatMap((name) => globSegments(join(prefix, name), rest));
 }
-/** Resolve one Include pathname into the existing regular files it names. */
+/** Resolve one Include pathname to the existing regular files it names. */
 function resolveInclude(spec, baseDir) {
 	const expanded = expandTilde(spec);
 	const full = isAbsolute(expanded) ? expanded : join(baseDir, expanded);
@@ -110,7 +172,6 @@ function resolveInclude(spec, baseDir) {
 		}
 	});
 }
-/** Read one file into lines, splicing every `Include` in place. */
 function readLines(file, baseDir, visited, depth) {
 	if (depth > MAX_INCLUDE_DEPTH) return [];
 	let key;
@@ -138,10 +199,6 @@ function readLines(file, baseDir, visited, depth) {
 	}
 	return out;
 }
-/**
-* Parse one ssh_config file (Include expanded) into Host blocks plus the
-* `Match` blocks that were deliberately skipped.
-*/
 function readSshConfigBlocks(configPath) {
 	const blocks = [];
 	const skipped = [];
@@ -177,37 +234,49 @@ function readSshConfigBlocks(configPath) {
 }
 //#endregion
 //#region src/store.ts
-/**
-* Host config store: one JSON file (`$DSH_HOME/dsh-ssh.json`, defaulting
-* to `~/.dsh`) holding every
-* SSH host entry, written atomically (tmp + rename). Also parses the user's
-* standard `~/.ssh/config` for one-shot import. Secrets (passwords,
-* passphrases) live in this user-owned file in plaintext — same trust model
-* as ssh-skill's annotated ssh-config comments; document it, never log it.
-*/
-/** File format version. */
-const FORMAT_VERSION = 1;
-/** Store file location: $DSH_HOME/dsh-ssh.json (defaults to ~/.dsh). */
+/** Atomically persist host entries in `$DSH_HOME/dsh-ssh.json` with every secret encrypted by the system-keychain vault. */
+const FORMAT_VERSION = 2;
+const MAX_PRIVATE_KEY_BYTES = 48 * 1024;
 function storePath() {
 	return join(dshHome(), "dsh-ssh.json");
 }
-/** The user's standard OpenSSH config path. */
 function sshConfigPath() {
 	return join(homedir(), ".ssh", "config");
 }
-/** Validate the wire shape of a host payload; returns a message or undefined. */
+function validateAuth(auth) {
+	if (typeof auth !== "object" || auth === null) return "auth must be an object";
+	const a = auth;
+	if (a.kind !== "key" && a.kind !== "password" && a.kind !== "agent") return "auth.kind must be key, password or agent";
+	if (a.kind === "key") {
+		const hasPath = typeof a.keyPath === "string" && a.keyPath.trim() !== "";
+		const hasPrivateKey = typeof a.privateKey === "string" && a.privateKey.trim() !== "";
+		if (!hasPath && !hasPrivateKey) return "auth.keyPath or auth.privateKey is required for key auth";
+		if (a.keyPath !== void 0 && typeof a.keyPath !== "string") return "auth.keyPath must be a string when provided";
+		if (a.privateKey !== void 0 && (typeof a.privateKey !== "string" || privateKeyError(a.privateKey) !== void 0)) return "auth.privateKey must be a PEM or OpenSSH private key under 48 KiB";
+		if (a.passphrase !== void 0 && typeof a.passphrase !== "string") return "auth.passphrase must be a string when provided";
+	}
+	if (a.kind === "password" && a.password !== void 0 && typeof a.password !== "string") return "auth.password must be a string when provided";
+	if (a.kind === "agent" && a.agentPath !== void 0 && typeof a.agentPath !== "string") return "auth.agentPath must be a string when provided";
+}
+const UNSAFE_SHELL_PUNCT_RE = /[`$;|&<>()'"\\]/;
+function hasUnsafeShellChar(value) {
+	if (UNSAFE_SHELL_PUNCT_RE.test(value)) return true;
+	for (let i = 0; i < value.length; i += 1) {
+		const code = value.charCodeAt(i);
+		if (code <= 32 || code === 127) return true;
+	}
+	return false;
+}
 function validateHostPayload(payload) {
 	if (typeof payload !== "object" || payload === null) return "body must be a JSON object";
 	const p = payload;
 	if (typeof p.host !== "string" || p.host.trim() === "") return "host is required";
 	if (typeof p.user !== "string" || p.user.trim() === "") return "user is required";
-	const auth = p.auth;
-	if (auth !== void 0) {
-		if (typeof auth !== "object" || auth === null) return "auth must be an object";
-		if (auth.kind !== "key" && auth.kind !== "password" && auth.kind !== "agent") return "auth.kind must be key, password or agent";
-		if (auth.kind === "key" && (typeof auth.keyPath !== "string" || auth.keyPath.trim() === "")) return "auth.keyPath is required for key auth";
-		if (auth.kind === "password" && auth.password !== void 0 && typeof auth.password !== "string") return "auth.password must be a string when provided";
-		if (auth.kind === "agent" && auth.agentPath !== void 0 && typeof auth.agentPath !== "string") return "auth.agentPath must be a string when provided";
+	if (hasUnsafeShellChar(p.host.trim())) return "host contains disallowed whitespace or shell characters";
+	if (hasUnsafeShellChar(p.user.trim())) return "user contains disallowed whitespace or shell characters";
+	if (p.auth !== void 0) {
+		const authError = validateAuth(p.auth);
+		if (authError !== void 0) return authError;
 	}
 	if (p.port !== void 0 && (typeof p.port !== "number" || !Number.isInteger(p.port) || p.port < 1 || p.port > 65535)) return "port must be an integer in 1..65535";
 	if (p.proxyJump !== void 0 && (!Array.isArray(p.proxyJump) || p.proxyJump.some((x) => typeof x !== "string" || x === ""))) return "proxyJump must be an array of alias strings";
@@ -218,40 +287,88 @@ function validateHostPayload(payload) {
 	if (p.tags !== void 0 && (!Array.isArray(p.tags) || p.tags.some((x) => typeof x !== "string"))) return "tags must be an array of strings";
 	if (p.forwardAgent !== void 0 && typeof p.forwardAgent !== "boolean") return "forwardAgent must be a boolean";
 }
-/** Alias grammar: letters/digits plus dots, hyphens, underscores (IP/domain aliases included). */
+function buildValidatedHostEntry(payload, now) {
+	const alias = payload.alias?.trim();
+	if (!alias) throw new Error("alias is required");
+	const aliasError = validateAlias(alias);
+	if (aliasError !== void 0) throw new Error(aliasError);
+	const bodyError = validateHostPayload(payload);
+	if (bodyError !== void 0) throw new Error(bodyError);
+	if (payload.auth === void 0) throw new Error("auth is required");
+	return {
+		alias,
+		host: payload.host.trim(),
+		port: payload.port ?? 22,
+		user: payload.user.trim(),
+		auth: {
+			kind: payload.auth.kind,
+			keyPath: payload.auth.kind === "key" ? expandHome(payload.auth.keyPath?.trim() ?? "") || void 0 : void 0,
+			passphrase: payload.auth.kind === "key" ? payload.auth.passphrase || void 0 : void 0,
+			password: payload.auth.kind === "password" ? payload.auth.password : void 0,
+			privateKey: payload.auth.kind === "key" ? normalizePrivateKey(payload.auth.privateKey) : void 0,
+			managedKeyId: payload.auth.kind === "key" ? payload.auth.managedKeyId : void 0,
+			agentPath: payload.auth.kind === "agent" ? normalizeAgentPath(payload.auth.agentPath) : void 0
+		},
+		proxyJump: [...payload.proxyJump ?? []],
+		proxyCommand: normalizeProxyCommand(payload.proxyCommand),
+		description: payload.description?.trim() || void 0,
+		environment: payload.environment?.trim() || void 0,
+		tags: [...payload.tags ?? []].map((tag) => tag.trim()).filter((tag) => tag !== ""),
+		location: payload.location?.trim() || void 0,
+		forwardAgent: payload.forwardAgent === true ? true : void 0,
+		createdAt: now,
+		updatedAt: now
+	};
+}
+/** Alias grammar accepts IP and domain-style identifiers. */
 const ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
-/** Validate an alias for creation. */
 function validateAlias(alias) {
 	if (!ALIAS_RE.test(alias)) return "alias must be letters, digits, dots, hyphens or underscores";
 }
-/**
-* The host store. Pure file I/O — no cordis dependency, unit-testable.
-*/
 var HostStore = class {
-	/** The JSON file path. */
 	path;
-	/** Optional override of the ~/.ssh/config path (tests). */
 	sshConfigOverride;
-	/**
-	* @param path - store file path (defaults to the standard location).
-	* @param sshConfigOverride - ssh config path override (tests only).
-	*/
-	constructor(path, sshConfigOverride) {
+	vault;
+	constructor(path, sshConfigOverride, vault = new KeyringSecretVault()) {
 		this.path = resolve(path ?? storePath());
 		this.sshConfigOverride = sshConfigOverride;
+		this.vault = vault;
 	}
-	/** Load all entries (empty store when the file is absent). */
-	list() {
-		return this.load().hosts;
+	list(query) {
+		const file = this.load();
+		const needle = query?.trim().toLowerCase();
+		if (needle === void 0 || needle === "") return [...file.hosts];
+		return file.hosts.filter((entry) => entry.alias.toLowerCase().includes(needle) || (entry.description ?? "").toLowerCase().includes(needle) || entry.host.toLowerCase().includes(needle) || entry.tags.some((tag) => tag.toLowerCase().includes(needle)));
 	}
-	/** Find one entry by alias. */
+	/** Secret-free host list that never opens the keychain, decrypts, or migrates the store. */
+	listSummaries(query) {
+		return this.storedHosts(query).map((entry) => this.summarize(entry));
+	}
+	/** Browser-only host list with the same keychain-free guarantee as listSummaries. */
+	listPanelSummaries(query) {
+		return this.storedHosts(query).map((entry) => this.summarizePanel(entry));
+	}
+	/** Presence check that never decrypts, so plugin activation does not depend on keychain availability. */
+	hasStoredHosts() {
+		try {
+			const parsed = JSON.parse(readFileSync(this.path, "utf8"));
+			return Array.isArray(parsed.hosts) && parsed.hosts.length > 0;
+		} catch {
+			return false;
+		}
+	}
 	find(alias) {
-		return this.list().find((entry) => entry.alias === alias);
+		return this.load().hosts.find((entry) => entry.alias === alias);
 	}
-	/** Secret-free projection for the browser and agent surfaces. */
+	/** Secret-free host lookup that never opens the keychain, decrypts, or migrates the store. */
+	findSummary(alias) {
+		const entry = this.readStored()?.hosts.find((candidate) => candidate.alias === alias);
+		return entry === void 0 ? void 0 : this.summarize(entry);
+	}
+	/** Secret-free projection for browser and agent surfaces. */
 	summarize(entry) {
 		let keyReady = true;
-		if (entry.auth.kind === "key" && entry.auth.keyPath) keyReady = existsSync(expandHome(entry.auth.keyPath));
+		if (entry.auth.kind === "key") keyReady = entry.auth.privateKey !== void 0 || entry.auth.keyPath !== void 0 && entry.auth.keyPath !== "" && existsSync(expandHome(entry.auth.keyPath));
 		else if (entry.auth.kind === "agent") keyReady = false;
 		return {
 			alias: entry.alias,
@@ -271,49 +388,31 @@ var HostStore = class {
 			updatedAt: entry.updatedAt
 		};
 	}
-	/** Create one entry. Throws on alias collision or invalid payload. */
-	create(payload) {
-		const alias = payload.alias?.trim();
-		if (!alias) throw new Error("alias is required");
-		const aliasError = validateAlias(alias);
-		if (aliasError !== void 0) throw new Error(aliasError);
-		const bodyError = validateHostPayload(payload);
-		if (bodyError !== void 0) throw new Error(bodyError);
-		if (payload.auth === void 0) throw new Error("auth is required");
-		const file = this.load();
-		if (file.hosts.some((entry) => entry.alias === alias)) throw new Error(`alias '${alias}' already exists`);
-		const now = Date.now();
-		const entry = {
-			alias,
-			host: payload.host.trim(),
-			port: payload.port ?? 22,
-			user: payload.user.trim(),
-			auth: {
-				kind: payload.auth.kind,
-				keyPath: payload.auth.kind === "key" ? expandHome(payload.auth.keyPath?.trim() ?? "") : void 0,
-				passphrase: payload.auth.kind === "key" ? payload.auth.passphrase ?? void 0 : void 0,
-				password: payload.auth.kind === "password" ? payload.auth.password : void 0,
-				agentPath: payload.auth.kind === "agent" ? normalizeAgentPath(payload.auth.agentPath) : void 0
-			},
-			proxyJump: [...payload.proxyJump ?? []],
-			proxyCommand: normalizeProxyCommand(payload.proxyCommand),
-			description: payload.description?.trim() || void 0,
-			environment: payload.environment?.trim() || void 0,
-			tags: [...payload.tags ?? []].map((tag) => tag.trim()).filter((tag) => tag !== ""),
-			location: payload.location?.trim() || void 0,
-			forwardAgent: payload.forwardAgent === true ? true : void 0,
-			createdAt: now,
-			updatedAt: now
+	/** Browser-only projection exposing the stored key path for managed-key matching. */
+	summarizePanel(entry) {
+		return {
+			...this.summarize(entry),
+			...entry.auth.kind === "key" && entry.auth.keyPath !== void 0 && entry.auth.keyPath !== "" ? { keyPath: entry.auth.keyPath } : {},
+			...entry.auth.kind === "key" && entry.auth.managedKeyId !== void 0 ? { managedKeyId: entry.auth.managedKeyId } : {}
 		};
-		file.hosts.push(entry);
-		this.save(file);
+	}
+	create(payload) {
+		const entry = buildValidatedHostEntry(payload, Date.now());
+		const file = this.load();
+		if (file.hosts.some((existing) => existing.alias === entry.alias)) throw new Error(`alias '${entry.alias}' already exists`);
+		const nextFile = {
+			version: file.version,
+			hosts: [...file.hosts, entry],
+			...file.keys !== void 0 ? { keys: file.keys } : {}
+		};
+		this.save(nextFile);
 		return entry;
 	}
-	/** Update the fields present in `patch`; unknown aliases throw. */
 	update(alias, patch) {
 		const file = this.load();
-		const entry = file.hosts.find((candidate) => candidate.alias === alias);
-		if (entry === void 0) throw new Error(`alias '${alias}' not found`);
+		const index = file.hosts.findIndex((candidate) => candidate.alias === alias);
+		if (index < 0) throw new Error(`alias '${alias}' not found`);
+		const entry = file.hosts[index];
 		if (patch.host !== void 0 && (typeof patch.host !== "string" || patch.host.trim() === "")) throw new Error("host is required");
 		if (patch.user !== void 0 && (typeof patch.user !== "string" || patch.user.trim() === "")) throw new Error("user is required");
 		if (patch.port !== void 0 && (typeof patch.port !== "number" || !Number.isInteger(patch.port) || patch.port < 1 || patch.port > 65535)) throw new Error("port must be an integer in 1..65535");
@@ -323,54 +422,182 @@ var HostStore = class {
 		const mergedProxyCommand = patch.proxyCommand !== void 0 ? normalizeProxyCommand(patch.proxyCommand) : entry.proxyCommand;
 		if (mergedProxyCommand !== void 0 && (patch.proxyJump ?? entry.proxyJump).length > 0) throw new Error("proxyCommand and proxyJump cannot be combined — pick one transport per host");
 		if (patch.tags !== void 0 && (!Array.isArray(patch.tags) || patch.tags.some((x) => typeof x !== "string"))) throw new Error("tags must be an array of strings");
-		if (patch.host !== void 0) entry.host = patch.host.trim();
-		if (patch.port !== void 0) entry.port = patch.port;
-		if (patch.user !== void 0) entry.user = patch.user.trim();
+		if (patch.description !== void 0 && typeof patch.description !== "string") throw new Error("description must be a string when provided");
+		if (patch.environment !== void 0 && typeof patch.environment !== "string") throw new Error("environment must be a string when provided");
+		if (patch.location !== void 0 && typeof patch.location !== "string") throw new Error("location must be a string when provided");
+		if (patch.auth !== void 0) {
+			const authError = validateAuth(patch.auth);
+			if (authError !== void 0) throw new Error(authError);
+		}
+		let nextAuth = entry.auth;
 		if (patch.auth !== void 0) {
 			const auth = patch.auth;
-			if (auth.kind !== "key" && auth.kind !== "password" && auth.kind !== "agent") throw new Error("auth.kind must be key, password or agent");
-			if (auth.kind === "key" && (typeof auth.keyPath !== "string" || auth.keyPath.trim() === "")) throw new Error("auth.keyPath is required for key auth");
-			if (auth.kind === "password" && auth.password !== void 0 && typeof auth.password !== "string") throw new Error("auth.password must be a string when provided");
-			if (auth.kind === "agent" && auth.agentPath !== void 0 && typeof auth.agentPath !== "string") throw new Error("auth.agentPath must be a string when provided");
-			const keyChanged = auth.kind === "key" && auth.keyPath !== void 0 && expandHome(auth.keyPath.trim()) !== entry.auth.keyPath;
-			entry.auth = {
+			const nextKeyPath = auth.kind === "key" ? expandHome(auth.keyPath?.trim() ?? "") || void 0 : void 0;
+			const nextPrivateKey = auth.kind === "key" ? normalizePrivateKey(auth.privateKey) : void 0;
+			const keyChanged = auth.kind === "key" && (nextKeyPath !== entry.auth.keyPath || nextPrivateKey !== entry.auth.privateKey);
+			nextAuth = {
 				kind: auth.kind,
-				keyPath: auth.kind === "key" ? expandHome(auth.keyPath?.trim() ?? "") : void 0,
-				passphrase: auth.kind === "key" ? auth.passphrase !== void 0 ? auth.passphrase : keyChanged ? void 0 : entry.auth.passphrase : void 0,
+				keyPath: nextKeyPath,
+				passphrase: auth.kind === "key" ? auth.passphrase !== void 0 ? auth.passphrase || void 0 : keyChanged ? void 0 : entry.auth.passphrase : void 0,
 				password: auth.kind === "password" ? auth.password : void 0,
+				privateKey: nextPrivateKey,
+				managedKeyId: auth.kind === "key" ? auth.managedKeyId : void 0,
 				agentPath: auth.kind === "agent" ? auth.agentPath !== void 0 ? normalizeAgentPath(auth.agentPath) : entry.auth.agentPath : void 0
 			};
 		}
-		if (patch.proxyJump !== void 0) entry.proxyJump = [...patch.proxyJump];
-		if (patch.proxyCommand !== void 0) entry.proxyCommand = mergedProxyCommand;
-		if (patch.description !== void 0) entry.description = patch.description.trim() || void 0;
-		if (patch.environment !== void 0) entry.environment = patch.environment.trim() || void 0;
-		if (patch.tags !== void 0) entry.tags = [...patch.tags].map((tag) => tag.trim()).filter((tag) => tag !== "");
-		if (patch.location !== void 0) entry.location = patch.location.trim() || void 0;
-		if (patch.forwardAgent !== void 0) entry.forwardAgent = patch.forwardAgent === true ? true : void 0;
-		entry.updatedAt = Date.now();
-		this.save(file);
-		return entry;
+		const nextEntry = {
+			...entry,
+			host: patch.host !== void 0 ? patch.host.trim() : entry.host,
+			port: patch.port !== void 0 ? patch.port : entry.port,
+			user: patch.user !== void 0 ? patch.user.trim() : entry.user,
+			auth: nextAuth,
+			proxyJump: patch.proxyJump !== void 0 ? [...patch.proxyJump] : entry.proxyJump,
+			proxyCommand: patch.proxyCommand !== void 0 ? mergedProxyCommand : entry.proxyCommand,
+			description: patch.description !== void 0 ? patch.description.trim() || void 0 : entry.description,
+			environment: patch.environment !== void 0 ? patch.environment.trim() || void 0 : entry.environment,
+			tags: patch.tags !== void 0 ? [...patch.tags].map((tag) => tag.trim()).filter((tag) => tag !== "") : entry.tags,
+			location: patch.location !== void 0 ? patch.location.trim() || void 0 : entry.location,
+			forwardAgent: patch.forwardAgent !== void 0 ? patch.forwardAgent === true ? true : void 0 : entry.forwardAgent,
+			updatedAt: Date.now()
+		};
+		const nextFile = {
+			version: file.version,
+			hosts: file.hosts.map((candidate, candidateIndex) => candidateIndex === index ? nextEntry : candidate),
+			...file.keys !== void 0 ? { keys: file.keys } : {}
+		};
+		this.save(nextFile);
+		return nextEntry;
 	}
-	/** Remove one entry. */
 	delete(alias) {
 		const file = this.load();
 		const index = file.hosts.findIndex((candidate) => candidate.alias === alias);
 		if (index < 0) throw new Error(`alias '${alias}' not found`);
-		file.hosts.splice(index, 1);
-		this.save(file);
+		const nextFile = {
+			version: file.version,
+			hosts: file.hosts.filter((_, candidateIndex) => candidateIndex !== index),
+			...file.keys !== void 0 ? { keys: file.keys } : {}
+		};
+		this.save(nextFile);
+	}
+	listKeys() {
+		const file = this.readStored();
+		if (file === void 0) return [];
+		return (file.keys ?? []).map((key) => this.summarizeKey(key, file));
+	}
+	/** Register a local key path or an imported private-key body. */
+	createKey(payload) {
+		const name = requiredKeyName(payload.name);
+		const source = payload.source ?? "path";
+		if (source !== "path" && source !== "inline") throw new Error("key source must be path or inline");
+		const file = this.load();
+		const now = Date.now();
+		const entry = {
+			id: randomUUID(),
+			name,
+			source,
+			...source === "path" ? { path: requiredKeyPath(payload.path) } : { privateKey: requiredPrivateKey(payload.privateKey) },
+			passphrase: typeof payload.passphrase === "string" && payload.passphrase !== "" ? payload.passphrase : void 0,
+			note: typeof payload.note === "string" ? payload.note.trim() || void 0 : void 0,
+			createdAt: now,
+			updatedAt: now
+		};
+		const nextFile = {
+			version: file.version,
+			hosts: file.hosts,
+			keys: [...file.keys ?? [], entry]
+		};
+		this.save(nextFile);
+		return this.summarizeKey(entry, nextFile);
+	}
+	/** Omitted fields and a blank passphrase preserve stored values. */
+	updateKey(id, patch) {
+		const file = this.load();
+		const keys = file.keys ?? [];
+		const index = keys.findIndex((candidate) => candidate.id === id);
+		if (index < 0) throw new Error(`managed key '${id}' not found`);
+		const entry = keys[index];
+		const nextName = patch.name !== void 0 ? requiredKeyName(patch.name) : entry.name;
+		const nextSource = patch.source ?? entry.source;
+		if (nextSource !== "path" && nextSource !== "inline") throw new Error("key source must be path or inline");
+		const nextPath = nextSource === "path" ? patch.path !== void 0 ? requiredKeyPath(patch.path) : entry.source === "path" ? entry.path : requiredKeyPath(void 0) : void 0;
+		const nextPrivateKey = nextSource === "inline" ? patch.privateKey !== void 0 ? requiredPrivateKey(patch.privateKey) : entry.source === "inline" ? entry.privateKey : requiredPrivateKey(void 0) : void 0;
+		const nextPassphrase = patch.passphrase !== void 0 ? patch.passphrase === null || patch.passphrase === "" ? void 0 : patch.passphrase : entry.passphrase;
+		const nextNote = patch.note !== void 0 ? typeof patch.note === "string" ? patch.note.trim() || void 0 : void 0 : entry.note;
+		const nextEntry = {
+			...entry,
+			name: nextName,
+			source: nextSource,
+			path: nextPath,
+			privateKey: nextPrivateKey,
+			passphrase: nextPassphrase,
+			note: nextNote,
+			updatedAt: Date.now()
+		};
+		const nextFile = {
+			version: file.version,
+			hosts: file.hosts,
+			keys: keys.map((candidate, candidateIndex) => candidateIndex === index ? nextEntry : candidate)
+		};
+		this.save(nextFile);
+		return this.summarizeKey(nextEntry, nextFile);
+	}
+	/** Delete only the managed reference; host auth.keyPath values remain untouched. */
+	deleteKey(id) {
+		const file = this.load();
+		const keys = file.keys ?? [];
+		const index = keys.findIndex((candidate) => candidate.id === id);
+		if (index < 0) throw new Error(`managed key '${id}' not found`);
+		const nextFile = {
+			version: file.version,
+			hosts: file.hosts,
+			keys: keys.filter((_, candidateIndex) => candidateIndex !== index)
+		};
+		this.save(nextFile);
+	}
+	/** Resolve a transient managed-key selection into the host's runtime key material. */
+	resolveManagedKey(payload) {
+		if (payload.managedKeyId === void 0) return payload;
+		if (typeof payload.managedKeyId !== "string" || payload.managedKeyId === "") throw new Error("managedKeyId must be a non-empty string");
+		if (payload.auth !== void 0 && payload.auth.kind !== "key") throw new Error("managedKeyId requires key auth");
+		const key = this.load().keys?.find((candidate) => candidate.id === payload.managedKeyId);
+		if (key === void 0) throw new Error(`managed key '${payload.managedKeyId}' not found`);
+		const { managedKeyId: _managedKeyId, ...rest } = payload;
+		return {
+			...rest,
+			auth: {
+				...payload.auth,
+				kind: "key",
+				keyPath: key.source === "path" ? key.path : void 0,
+				privateKey: key.source === "inline" ? key.privateKey : void 0,
+				managedKeyId: key.id,
+				passphrase: key.passphrase ?? ""
+			}
+		};
+	}
+	summarizeKey(key, file) {
+		const resolvedPath = key.path === void 0 ? void 0 : expandHome(key.path);
+		const source = key.source ?? "path";
+		const usedBy = file.hosts.filter((host) => host.auth.kind === "key" && (host.auth.managedKeyId === key.id || resolvedPath !== void 0 && host.auth.keyPath !== void 0 && host.auth.keyPath !== "" && expandHome(host.auth.keyPath) === resolvedPath)).map((host) => host.alias);
+		return {
+			id: key.id,
+			name: key.name,
+			source,
+			...key.path !== void 0 ? { path: key.path } : {},
+			hasPrivateKey: source === "inline" && key.privateKey !== void 0,
+			hasPassphrase: key.passphrase !== void 0 && key.passphrase !== "",
+			note: key.note,
+			exists: source === "inline" ? key.privateKey !== void 0 : resolvedPath !== void 0 && existsSync(resolvedPath),
+			usedBy,
+			createdAt: key.createdAt,
+			updatedAt: key.updatedAt
+		};
 	}
 	/**
-	* Import hosts from `~/.ssh/config`: Host blocks with a single non-wildcard
-	* pattern become entries (a missing HostName falls back to the pattern
-	* itself; key auth via IdentityFile; jump hosts via ProxyJump; ProxyCommand
-	* kept verbatim). `Include` files are expanded, and `Match` blocks,
-	* wildcard patterns, and aliases that already exist are skipped with a
-	* reason instead of silently disappearing.
-	* @returns import statistics.
+	* Import single-pattern Host blocks, expanding Include and preserving
+	* ProxyCommand. Skip Match, wildcard, invalid, and existing aliases with a
+	* reason; a missing HostName falls back to the pattern.
 	*/
 	importFromSshConfig() {
-		this.skippedBlocks = [];
 		const configPath = this.sshConfigOverride ?? sshConfigPath();
 		if (!existsSync(configPath)) return {
 			parsed: 0,
@@ -379,23 +606,27 @@ var HostStore = class {
 			skippedBlocks: []
 		};
 		const { blocks, skipped } = readSshConfigBlocks(configPath);
-		this.skippedBlocks = [...skipped];
+		const skippedBlocks = [...skipped];
+		const skippedNames = new Set(skipped.map((block) => block.name));
 		const skip = (name, reason) => {
-			if (name === "") return;
-			if (this.skippedBlocks.some((block) => block.name === name)) return;
-			this.skippedBlocks.push({
+			if (name === "" || skippedNames.has(name)) return;
+			skippedNames.add(name);
+			skippedBlocks.push({
 				name,
 				reason
 			});
 		};
-		let added = 0;
+		const file = this.load();
+		const existingAliases = new Set(file.hosts.map((entry) => entry.alias));
+		const addedEntries = [];
+		const now = Date.now();
 		for (const block of blocks) {
 			const pattern = block.pattern.split(/\s+/)[0];
 			if (pattern.includes("*") || pattern.includes("?")) {
 				skip(pattern, "wildcard");
 				continue;
 			}
-			if (this.list().some((entry) => entry.alias === pattern)) {
+			if (existingAliases.has(pattern)) {
 				skip(pattern, "existing");
 				continue;
 			}
@@ -419,25 +650,29 @@ var HostStore = class {
 				forwardAgent: parseForwardAgentValue(block.props.forwardagent)
 			};
 			try {
-				this.create(payload);
-				added += 1;
+				const entry = buildValidatedHostEntry(payload, now);
+				existingAliases.add(entry.alias);
+				addedEntries.push(entry);
 			} catch {
 				skip(pattern, "invalid");
 			}
 		}
+		if (addedEntries.length > 0) {
+			const nextFile = {
+				version: file.version,
+				hosts: [...file.hosts, ...addedEntries],
+				...file.keys !== void 0 ? { keys: file.keys } : {}
+			};
+			this.save(nextFile);
+		}
 		return {
 			parsed: blocks.length,
-			added,
-			skipped: this.skippedBlocks.length,
-			skippedBlocks: [...this.skippedBlocks]
+			added: addedEntries.length,
+			skipped: skippedBlocks.length,
+			skippedBlocks
 		};
 	}
-	skippedBlocks = [];
-	/**
-	* Last parsed store keyed by file identity. list/find ride every acquire
-	* and GUI refresh; re-reading and re-parsing the whole file each call is
-	* wasted work when the file has not changed. Any save invalidates.
-	*/
+	/** Cache parsed store data by file identity; every save invalidates it. */
 	cache;
 	load() {
 		let stats;
@@ -451,42 +686,126 @@ var HostStore = class {
 			};
 		}
 		if (this.cache !== void 0 && this.cache.mtimeMs === stats.mtimeMs && this.cache.size === stats.size) return this.cache.file;
+		const parsed = this.readStored();
+		if (parsed === void 0) return {
+			version: FORMAT_VERSION,
+			hosts: []
+		};
+		const hydrated = this.hydrate(parsed);
+		if (hydrated.legacy) {
+			this.writeStored(this.dehydrate(hydrated.file));
+			this.cache = void 0;
+			return hydrated.file;
+		}
+		this.cache = {
+			mtimeMs: stats.mtimeMs,
+			size: stats.size,
+			file: hydrated.file
+		};
+		return hydrated.file;
+	}
+	readStored() {
 		try {
 			const parsed = JSON.parse(readFileSync(this.path, "utf8"));
 			if (typeof parsed !== "object" || parsed === null || !Array.isArray(parsed.hosts)) throw new Error("store file shape invalid");
-			this.cache = {
-				mtimeMs: stats.mtimeMs,
-				size: stats.size,
-				file: parsed
-			};
 			return parsed;
 		} catch {
 			this.cache = void 0;
 			try {
 				renameSync(this.path, `${this.path}.corrupt-${Date.now()}`);
 			} catch {}
-			return {
-				version: FORMAT_VERSION,
-				hosts: []
-			};
+			return;
 		}
 	}
+	storedHosts(query) {
+		const hosts = this.readStored()?.hosts ?? [];
+		const needle = query?.trim().toLowerCase();
+		if (needle === void 0 || needle === "") return [...hosts];
+		return hosts.filter((entry) => entry.alias.toLowerCase().includes(needle) || (entry.description ?? "").toLowerCase().includes(needle) || entry.host.toLowerCase().includes(needle) || entry.tags.some((tag) => tag.toLowerCase().includes(needle)));
+	}
 	save(file) {
+		this.writeStored(this.dehydrate(file));
+	}
+	hydrate(stored) {
+		const state = { legacy: false };
+		const hosts = stored.hosts.map((host) => ({
+			...host,
+			auth: {
+				...host.auth,
+				password: this.readSecret(host.auth.password, `host:${host.alias}:password`, state),
+				passphrase: this.readSecret(host.auth.passphrase, `host:${host.alias}:passphrase`, state),
+				privateKey: this.readSecret(host.auth.privateKey, `host:${host.alias}:private-key`, state)
+			}
+		}));
+		const keys = stored.keys?.map((key) => ({
+			...key,
+			source: key.source ?? "path",
+			passphrase: this.readSecret(key.passphrase, `key:${key.id}:passphrase`, state),
+			privateKey: this.readSecret(key.privateKey, `key:${key.id}:private-key`, state)
+		}));
+		return {
+			file: {
+				version: FORMAT_VERSION,
+				hosts,
+				...keys !== void 0 ? { keys } : {}
+			},
+			legacy: state.legacy
+		};
+	}
+	dehydrate(file) {
+		return {
+			version: FORMAT_VERSION,
+			hosts: file.hosts.map((host) => ({
+				...host,
+				auth: {
+					...host.auth,
+					password: this.writeSecret(host.auth.password, `host:${host.alias}:password`),
+					passphrase: this.writeSecret(host.auth.passphrase, `host:${host.alias}:passphrase`),
+					privateKey: this.writeSecret(host.auth.privateKey, `host:${host.alias}:private-key`)
+				}
+			})),
+			...file.keys !== void 0 ? { keys: file.keys.map((key) => ({
+				...key,
+				passphrase: this.writeSecret(key.passphrase, `key:${key.id}:passphrase`),
+				privateKey: this.writeSecret(key.privateKey, `key:${key.id}:private-key`)
+			})) } : {}
+		};
+	}
+	readSecret(value, context, state) {
+		if (value === void 0) return void 0;
+		if (typeof value === "string") {
+			state.legacy = true;
+			return value;
+		}
+		if (!isSecretEnvelope(value)) throw new Error("stored SSH secret envelope is invalid");
+		return this.vault.decrypt(value, context);
+	}
+	writeSecret(value, context) {
+		return value === void 0 ? void 0 : this.vault.encrypt(value, context);
+	}
+	writeStored(file) {
 		const dir = dirname(this.path);
 		if (!existsSync(dir)) mkdirSync(dir, {
 			recursive: true,
 			mode: 448
 		});
-		const tmp = this.path + ".tmp";
-		writeFileSync(tmp, JSON.stringify(file, null, 2) + "\n", {
-			encoding: "utf8",
-			mode: 384
-		});
-		renameSync(tmp, this.path);
+		const tmp = `${this.path}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+		try {
+			writeFileSync(tmp, JSON.stringify(file, null, 2) + "\n", {
+				encoding: "utf8",
+				mode: 384
+			});
+			renameSync(tmp, this.path);
+		} catch (error) {
+			try {
+				unlinkSync(tmp);
+			} catch {}
+			throw error;
+		}
 		this.cache = void 0;
 	}
 };
-/** Normalize an agent endpoint for storage: trim, expand `~`, and resolve the SSH_AUTH_SOCK token. */
+/** Trim an agent path, expand `~`, and resolve the SSH_AUTH_SOCK token. */
 function normalizeAgentPath(agentPath) {
 	const trimmed = agentPath?.trim();
 	if (trimmed === void 0 || trimmed === "") return void 0;
@@ -496,10 +815,7 @@ function normalizeAgentPath(agentPath) {
 	}
 	return expandHome(trimmed);
 }
-/**
-* Normalize a ProxyCommand for storage: trim, and treat an empty value or
-* OpenSSH's `none` keyword as "no proxy command" (an explicit clear).
-*/
+/** Trim ProxyCommand and treat empty or OpenSSH `none` as an explicit clear. */
 function normalizeProxyCommand(raw) {
 	const trimmed = raw?.trim();
 	if (trimmed === void 0 || trimmed === "") return void 0;
@@ -507,16 +823,39 @@ function normalizeProxyCommand(raw) {
 	return trimmed;
 }
 /**
-* Read an ssh_config `ForwardAgent` value into the stored boolean flag. Only
-* an explicit yes/true/on enables forwarding; an absent value, no/false/off,
-* and anything unrecognized leave it off instead of failing the import — an
-* unknown keyword must never cost the user the whole Host block.
+* Enable forwarding only for explicit yes/true/on. Unknown values leave it
+* off without discarding the Host block.
 */
 function parseForwardAgentValue(raw) {
 	const value = raw?.trim().toLowerCase();
 	return value === "yes" || value === "true" || value === "on";
 }
-/** Expand a leading `~` in a filesystem path. */
+function requiredKeyName(value) {
+	if (typeof value !== "string" || value.trim() === "") throw new Error("key name is required");
+	return value.trim();
+}
+function requiredKeyPath(value) {
+	if (typeof value !== "string" || value.trim() === "") throw new Error("key path is required");
+	const path = expandHome(value.trim());
+	if (!isAbsolute(path)) throw new Error("key path must be absolute");
+	return path;
+}
+function privateKeyError(value) {
+	if (Buffer.byteLength(value, "utf8") > MAX_PRIVATE_KEY_BYTES) return "private key is too large";
+	if (!/-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----/.test(value)) return "private key must be PEM or OpenSSH encoded";
+}
+function normalizePrivateKey(value) {
+	const trimmed = value?.trim();
+	if (trimmed === void 0 || trimmed === "") return void 0;
+	const error = privateKeyError(trimmed);
+	if (error !== void 0) throw new Error(error);
+	return trimmed;
+}
+function requiredPrivateKey(value) {
+	const key = normalizePrivateKey(typeof value === "string" ? value : void 0);
+	if (key === void 0) throw new Error("private key is required");
+	return key;
+}
 function expandHome(path) {
 	if (path === "~") return homedir();
 	if (path.startsWith("~/")) return join(homedir(), path.slice(2));
@@ -525,16 +864,11 @@ function expandHome(path) {
 //#endregion
 //#region src/engine/proxy-command.ts
 /**
-* OpenSSH-compatible ProxyCommand transport: run the command with the user's
-* shell and expose its stdio as a Duplex that ssh2 accepts as `sock`.
-*
-* The command comes verbatim from the user's own 0600 store file and runs with
-* the DSH host process's privileges — the same trust the `ssh(1)` client gives
-* the identical line in `~/.ssh/config`.
+* Run the user's ProxyCommand with Host privileges and expose its stdio as the
+* ssh2 transport, matching ssh(1)'s trust for the same configuration line.
 */
-/** How long a killed proxy command may linger before SIGKILL (ms). */
 const KILL_GRACE_MS = 2e3;
-/** Expand the OpenSSH ProxyCommand tokens; unknown %X sequences stay verbatim. */
+/** Expand ProxyCommand tokens; unknown `%X` sequences remain verbatim. */
 function expandProxyTokens(command, target) {
 	return command.replace(/%[hprn%]/g, (token) => {
 		switch (token) {
@@ -546,11 +880,7 @@ function expandProxyTokens(command, target) {
 		}
 	});
 }
-/**
-* The shell OpenSSH itself would use on this platform: the user's shell with
-* `-c` on POSIX, cmd.exe on Windows (where the whole command must stay one
-* verbatim argument, exactly as Node's own `shell: true` does it).
-*/
+/** Use the user's shell with `-c` on POSIX and cmd.exe with verbatim arguments on Windows. */
 function spawnSpec(command) {
 	if (process.platform === "win32") return {
 		file: process.env.ComSpec ?? "cmd.exe",
@@ -568,12 +898,9 @@ function spawnSpec(command) {
 	};
 }
 /**
-* Start one ProxyCommand and bridge its stdio into a Duplex.
-*
-* Failure modes are reported through the stream: a spawn error, or an exit
-* before the SSH handshake finished, destroys it with the exit status and the
-* tail of the command's stderr instead of letting ssh2 wait for its own
-* `readyTimeout`.
+* Bridge the command's stdio into a Duplex. Destroy it with exit status and
+* stderr tail on spawn failure or pre-handshake exit instead of waiting for
+* ssh2's ready timeout.
 */
 function startProxyCommand(rawCommand, target) {
 	const spec = spawnSpec(expandProxyTokens(rawCommand, target));
@@ -592,8 +919,15 @@ function startProxyCommand(rawCommand, target) {
 		stderr = (stderr + chunk.toString("utf8")).slice(-4096);
 	});
 	let killed = false;
+	let exited = false;
+	let escalateTimer;
+	const clearEscalate = () => {
+		if (escalateTimer === void 0) return;
+		clearTimeout(escalateTimer);
+		escalateTimer = void 0;
+	};
 	const kill = () => {
-		if (killed) return;
+		if (killed || exited || child.exitCode !== null || child.signalCode !== null) return;
 		killed = true;
 		const pid = child.pid;
 		const group = process.platform !== "win32" && pid !== void 0;
@@ -601,12 +935,15 @@ function startProxyCommand(rawCommand, target) {
 			if (group) process.kill(-pid, "SIGTERM");
 			else child.kill();
 		} catch {}
-		setTimeout(() => {
+		escalateTimer = setTimeout(() => {
+			escalateTimer = void 0;
+			if (exited || child.exitCode !== null || child.signalCode !== null) return;
 			try {
 				if (group) process.kill(-pid, "SIGKILL");
 				else child.kill("SIGKILL");
 			} catch {}
-		}, KILL_GRACE_MS).unref();
+		}, KILL_GRACE_MS);
+		escalateTimer.unref();
 	};
 	function formatExitError(code, signal, stderrDetail) {
 		const status = signal !== null ? "signal " + signal : "code " + String(code ?? "unknown");
@@ -679,7 +1016,6 @@ function startProxyCommand(rawCommand, target) {
 		stream.destroy(error);
 	};
 	let stdoutEnded = false;
-	let exited = false;
 	const finishIfClean = () => {
 		if (exited && stdoutEnded && !failed && !stream.destroyed) stream.push(null);
 	};
@@ -693,25 +1029,34 @@ function startProxyCommand(rawCommand, target) {
 	child.stdout?.on("error", (error) => {
 		fail(/* @__PURE__ */ new Error("ProxyCommand stdout error: " + error.message));
 	});
+	let stdinErrorPending = false;
 	child.stdin?.on("error", (error) => {
 		if (child.exitCode !== null && child.exitCode !== 0 || child.signalCode !== null) {
 			fail(formatExitError(child.exitCode, child.signalCode, stderr));
 			return;
 		}
+		if (exited || child.exitCode !== null || stdinErrorPending || failed || stream.destroyed) return;
+		stdinErrorPending = true;
+		const onExit = (code, signal) => {
+			stdinErrorPending = false;
+			clearTimeout(timer);
+			if (code !== null && code !== 0 || signal !== null) fail(formatExitError(code, signal, stderr));
+		};
 		const timer = setTimeout(() => {
+			stdinErrorPending = false;
+			child.removeListener("exit", onExit);
 			fail(/* @__PURE__ */ new Error("ProxyCommand transport error: " + error.message));
 		}, 200);
 		timer.unref();
-		child.once("exit", (code, signal) => {
-			clearTimeout(timer);
-			if (code !== null && code !== 0 || signal !== null) fail(formatExitError(code, signal, stderr));
-		});
+		child.once("exit", onExit);
 	});
 	child.on("error", (error) => {
+		clearEscalate();
 		fail(/* @__PURE__ */ new Error("ProxyCommand could not start: " + error.message));
 	});
 	child.on("exit", (code, signal) => {
 		exited = true;
+		clearEscalate();
 		if (code !== null && code !== 0 || signal !== null) {
 			fail(formatExitError(code, signal, stderr));
 			return;
@@ -725,17 +1070,8 @@ function startProxyCommand(rawCommand, target) {
 }
 //#endregion
 //#region src/engine/connection-pool.ts
-/**
-* Connection pool: per-alias persistent ssh2 connections with multi-hop jump
-* support, the acquire / dispose / sweep lifecycle, and the pooled exec path.
-*/
-/**
-* Default ceiling for TCP connect, SSH key exchange and user authentication
-* together (ms). Password authentication behind PAM / LDAP can outlast the
-* previous 15 s ceiling while the server still eventually accepts it.
-*/
+/** Default pre-ready ceiling; PAM/LDAP authentication can exceed shorter limits. */
 const DEFAULT_CONNECT_TIMEOUT_MS = 3e4;
-/** Default engine knobs (applied when an option is omitted). */
 const DEFAULTS = {
 	idleTimeoutMs: 30 * 6e4,
 	connectTimeoutMs: DEFAULT_CONNECT_TIMEOUT_MS,
@@ -745,7 +1081,6 @@ const DEFAULTS = {
 	defaultMaxWorkers: 8,
 	sftpConcurrency: 8
 };
-/** Build the ssh2 connect config for one entry (key read from disk). */
 function buildConnectConfig(entry, sock, opts) {
 	const config = {
 		host: entry.host,
@@ -763,9 +1098,12 @@ function buildConnectConfig(entry, sock, opts) {
 		if (agentPath === void 0) throw new Error("ssh-agent is not available: set SSH_AUTH_SOCK or configure an agent path (use 'pageant' for PuTTY Pageant on Windows)");
 		config.agent = agentPath;
 	} else {
-		const keyPath = entry.auth.keyPath === void 0 ? void 0 : expandHome(entry.auth.keyPath);
-		if (keyPath === void 0 || !existsSync(keyPath)) throw new Error("private key not found: " + (entry.auth.keyPath ?? "(unset)"));
-		config.privateKey = readFileSync(keyPath, "utf8");
+		if (entry.auth.privateKey !== void 0) config.privateKey = entry.auth.privateKey;
+		else {
+			const keyPath = entry.auth.keyPath === void 0 ? void 0 : expandHome(entry.auth.keyPath);
+			if (keyPath === void 0 || !existsSync(keyPath)) throw new Error("private key not found: " + (entry.auth.keyPath ?? "(unset)"));
+			config.privateKey = readFileSync(keyPath, "utf8");
+		}
 		if (entry.auth.passphrase !== void 0 && entry.auth.passphrase !== "") config.passphrase = entry.auth.passphrase;
 	}
 	if (entry.forwardAgent === true) {
@@ -776,16 +1114,8 @@ function buildConnectConfig(entry, sock, opts) {
 	}
 	return config;
 }
-/**
-* The default ssh-agent endpoint on Windows: the named pipe the native
-* OpenSSH ssh-agent service listens on. ssh2 connects to a named pipe for any
-* path matching its Windows pipe form, so the default is a real endpoint
-* rather than a protocol name (#1910). PuTTY Pageant is still reachable — it
-* is what the literal `pageant` agent path selects — but it is no longer the
-* assumption.
-*/
+/** Native Windows OpenSSH agent pipe; ssh2 accepts it as a real endpoint, while `pageant` remains explicit. */
 const WINDOWS_AGENT_PIPE = "\\\\.\\pipe\\openssh-ssh-agent";
-/** Resolve the ssh2 agent path for 'agent' auth. */
 function resolveAgentPath(agentPath) {
 	const explicit = normalizeAgentPath(agentPath);
 	if (explicit !== void 0) return explicit;
@@ -794,40 +1124,22 @@ function resolveAgentPath(agentPath) {
 	if (process.platform === "win32") return WINDOWS_AGENT_PIPE;
 }
 /**
-* Resolve the ssh-agent endpoint that forwarding brokers signatures through:
-* an explicitly configured agent path wins, then SSH_AUTH_SOCK, then the
-* native OpenSSH named pipe on Windows. Undefined means no endpoint exists on
-* this machine.
-*
-* Forwarding shares the auth resolution on purpose — the endpoint a host
-* signs through is the same one it authenticates with — but it is a separate
-* name so the forwarding path can evolve without touching auth.
+* Resolve forwarding through the configured path, SSH_AUTH_SOCK, then the
+* Windows OpenSSH pipe. Sharing authentication resolution keeps signing and
+* auth on one agent.
 */
 function resolveForwardAgentPath(agentPath) {
 	return resolveAgentPath(agentPath);
 }
-/**
-* Name the phase that actually stalled. ssh2 reports every pre-ready timeout
-* as "Timed out while waiting for handshake", including one that expires
-* during user authentication after a completed key exchange.
-*
-* @param timeoutMs - the configured `readyTimeout` (0 disables it).
-* @param handshakeComplete - whether ssh2 completed the key exchange.
-* @returns the operator-facing timeout message.
-*/
+/** Name the stalled phase because ssh2 reports one generic pre-ready timeout. */
 function readyTimeoutMessage(timeoutMs, handshakeComplete) {
 	const budget = typeof timeoutMs === "number" && timeoutMs > 0 ? " after " + timeoutMs + " ms" : "";
 	return handshakeComplete ? "SSH authentication timed out" + budget + ": TCP connect and key exchange completed, but the server did not finish authenticating the user - raise the dsh-ssh connectTimeoutMs setting if this host is slow" : "SSH connection timed out" + budget + " before key exchange completed: TCP connect or the SSH key exchange did not finish - raise the dsh-ssh connectTimeoutMs setting if this host is slow";
 }
-/**
-* Whether ssh2 ended the attempt with its pre-ready timeout. The level is the
-* stable discriminator; the message is reused for connect, key exchange and
-* authentication alike.
-*/
+/** Match ssh2's stable timeout level rather than its reused message text. */
 function isReadyTimeout(error) {
 	return error.level === "client-timeout";
 }
-/** Connect one ssh2 client (resolve on ready, reject on error/close). */
 function connectClient(config, onKeyboardInteractive) {
 	return new Promise((resolve, reject) => {
 		const client = new Client();
@@ -846,14 +1158,19 @@ function connectClient(config, onKeyboardInteractive) {
 			const cause = error instanceof Error ? error : new Error(String(error));
 			reject(isReadyTimeout(cause) ? new Error(readyTimeoutMessage(config.readyTimeout, handshakeComplete)) : cause);
 		};
+		const onPreReadyClose = () => {
+			fail(/* @__PURE__ */ new Error("SSH connection closed before ready"));
+		};
 		client.once("handshake", () => {
 			handshakeComplete = true;
 		});
 		client.once("ready", () => {
 			if (settled) return;
 			settled = true;
+			client.removeListener?.("close", onPreReadyClose);
 			resolve(client);
 		});
+		client.once("close", onPreReadyClose);
 		client.on("keyboard-interactive", (name, instructions, instructionsLang, prompts, finish) => {
 			if (onKeyboardInteractive !== void 0) {
 				onKeyboardInteractive(name, instructions, instructionsLang, prompts.map((p) => ({
@@ -876,19 +1193,39 @@ function connectClient(config, onKeyboardInteractive) {
 		}
 	});
 }
-/** Cap captured output at the configured byte budget (marks truncation). */
-function appendOutput(target, chunk, maxBytes) {
-	if (target.truncated) return;
-	if (target.text.length + chunk.length > maxBytes) {
-		let cut = chunk.toString("utf8").slice(0, maxBytes - target.text.length);
-		if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+/** Truncate to a UTF-8 byte budget without splitting a code point. */
+function sliceUtf8ToBytes(text, maxBytes) {
+	if (maxBytes <= 0 || text === "") return "";
+	if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+	let bytes = 0;
+	let end = 0;
+	for (const char of text) {
+		const code = char.codePointAt(0);
+		const charBytes = code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+		if (bytes + charBytes > maxBytes) break;
+		bytes += charBytes;
+		end += char.length;
+	}
+	return text.slice(0, end);
+}
+function appendDecodedOutput(target, decoded, maxBytes) {
+	if (target.truncated || decoded === "") return;
+	const usedBytes = target.bytes ?? Buffer.byteLength(target.text, "utf8");
+	const decodedBytes = Buffer.byteLength(decoded, "utf8");
+	if (usedBytes + decodedBytes > maxBytes) {
+		const cut = sliceUtf8ToBytes(decoded, maxBytes - usedBytes);
 		target.text += cut + "…[output truncated]";
+		target.bytes = maxBytes;
 		target.truncated = true;
 		return;
 	}
-	target.text += chunk.toString("utf8");
+	target.text += decoded;
+	target.bytes = usedBytes + decodedBytes;
 }
-/** The ProxyCommand token source for one entry. */
+function appendOutput(target, chunk, maxBytes, decoder) {
+	if (target.truncated) return;
+	appendDecodedOutput(target, decoder !== void 0 ? decoder.write(chunk) : chunk.toString("utf8"), maxBytes);
+}
 function proxyTargetOf(entry) {
 	return {
 		host: entry.host,
@@ -897,11 +1234,7 @@ function proxyTargetOf(entry) {
 		alias: entry.alias
 	};
 }
-/**
-* Parse an OpenSSH jump hop written as an address: `[user@]host[:port]`
-* (an IPv6 literal must be bracketed). Returns undefined when the value is not
-* an address at all.
-*/
+/** Parse `[user@]host[:port]`; IPv6 literals must be bracketed. */
 function parseJumpSpec(spec) {
 	const trimmed = spec.trim();
 	if (trimmed === "") return void 0;
@@ -938,15 +1271,9 @@ function parseJumpSpec(spec) {
 	};
 }
 /**
-* Resolve one ProxyJump spec: an alias configured in this plugin wins, and any
-* other value is read as an OpenSSH address whose credentials come from the
-* target entry (an ad-hoc hop has no stored auth of its own).
-*
-* An address hop deliberately carries no forwardAgent flag: OpenSSH's
-* ForwardAgent is a per-Host setting and an ad-hoc address was never
-* configured, so it must never inherit the target's opt-in. A hop written as
-* an alias uses that alias's own entry, which is how a user forwards on a
-* bastion on purpose.
+* Resolve an alias through its stored entry and any other value as an ad-hoc
+* address using the target's credentials. Address hops never inherit the
+* target's agent-forwarding opt-in.
 */
 function resolveHop(engine, entry, spec) {
 	const configured = engine.store.find(spec);
@@ -967,19 +1294,13 @@ function resolveHop(engine, entry, spec) {
 	};
 }
 /**
-* Build one full jump chain for an entry: hop clients connected through in
-* order, each forwarding a stream to the next destination, ending with the
-* target client. Shared by the pool and standalone shell sessions.
-*
-* A ProxyCommand is the transport that reaches its own host, so the entry's
-* own command seeds the chain when there is no jump chain, and the first hop's
-* command is used when the hop carries one.
+* Connect each jump in order, then the target. A ProxyCommand transports its
+* own host, so seed the chain from the target or first hop that declares one.
 */
 async function connectChain(engine, entry, onKeyboardInteractive) {
 	const hops = [];
 	const chain = entry.proxyJump;
 	if (chain.length > 0 && entry.proxyCommand !== void 0) throw new Error("entry '" + entry.alias + "' declares both proxyCommand and proxyJump — pick one transport per host");
-	/** Transports this call started; destroyed on every failure path. */
 	const transports = [];
 	const startTransport = (owner) => {
 		const { stream } = startProxyCommand(owner.proxyCommand, proxyTargetOf(owner));
@@ -1035,8 +1356,33 @@ async function connectChain(engine, entry, onKeyboardInteractive) {
 		throw error;
 	}
 }
-/** Connect (or reuse) the pooled chain for one alias; pins nothing. */
+const poolLifecycles = /* @__PURE__ */ new WeakMap();
+function lifecycleOf(engine) {
+	let state = poolLifecycles.get(engine);
+	if (state === void 0) {
+		state = {
+			disposed: false,
+			generations: /* @__PURE__ */ new Map()
+		};
+		poolLifecycles.set(engine, state);
+	}
+	return state;
+}
+/** Prevent an in-flight acquire under stale config from entering the pool after completion. */
+function invalidateAlias(engine, alias) {
+	const state = lifecycleOf(engine);
+	state.generations.set(alias, (state.generations.get(alias) ?? 0) + 1);
+	engine.acquireQueue.delete(alias);
+}
+/** Make in-flight acquires tear down instead of entering a disposed pool. */
+function markPoolDisposed(engine) {
+	const state = lifecycleOf(engine);
+	state.disposed = true;
+	engine.acquireQueue.clear();
+}
+/** Connect or reuse the pooled chain without pinning it. */
 async function acquire(engine, alias) {
+	if (lifecycleOf(engine).disposed) throw new Error("ssh engine has been disposed");
 	const pending = engine.acquireQueue.get(alias);
 	if (pending !== void 0) return pending;
 	const task = doAcquire(engine, alias);
@@ -1048,6 +1394,9 @@ async function acquire(engine, alias) {
 	}
 }
 async function doAcquire(engine, alias) {
+	const state = lifecycleOf(engine);
+	if (state.disposed) throw new Error("ssh engine has been disposed");
+	const gen = state.generations.get(alias) ?? 0;
 	const entry = engine.store.find(alias);
 	if (entry === void 0) throw new Error("alias '" + alias + "' not found — add it first");
 	const { client, hops } = await connectChain(engine, entry);
@@ -1059,20 +1408,29 @@ async function doAcquire(engine, alias) {
 		broken: false,
 		inFlight: 0
 	};
-	client.on("error", () => {
+	if (state.disposed || (state.generations.get(alias) ?? 0) !== gen) {
+		endRecordChain(record);
+		throw new Error(state.disposed ? "ssh engine disposed while connecting '" + alias + "'" : "host '" + alias + "' configuration changed while connecting");
+	}
+	const markBroken = () => {
 		record.broken = true;
-	});
-	client.on("close", () => {
+	};
+	const onTargetClosed = () => {
 		record.broken = true;
-	});
+		for (const hop of record.hops) try {
+			hop.end();
+		} catch {}
+	};
+	client.on("error", markBroken);
+	client.on("close", onTargetClosed);
+	for (const hop of hops) {
+		hop.on("error", markBroken);
+		hop.on("close", markBroken);
+	}
 	engine.pool.set(alias, record);
 	return record;
 }
-/**
-* Tear down one alias's record. When `record` is given and no longer the
-* pooled record for the alias (a concurrent acquire replaced it), nothing
-* is torn down — the connection belongs to someone else now.
-*/
+/** Tear down only when the supplied record still owns the alias; a concurrent acquire may have replaced it. */
 function disposeRecord(engine, alias, record) {
 	const current = engine.pool.get(alias);
 	if (record !== void 0 && current !== record) return;
@@ -1080,7 +1438,6 @@ function disposeRecord(engine, alias, record) {
 	engine.pool.delete(alias);
 	endRecordChain(current);
 }
-/** End one record's client and hop chain (best-effort, safe to repeat). */
 function endRecordChain(record) {
 	try {
 		record.client.end();
@@ -1089,22 +1446,45 @@ function endRecordChain(record) {
 		hop.end();
 	} catch {}
 }
-/** Close connections idle beyond the threshold (skips pinned and in-flight). */
+/** Close idle connections while preserving pinned and in-flight records. */
 function sweepPool(engine) {
 	const cutoff = Date.now() - engine.opts.idleTimeoutMs;
 	for (const [alias, record] of engine.pool) if (!record.pinned && record.inFlight === 0 && record.idleAt < cutoff) disposeRecord(engine, alias, record);
 }
-/**
-* Run `fn` with a live client for `alias`, reconnecting (up to the
-* attempt budget) when the connection broke mid-flight.
-*/
+/** Read abort state through a call so TypeScript cannot narrow it across await. */
+function isAborted(signal) {
+	return signal?.aborted === true;
+}
+/** Race a promise against abort without leaving an unhandled rejection. */
+function waitWithSignal(promise, signal) {
+	if (signal === void 0) return promise;
+	if (signal.aborted) {
+		promise.catch(() => void 0);
+		return Promise.reject(/* @__PURE__ */ new Error("command cancelled by the caller"));
+	}
+	return new Promise((resolve, reject) => {
+		const onAbort = () => {
+			promise.catch(() => void 0);
+			reject(/* @__PURE__ */ new Error("command cancelled by the caller"));
+		};
+		signal.addEventListener("abort", onAbort, { once: true });
+		promise.then((value) => {
+			signal.removeEventListener("abort", onAbort);
+			resolve(value);
+		}, (error) => {
+			signal.removeEventListener("abort", onAbort);
+			reject(error);
+		});
+	});
+}
 async function withClient(engine, alias, fn, attempts = 3, signal) {
 	let lastError;
 	for (let attempt = 1; attempt <= attempts; attempt += 1) {
+		if (isAborted(signal)) throw new Error("command cancelled by the caller");
 		let record = engine.pool.get(alias);
 		if (record === void 0 || record.broken) {
 			if (record !== void 0) disposeRecord(engine, alias, record);
-			record = await acquire(engine, alias);
+			record = await waitWithSignal(acquire(engine, alias), signal);
 		}
 		record.idleAt = Date.now();
 		record.inFlight += 1;
@@ -1114,7 +1494,7 @@ async function withClient(engine, alias, fn, attempts = 3, signal) {
 			return result;
 		} catch (error) {
 			lastError = error;
-			if (signal?.aborted === true) throw error;
+			if (isAborted(signal)) throw error;
 			if (!record.broken) throw error;
 			disposeRecord(engine, alias, record);
 		} finally {
@@ -1123,45 +1503,43 @@ async function withClient(engine, alias, fn, attempts = 3, signal) {
 	}
 	throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
-/** Run one command on `alias` (reusing the pooled connection). */
 async function execCommand(engine, alias, command, timeoutMs, signal) {
 	const started = Date.now();
+	if (isAborted(signal)) return {
+		success: false,
+		exitCode: null,
+		timedOut: false,
+		stdout: "",
+		stderr: "",
+		durationMs: Date.now() - started,
+		error: "command cancelled by the caller"
+	};
 	const budget = timeoutMs !== void 0 && timeoutMs > 0 ? timeoutMs : engine.opts.defaultExecTimeoutMs;
-	return withClient(engine, alias, async (client) => {
-		return await new Promise((resolve, reject) => {
-			let aborted = signal !== void 0 && signal.aborted;
-			let kill = () => {};
-			const onAbort = () => {
-				aborted = true;
-				kill();
-			};
-			if (signal !== void 0 && !signal.aborted) signal.addEventListener("abort", onAbort, { once: true });
-			client.exec(command, (error, stream) => {
-				if (error !== void 0) {
-					signal?.removeEventListener("abort", onAbort);
-					reject(error);
-					return;
-				}
-				kill = () => {
-					try {
-						stream.signal("KILL");
-					} catch {}
-					try {
-						stream.close();
-					} catch {}
-				};
-				if (aborted) kill();
+	try {
+		return await withClient(engine, alias, async (client) => {
+			return await new Promise((resolve, reject) => {
+				let aborted = signal !== void 0 && signal.aborted;
+				let settled = false;
 				const stdout = {
 					text: "",
-					truncated: false
+					truncated: false,
+					bytes: 0
 				};
 				const stderr = {
 					text: "",
-					truncated: false
+					truncated: false,
+					bytes: 0
 				};
-				let timedOut = false;
-				let settled = false;
-				/** One cancelled outcome: the remote channel was killed on caller request. */
+				const stdoutDecoder = new StringDecoder("utf8");
+				const stderrDecoder = new StringDecoder("utf8");
+				const flushDecoders = () => {
+					const outTail = stdoutDecoder.end();
+					if (outTail !== "") appendDecodedOutput(stdout, outTail, engine.opts.maxOutputBytes);
+					const errTail = stderrDecoder.end();
+					if (errTail !== "") appendDecodedOutput(stderr, errTail, engine.opts.maxOutputBytes);
+				};
+				let timer;
+				let kill = () => {};
 				const cancelledResult = () => ({
 					success: false,
 					exitCode: null,
@@ -1171,82 +1549,130 @@ async function execCommand(engine, alias, command, timeoutMs, signal) {
 					durationMs: Date.now() - started,
 					error: "command cancelled by the caller"
 				});
-				const finish = () => {
+				const settleCancelled = () => {
 					if (settled) return;
 					settled = true;
-					clearTimeout(timer);
+					if (timer !== void 0) clearTimeout(timer);
 					signal?.removeEventListener("abort", onAbort);
-					resolve({
-						success: false,
-						exitCode: null,
-						timedOut,
-						stdout: stdout.text,
-						stderr: stderr.text,
-						durationMs: Date.now() - started,
-						error: timedOut ? "command timed out after " + budget + " ms" : void 0
-					});
+					flushDecoders();
+					resolve(cancelledResult());
 				};
-				const timer = setTimeout(() => {
-					timedOut = true;
-					try {
-						stream.signal("KILL");
-					} catch {}
-					try {
-						stream.close();
-					} catch {}
-					finish();
-				}, budget);
-				stream.on("data", (chunk) => appendOutput(stdout, chunk, engine.opts.maxOutputBytes));
-				stream.stderr.on("data", (chunk) => appendOutput(stderr, chunk, engine.opts.maxOutputBytes));
-				stream.on("close", (code) => {
-					if (settled) return;
-					settled = true;
-					clearTimeout(timer);
-					signal?.removeEventListener("abort", onAbort);
+				const onAbort = () => {
+					aborted = true;
+					kill();
+					settleCancelled();
+				};
+				if (aborted) {
+					settleCancelled();
+					return;
+				}
+				if (signal !== void 0) signal.addEventListener("abort", onAbort, { once: true });
+				client.exec(command, (error, stream) => {
+					if (error !== void 0) {
+						signal?.removeEventListener("abort", onAbort);
+						if (aborted) {
+							settleCancelled();
+							return;
+						}
+						reject(error);
+						return;
+					}
+					kill = () => {
+						try {
+							stream.signal("KILL");
+						} catch {}
+						try {
+							stream.close();
+						} catch {}
+					};
 					if (aborted) {
-						resolve(cancelledResult());
+						kill();
+						settleCancelled();
 						return;
 					}
-					if (typeof code !== "number" && !timedOut) {
-						reject(/* @__PURE__ */ new Error("ssh: connection lost mid-flight (channel closed without an exit status)"));
-						return;
-					}
-					resolve({
-						success: code === 0,
-						exitCode: code,
-						timedOut,
-						stdout: stdout.text,
-						stderr: stderr.text,
-						durationMs: Date.now() - started
+					let timedOut = false;
+					const finish = () => {
+						if (settled) return;
+						settled = true;
+						if (timer !== void 0) clearTimeout(timer);
+						signal?.removeEventListener("abort", onAbort);
+						flushDecoders();
+						resolve({
+							success: false,
+							exitCode: null,
+							timedOut,
+							stdout: stdout.text,
+							stderr: stderr.text,
+							durationMs: Date.now() - started,
+							error: timedOut ? "command timed out after " + budget + " ms" : void 0
+						});
+					};
+					timer = setTimeout(() => {
+						timedOut = true;
+						try {
+							stream.signal("KILL");
+						} catch {}
+						try {
+							stream.close();
+						} catch {}
+						finish();
+					}, budget);
+					stream.on("data", (chunk) => appendOutput(stdout, chunk, engine.opts.maxOutputBytes, stdoutDecoder));
+					stream.stderr.on("data", (chunk) => appendOutput(stderr, chunk, engine.opts.maxOutputBytes, stderrDecoder));
+					stream.on("close", (code) => {
+						if (settled) return;
+						settled = true;
+						if (timer !== void 0) clearTimeout(timer);
+						signal?.removeEventListener("abort", onAbort);
+						flushDecoders();
+						if (aborted) {
+							resolve(cancelledResult());
+							return;
+						}
+						if (typeof code !== "number" && !timedOut) {
+							reject(/* @__PURE__ */ new Error("ssh: connection lost mid-flight (channel closed without an exit status)"));
+							return;
+						}
+						resolve({
+							success: code === 0,
+							exitCode: code,
+							timedOut,
+							stdout: stdout.text,
+							stderr: stderr.text,
+							durationMs: Date.now() - started
+						});
 					});
-				});
-				stream.on("error", (streamError) => {
-					if (settled) return;
-					settled = true;
-					clearTimeout(timer);
-					signal?.removeEventListener("abort", onAbort);
-					if (aborted) {
-						resolve(cancelledResult());
-						return;
-					}
-					reject(streamError);
+					stream.on("error", (streamError) => {
+						if (settled) return;
+						settled = true;
+						if (timer !== void 0) clearTimeout(timer);
+						signal?.removeEventListener("abort", onAbort);
+						flushDecoders();
+						if (aborted) {
+							resolve(cancelledResult());
+							return;
+						}
+						reject(streamError);
+					});
 				});
 			});
-		});
-	});
+		}, void 0, signal);
+	} catch (error) {
+		if (isAborted(signal)) return {
+			success: false,
+			exitCode: null,
+			timedOut: false,
+			stdout: "",
+			stderr: "",
+			durationMs: Date.now() - started,
+			error: "command cancelled by the caller"
+		};
+		throw error;
+	}
 }
 //#endregion
 //#region src/engine/pty.ts
-/**
-* PTY shell sessions for the web terminal: a standalone (non-pooled)
-* ssh2 connection with a long-lived shell channel, resize, and pausable
-* output delivery.
-*/
-/**
-* Open a PTY shell session for the web terminal (standalone connection).
-* The shell is a long-lived exclusive stream: it uses its own connection so
-* closing it can never tear down a pooled exec/tunnel sharing the alias.
-*/
+/** Open a standalone PTY connection so closing the shell cannot tear down pooled exec or tunnel traffic. */
 async function openShell(engine, alias, size, onKeyboardInteractive) {
 	const entry = engine.store.find(alias);
 	if (entry === void 0) throw new Error("alias '" + alias + "' not found — add it first");
@@ -1323,12 +1749,6 @@ async function openShell(engine, alias, size, onKeyboardInteractive) {
 }
 //#endregion
 //#region src/engine/sftp.ts
-/**
-* SFTP transfers: upload (file or recursive tree), single-file download, and
-* remote directory listing. Every channel is opened once per operation and
-* released exactly once so sshd's MaxSessions cap is never exhausted.
-*/
-/** Walk a local directory, collecting relative paths of every file. */
 function walkLocalDir(root) {
 	const files = [];
 	const visit = (dir) => {
@@ -1343,27 +1763,30 @@ function walkLocalDir(root) {
 	visit(root);
 	return files;
 }
-/** Upload one local file (or directory tree) to a remote path. */
 async function upload(engine, alias, localPath, remotePath, recursive, onProgress) {
 	if (!remotePath.startsWith("/")) throw new Error("remotePath must be an absolute path (got '" + remotePath + "')");
 	const local = resolve(localPath);
 	if (!existsSync(local)) throw new Error("local path not found: '" + localPath + "'");
 	return withClient(engine, alias, (client) => withSftp(client, async (sftp) => {
 		const stat = statSync(local);
+		const ensuredDirs = /* @__PURE__ */ new Set();
 		let files;
 		if (stat.isDirectory()) {
 			if (!recursive) throw new Error("'" + localPath + "' is a directory — enable recursive upload");
 			files = walkLocalDir(local);
-			await ensureRemoteDir(sftp, remotePath);
+			await ensureRemoteDir(sftp, remotePath, ensuredDirs);
 		} else {
 			files = [""];
-			await ensureRemoteDir(sftp, dirname(remotePath));
+			await ensureRemoteDir(sftp, posix.dirname(remotePath), ensuredDirs);
 		}
 		let bytes = 0;
+		const baseRemote = remotePath.replace(/\/$/, "");
 		for (const rel of files) {
 			const src = rel === "" ? local : join(local, rel);
 			const remoteRel = rel.split(/[\\/]/).join("/");
-			await fastPut(sftp, src, rel === "" ? remotePath : remotePath.replace(/\/$/, "") + "/" + remoteRel, engine.opts.sftpConcurrency, onProgress);
+			const dst = rel === "" ? remotePath : baseRemote + "/" + remoteRel;
+			if (rel !== "") await ensureRemoteDir(sftp, posix.dirname(dst), ensuredDirs);
+			await fastPut(sftp, src, dst, engine.opts.sftpConcurrency, onProgress);
 			bytes += statSync(src).size;
 		}
 		return {
@@ -1372,19 +1795,29 @@ async function upload(engine, alias, localPath, remotePath, recursive, onProgres
 		};
 	}));
 }
-/** Download one remote file to a local path. */
-async function download(engine, alias, remotePath, localPath, onProgress) {
+async function download(engine, alias, remotePath, localPath, onProgress, maxBytes) {
 	return withClient(engine, alias, (client) => withSftp(client, async (sftp) => {
-		if ((await new Promise((resolve, reject) => {
+		const stat = await new Promise((resolve, reject) => {
 			sftp.stat(remotePath, (error, stats) => error !== void 0 ? reject(error) : resolve(stats));
-		})).isDirectory()) throw new Error("'" + remotePath + "' is a directory — directory download is not supported yet (download individual files)");
+		});
+		if (stat.isDirectory()) throw new Error("'" + remotePath + "' is a directory — directory download is not supported yet (download individual files)");
+		if (maxBytes !== void 0 && typeof stat.size === "number" && stat.size > maxBytes) {
+			const err = /* @__PURE__ */ new Error(`remote file exceeds maximum download size (${stat.size} > ${maxBytes} bytes)`);
+			err.code = "ERR_DOWNLOAD_TOO_LARGE";
+			throw err;
+		}
 		const local = resolve(localPath);
 		if (!existsSync(dirname(local))) mkdirSync(dirname(local), { recursive: true });
 		await fastGet(sftp, remotePath, local, engine.opts.sftpConcurrency, onProgress);
-		return { bytes: statSync(local).size };
+		const bytes = statSync(local).size;
+		if (maxBytes !== void 0 && bytes > maxBytes) {
+			const err = /* @__PURE__ */ new Error(`downloaded file exceeds maximum download size (${bytes} > ${maxBytes} bytes)`);
+			err.code = "ERR_DOWNLOAD_TOO_LARGE";
+			throw err;
+		}
+		return { bytes };
 	}));
 }
-/** List a remote directory (file browser). */
 async function ls(engine, alias, path) {
 	return withClient(engine, alias, (client) => withSftp(client, async (sftp) => {
 		return await new Promise((resolve, reject) => {
@@ -1404,12 +1837,7 @@ async function ls(engine, alias, path) {
 		});
 	}));
 }
-/**
-* Open one SFTP channel, run the operation, and release the channel exactly
-* once when the operation settles (success or error). ssh2 keeps each
-* subsystem channel open until end(); without this, every transfer leaks a
-* channel until sshd's MaxSessions cap makes all later opens fail.
-*/
+/** Release each SFTP channel exactly once so transfers cannot exhaust sshd's MaxSessions cap. */
 async function withSftp(client, run) {
 	const sftp = await sftpChannel(client);
 	let ended = false;
@@ -1432,41 +1860,61 @@ function sftpChannel(client) {
 		client.sftp((error, sftp) => error !== void 0 ? reject(error) : resolve(sftp));
 	});
 }
-/** Create a remote directory chain (stat-then-mkdir per segment). */
-function ensureRemoteDir(sftp, remote) {
-	return new Promise((resolve, reject) => {
-		const segments = remote.replace(/^\/+/, "").split("/").filter((segment) => segment !== "");
-		const walk = (index) => {
-			if (index >= segments.length) {
-				resolve();
-				return;
-			}
-			const current = "/" + segments.slice(0, index + 1).join("/");
-			sftp.stat(current, (statError) => {
-				if (statError === void 0) {
-					walk(index + 1);
-					return;
-				}
-				sftp.mkdir(current, (mkdirError) => {
-					if (mkdirError !== void 0) {
-						reject(mkdirError);
-						return;
-					}
-					walk(index + 1);
-				});
-			});
-		};
-		walk(0);
+function normalizeRemoteDir(remote) {
+	const cleaned = remote.replace(/\/+$/, "");
+	return cleaned === "" ? "/" : cleaned;
+}
+function recordEnsuredPrefixes(segments, upToIndex, ensuredDirs) {
+	if (ensuredDirs === void 0) return;
+	for (let index = 0; index <= upToIndex; index += 1) ensuredDirs.add("/" + segments.slice(0, index + 1).join("/"));
+}
+function statRemote(sftp, path) {
+	return new Promise((resolve) => {
+		sftp.stat(path, (error) => {
+			resolve(error === void 0);
+		});
 	});
 }
-/** One fastPut/fastGet transfer with throttled progress (the two directions share everything but the verb). */
+function mkdirRemote(sftp, path) {
+	return new Promise((resolve, reject) => {
+		sftp.mkdir(path, (error) => {
+			if (error !== void 0) reject(error);
+			else resolve();
+		});
+	});
+}
+/** Create a remote directory chain with a stat fast path and an ensured-prefix cache. */
+async function ensureRemoteDir(sftp, remote, ensuredDirs) {
+	const normalized = normalizeRemoteDir(remote);
+	if (normalized === "/" || ensuredDirs?.has(normalized) === true) return;
+	const segments = normalized.slice(1).split("/").filter((segment) => segment !== "");
+	if (segments.length === 0) return;
+	if (segments.length > 1 && await statRemote(sftp, normalized)) {
+		recordEnsuredPrefixes(segments, segments.length - 1, ensuredDirs);
+		return;
+	}
+	for (let index = 0; index < segments.length; index += 1) {
+		const current = "/" + segments.slice(0, index + 1).join("/");
+		if (ensuredDirs?.has(current) === true) continue;
+		if (!(segments.length > 1 && index === segments.length - 1) && await statRemote(sftp, current)) {
+			ensuredDirs?.add(current);
+			continue;
+		}
+		try {
+			await mkdirRemote(sftp, current);
+		} catch (error) {
+			if (!await statRemote(sftp, current)) throw error;
+		}
+		ensuredDirs?.add(current);
+	}
+}
 function fastTransfer(sftp, kind, src, dst, concurrency, onProgress) {
 	return new Promise((resolve, reject) => {
 		const file = kind === "put" ? dst : src;
 		const finalSize = () => statSync(kind === "put" ? src : dst).size;
 		let last = 0;
 		let lastEmit = 0;
-		const started = Date.now();
+		let prevEmit = Date.now();
 		if (kind === "put") onProgress?.({
 			phase: "transferring",
 			file,
@@ -1478,19 +1926,20 @@ function fastTransfer(sftp, kind, src, dst, concurrency, onProgress) {
 			const now = Date.now();
 			if (now - lastEmit < 100 && transferred < total) return;
 			lastEmit = now;
-			const elapsed = (now - started) / 1e3;
+			const windowSec = (now - prevEmit) / 1e3;
 			onProgress?.({
 				phase: "transferring",
 				file,
 				transferred,
 				total,
 				percent: total > 0 ? Math.round(transferred / total * 1e3) / 10 : 0,
-				speedBps: elapsed > 0 ? Math.round((transferred - last) / elapsed) : void 0
+				speedBps: windowSec > 0 ? Math.round((transferred - last) / windowSec) : void 0
 			});
+			prevEmit = now;
 			last = transferred;
 		};
 		const done = (error) => {
-			if (error !== void 0) {
+			if (error !== void 0 && error !== null) {
 				onProgress?.({
 					phase: "error",
 					file,
@@ -1501,11 +1950,12 @@ function fastTransfer(sftp, kind, src, dst, concurrency, onProgress) {
 				});
 				reject(error);
 			} else {
+				const size = finalSize();
 				onProgress?.({
 					phase: "done",
 					file,
-					transferred: finalSize(),
-					total: finalSize(),
+					transferred: size,
+					total: size,
 					percent: 100
 				});
 				resolve();
@@ -1529,30 +1979,22 @@ function fastGet(sftp, src, dst, concurrency, onProgress) {
 }
 //#endregion
 //#region src/engine/tunnel.ts
-/**
-* Local port-forward tunnels: one loopback-only listener per tunnel, pinned
-* to a pooled connection so an idle sweep never closes it, with per-tunnel
-* socket tracking and stop (single / alias-scoped / all).
-*/
-/** Destroy one socket or channel stream, tolerating an already-dead peer. */
 function destroyQuietly(target) {
 	try {
 		target.destroy();
 	} catch {}
 }
 /**
-* Tear down one tunnel because the SSH link behind it is gone. Idempotent: the
-* tunnel registry is the guard, so a socket callback or a link-death hook that
-* arrives after a manual stop does nothing instead of tearing down twice, and
-* no teardown error can escape into the net connection handler — an exception
-* there terminates the whole host process.
+* Idempotently retire a tunnel after its SSH link dies. Registry membership
+* guards late callbacks, and no teardown error may escape a net connection
+* handler because that would terminate the Host process.
 */
 function abortTunnel(engine, id) {
 	try {
 		stopTunnel(engine, id);
 	} catch {}
 }
-/** Start a local port-forward tunnel (listens on 127.0.0.1 only). */
+/** Start a local port-forward tunnel bound to 127.0.0.1. */
 async function startTunnel(engine, alias, options) {
 	if (!Number.isInteger(options.remotePort) || options.remotePort < 1 || options.remotePort > 65535) throw new Error("remotePort must be an integer in 1..65535");
 	if (options.localPort !== void 0 && (!Number.isInteger(options.localPort) || options.localPort < 1 || options.localPort > 65535)) throw new Error("localPort must be an integer in 1..65535");
@@ -1581,6 +2023,9 @@ async function startTunnel(engine, alias, options) {
 		client.off("close", onLinkClosed);
 	};
 	const server = createServer((socket) => {
+		socket.on("error", () => {
+			destroyQuietly(socket);
+		});
 		sockets.add(socket);
 		socket.on("close", () => {
 			sockets.delete(socket);
@@ -1596,6 +2041,13 @@ async function startTunnel(engine, alias, options) {
 					destroyQuietly(socket);
 					return;
 				}
+				if (socket.destroyed) {
+					try {
+						stream.close();
+					} catch {}
+					destroyQuietly(stream);
+					return;
+				}
 				const destroy = () => {
 					destroyQuietly(socket);
 					try {
@@ -1603,7 +2055,6 @@ async function startTunnel(engine, alias, options) {
 					} catch {}
 				};
 				stream.on("error", destroy);
-				socket.on("error", destroy);
 				stream.on("close", destroy);
 				socket.on("close", destroy);
 				stream.pipe(socket).pipe(stream);
@@ -1613,6 +2064,7 @@ async function startTunnel(engine, alias, options) {
 			abortTunnel(engine, id);
 		}
 	});
+	record.inFlight += 1;
 	try {
 		await new Promise((resolve, reject) => {
 			server.once("error", reject);
@@ -1622,10 +2074,15 @@ async function startTunnel(engine, alias, options) {
 			});
 		});
 	} catch (error) {
+		record.inFlight -= 1;
 		if (!record.pinned && record.inFlight === 0) disposeRecord(engine, alias, record);
 		throw error;
 	}
 	record.pinned = true;
+	record.inFlight -= 1;
+	server.on("error", () => {
+		abortTunnel(engine, id);
+	});
 	const address = server.address();
 	info.localPort = typeof address === "object" && address !== null ? address.port : 0;
 	info.state = "forwarding";
@@ -1645,11 +2102,9 @@ async function startTunnel(engine, alias, options) {
 	}
 	return info;
 }
-/** All active tunnels. */
 function listTunnels(engine) {
 	return [...engine.tunnels.values()].map((tunnel) => ({ ...tunnel.info }));
 }
-/** Stop one tunnel (closes the listener, live sockets, and the pinned connection). */
 function stopTunnel(engine, id) {
 	const tunnel = engine.tunnels.get(id);
 	if (tunnel === void 0) return false;
@@ -1662,11 +2117,13 @@ function stopTunnel(engine, id) {
 	} catch {}
 	for (const socket of tunnel.sockets) destroyQuietly(socket);
 	tunnel.sockets.clear();
-	if (![...engine.tunnels.values()].some((candidate) => candidate.record === tunnel.record)) if (engine.pool.get(tunnel.alias) === tunnel.record) disposeRecord(engine, tunnel.alias, tunnel.record);
+	if (![...engine.tunnels.values()].some((candidate) => candidate.record === tunnel.record)) if (engine.pool.get(tunnel.alias) === tunnel.record) if (!tunnel.record.broken && tunnel.record.inFlight > 0) {
+		tunnel.record.pinned = false;
+		tunnel.record.idleAt = Date.now();
+	} else disposeRecord(engine, tunnel.alias, tunnel.record);
 	else endRecordChain(tunnel.record);
 	return true;
 }
-/** Stop all tunnels (optionally for one alias). */
 function stopAllTunnels(engine, alias) {
 	let count = 0;
 	for (const [id, tunnel] of [...engine.tunnels]) if (alias === void 0 || tunnel.alias === alias) {
@@ -1677,16 +2134,30 @@ function stopAllTunnels(engine, alias) {
 }
 //#endregion
 //#region src/engine/cluster.ts
-/** Run one command against many hosts concurrently. */
+function normalizeStringList(values) {
+	if (!Array.isArray(values)) return void 0;
+	return values.filter((value) => typeof value === "string").map((value) => value.trim()).filter((value) => value !== "");
+}
+function hasClusterSelector(options) {
+	const aliases = normalizeStringList(options.aliases);
+	if (aliases !== void 0 && aliases.length > 0) return true;
+	if (typeof options.environment === "string" && options.environment.trim() !== "") return true;
+	const tags = normalizeStringList(options.tags);
+	return tags !== void 0 && tags.length > 0;
+}
 async function cluster(engine, options) {
-	const hasAliases = Array.isArray(options.aliases) && options.aliases.some((alias) => typeof alias === "string" && alias.trim() !== "");
-	const hasEnvironment = typeof options.environment === "string" && options.environment.trim() !== "";
-	const hasTags = Array.isArray(options.tags) && options.tags.some((tag) => typeof tag === "string" && tag.trim() !== "");
-	if (!hasAliases && !hasEnvironment && !hasTags) throw new Error("ssh_cluster requires aliases, environment, or tags to limit the target set");
-	let targets = engine.store.list();
-	if (options.aliases !== void 0 && options.aliases.length > 0) targets = targets.filter((entry) => options.aliases.includes(entry.alias));
-	if (options.environment !== void 0 && options.environment !== "") targets = targets.filter((entry) => entry.environment === options.environment);
-	if (options.tags !== void 0 && options.tags.length > 0) targets = targets.filter((entry) => options.tags.every((tag) => entry.tags.includes(tag)));
+	const aliases = normalizeStringList(options.aliases);
+	const environment = typeof options.environment === "string" && options.environment.trim() !== "" ? options.environment.trim() : void 0;
+	const tags = normalizeStringList(options.tags);
+	if (!hasClusterSelector({
+		aliases,
+		environment,
+		tags
+	})) throw new Error("ssh_cluster requires aliases, environment, or tags to limit the target set");
+	let targets = engine.store.listSummaries();
+	if (aliases !== void 0 && aliases.length > 0) targets = targets.filter((entry) => aliases.includes(entry.alias));
+	if (environment !== void 0) targets = targets.filter((entry) => entry.environment === environment);
+	if (tags !== void 0 && tags.length > 0) targets = targets.filter((entry) => tags.every((tag) => entry.tags.includes(tag)));
 	if (targets.length === 0) return [];
 	if (options.maxWorkers !== void 0 && (!Number.isInteger(options.maxWorkers) || options.maxWorkers < 1)) throw new Error("maxWorkers must be a positive integer");
 	const workers = Math.min(engine.opts.defaultMaxWorkers, options.maxWorkers ?? engine.opts.defaultMaxWorkers, targets.length);
@@ -1704,7 +2175,8 @@ async function cluster(engine, options) {
 					timedOut: result.timedOut,
 					stdout: result.stdout,
 					stderr: result.stderr,
-					durationMs: result.durationMs
+					durationMs: result.durationMs,
+					...result.error !== void 0 ? { error: result.error } : {}
 				});
 			} catch (error) {
 				results.push({
@@ -1720,10 +2192,6 @@ async function cluster(engine, options) {
 }
 //#endregion
 //#region src/engine.ts
-/**
-* The engine. Owns the pool, tunnels, and all operations. One instance per
-* plugin apply; dispose() closes every connection.
-*/
 var SshEngine = class {
 	store;
 	opts;
@@ -1732,10 +2200,6 @@ var SshEngine = class {
 	tunnels = /* @__PURE__ */ new Map();
 	nextTunnelId = 1;
 	sweepTimer;
-	/**
-	* @param store - the host config store.
-	* @param options - engine knobs (defaults applied).
-	*/
 	constructor(store, options) {
 		this.store = store;
 		this.opts = {
@@ -1745,76 +2209,55 @@ var SshEngine = class {
 		this.sweepTimer = setInterval(() => sweepPool(this), Math.max(1e4, this.opts.idleTimeoutMs / 4));
 		this.sweepTimer.unref?.();
 	}
-	/**
-	* Change the pre-ready ceiling (TCP connect + key exchange + user
-	* authentication) for connections opened from now on. A pooled connection
-	* keeps serving until it reconnects, because the ceiling governs the
-	* connect path only.
-	*/
+	/** Apply the pre-ready ceiling to future connects; pooled connections keep serving until they reconnect. */
 	setConnectTimeout(timeoutMs) {
 		this.opts.connectTimeoutMs = timeoutMs;
 	}
-	/** Secret-free host list (filtered by the optional query). */
+	/** Secret-free host list, optionally filtered by query. */
 	list(query) {
-		const needle = query?.trim().toLowerCase();
-		return this.store.list().filter((entry) => needle === void 0 || needle === "" || entry.alias.toLowerCase().includes(needle) || (entry.description ?? "").toLowerCase().includes(needle) || entry.host.toLowerCase().includes(needle) || entry.tags.some((tag) => tag.toLowerCase().includes(needle))).map((entry) => this.store.summarize(entry));
+		return this.store.listSummaries(query);
 	}
-	/** One host summary by alias. */
 	find(alias) {
-		const entry = this.store.find(alias);
-		return entry === void 0 ? void 0 : this.store.summarize(entry);
+		return this.store.findSummary(alias);
 	}
-	/** Run one command on `alias` (reusing the pooled connection). */
 	async exec(alias, command, timeoutMs, signal) {
 		return execCommand(this, alias, command, timeoutMs, signal);
 	}
-	/** Run one command against many hosts concurrently. */
 	async cluster(options) {
 		return cluster(this, options);
 	}
-	/** Open a PTY shell session for the web terminal (standalone connection). */
+	/** Open a PTY shell on a standalone connection outside the pool. */
 	async openShell(alias, size, onKeyboardInteractive) {
 		return openShell(this, alias, size, onKeyboardInteractive);
 	}
-	/** Upload one local file (or directory tree) to a remote path. */
 	async upload(alias, localPath, remotePath, recursive, onProgress) {
 		return upload(this, alias, localPath, remotePath, recursive, onProgress);
 	}
-	/** Download one remote file to a local path. */
-	async download(alias, remotePath, localPath, onProgress) {
-		return download(this, alias, remotePath, localPath, onProgress);
+	async download(alias, remotePath, localPath, onProgress, maxBytes) {
+		return download(this, alias, remotePath, localPath, onProgress, maxBytes);
 	}
-	/** List a remote directory (file browser). */
 	async ls(alias, path) {
 		return ls(this, alias, path);
 	}
-	/** Start a local port-forward tunnel (listens on 127.0.0.1 only). */
+	/** Start a local port-forward tunnel bound to 127.0.0.1. */
 	async startTunnel(alias, options) {
 		return startTunnel(this, alias, options);
 	}
-	/** All active tunnels. */
 	listTunnels() {
 		return listTunnels(this);
 	}
-	/** Stop one tunnel (closes the listener, live sockets, and the pinned connection). */
 	stopTunnel(id) {
 		return stopTunnel(this, id);
 	}
-	/** Stop all tunnels (optionally for one alias). */
 	stopAllTunnels(alias) {
 		return stopAllTunnels(this, alias);
 	}
-	/**
-	* Drop every live artifact bound to one alias: stop its tunnels and close
-	* the pooled connection. Host entries that are deleted or whose connection
-	* fields change must never keep serving a stale, previously authenticated
-	* connection — the next operation re-connects from the current config.
-	*/
+	/** Stop tunnels and close the pooled connection so deleted or changed hosts cannot keep stale authentication. */
 	dropAlias(alias) {
+		invalidateAlias(this, alias);
 		stopAllTunnels(this, alias);
 		disposeRecord(this, alias);
 	}
-	/** Probe connectivity with a cross-platform shell command. */
 	async test(alias) {
 		const started = Date.now();
 		try {
@@ -1835,8 +2278,8 @@ var SshEngine = class {
 			};
 		}
 	}
-	/** Close every pooled connection and tunnel. */
 	dispose() {
+		markPoolDisposed(this);
 		if (this.sweepTimer !== void 0) clearInterval(this.sweepTimer);
 		for (const id of [...this.tunnels.keys()]) stopTunnel(this, id);
 		for (const alias of [...this.pool.keys()]) disposeRecord(this, alias);
@@ -1845,29 +2288,21 @@ var SshEngine = class {
 //#endregion
 //#region src/engine/terminal-sessions.ts
 /**
-* Host-side terminal sessions for the web terminal.
-*
-* The PTY shell is owned here, not by the browser view: a view can detach
-* (panel switch, page unmount, a dropped socket) and reattach by session id
-* without tearing the remote shell down, which is what makes the terminal
-* survival property the old DOM takeover used to provide. A session with no
-* attached socket is reaped after an idle window, and an exited one is kept
-* for a short grace window so a reattaching view still sees the final screen.
+* The Host owns PTY sessions across view detach and reattach. Reap detached
+* sessions after an idle window and retain exited ones briefly so a returning
+* view can replay the final screen.
 */
-/** Pause the shell when an attached socket's send buffer exceeds this… */
+/** Pause the shell above this attached-socket buffer size. */
 const BACKPRESSURE_HIGH_WATER = 1024 * 1024;
-/** …and resume once every attached socket drains below this. */
+/** Resume only after every attached socket drains below this size. */
 const BACKPRESSURE_LOW_WATER = 512 * 1024;
-/** Scrollback retained for a reattaching view (bytes of UTF-8 output). */
 const DEFAULT_MAX_BUFFER_BYTES = 256 * 1024;
-/** A detached session is reaped after this long. */
 const DEFAULT_IDLE_MS = 600 * 1e3;
-/** An exited session is kept this long for a reattaching view. */
 const DEFAULT_EXIT_GRACE_MS = 60 * 1e3;
-/**
-* The host's terminal session table: open one session per connect, attach any
-* number of sockets, and keep the shell alive across detach.
-*/
+function clampDimension(value, min, fallback) {
+	if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+	return Math.max(min, Math.trunc(value));
+}
 var TerminalSessionRegistry = class {
 	sessions = /* @__PURE__ */ new Map();
 	deps;
@@ -1880,15 +2315,21 @@ var TerminalSessionRegistry = class {
 		this.idleMs = deps.idleMs ?? DEFAULT_IDLE_MS;
 		this.exitGraceMs = deps.exitGraceMs ?? DEFAULT_EXIT_GRACE_MS;
 	}
-	/** Open a new session for the alias and attach the requesting socket to it. */
 	async open(ws, alias, size) {
 		const session = {
 			id: randomBytes(9).toString("hex"),
 			alias,
 			sockets: /* @__PURE__ */ new Set(),
+			decoder: new StringDecoder("utf8"),
 			buffer: [],
+			bufferChunkBytes: [],
+			bufferHead: 0,
 			bufferBytes: 0,
+			paused: false,
 			exited: false
+		};
+		session.onDrain = () => {
+			if (session.paused) this.applyBackpressure(session);
 		};
 		this.sessions.set(session.id, session);
 		this.bind(ws, session);
@@ -1900,7 +2341,8 @@ var TerminalSessionRegistry = class {
 			}
 			session.shell = shell;
 			shell.onData = (data) => {
-				this.pushOutput(session, data.toString("utf8"));
+				const text = session.decoder.write(data);
+				if (text !== "") this.pushOutput(session, text);
 			};
 			shell.onExit = (code, error) => {
 				this.finish(session, code, error);
@@ -1911,55 +2353,49 @@ var TerminalSessionRegistry = class {
 				sessionId: session.id
 			});
 		} catch (error) {
-			this.sessions.delete(session.id);
 			this.send(session, {
 				type: "exit",
 				code: null,
 				error: error instanceof Error ? error.message : String(error)
 			});
+			this.end(session);
 		}
 	}
-	/**
-	* Attach a socket to an existing session, replaying its scrollback first.
-	* @returns false when the session is unknown (expired or already reaped).
-	*/
+	/** Attach and replay scrollback; return false for an expired or reaped session. */
 	attach(ws, sessionId, size) {
 		const session = this.sessions.get(sessionId);
 		if (session === void 0) return false;
 		this.bind(ws, session);
 		this.clearReap(session);
-		for (const chunk of session.buffer) this.sendTo(session, ws, {
+		for (let index = session.bufferHead; index < session.buffer.length; index += 1) this.sendPayload(session, ws, JSON.stringify({
 			type: "output",
-			data: chunk
-		});
-		this.sendTo(session, ws, {
+			data: session.buffer[index]
+		}));
+		this.sendPayload(session, ws, JSON.stringify({
 			type: "ready",
 			alias: session.alias,
 			sessionId: session.id
-		});
+		}));
 		if (session.exited) {
-			this.sendTo(session, ws, {
+			this.sendPayload(session, ws, JSON.stringify({
 				type: "exit",
 				code: session.exit?.code ?? null,
 				error: session.exit?.error
-			});
+			}));
 			this.scheduleReap(session, this.exitGraceMs);
 		} else {
-			session.shell?.resize(Math.max(2, size.cols), Math.max(1, size.rows));
-			session.shell?.resume();
+			session.shell?.resize(clampDimension(size.cols, 2, 80), clampDimension(size.rows, 1, 24));
+			this.applyBackpressure(session);
 		}
 		return true;
 	}
-	/** End every session (host teardown, plugin dispose). */
 	dispose() {
-		for (const session of [...this.sessions.values()]) this.end(session, false);
+		for (const session of [...this.sessions.values()]) this.end(session);
 		this.sessions.clear();
 	}
-	/** Number of live sessions (introspection for tests and diagnostics). */
 	size() {
 		return this.sessions.size;
 	}
-	/** Wire one socket's frames and lifecycle onto a session. */
 	bind(ws, session) {
 		session.sockets.add(ws);
 		ws.on("message", (data) => {
@@ -1969,15 +2405,18 @@ var TerminalSessionRegistry = class {
 			} catch {
 				return;
 			}
-			if (frame.type === "input") session.shell?.send(frame.data ?? "");
-			else if (frame.type === "resize") session.shell?.resize(Math.max(2, frame.cols ?? 80), Math.max(1, frame.rows ?? 24));
+			if (typeof frame !== "object" || frame === null) return;
+			if (frame.type === "input") {
+				if (typeof frame.data === "string") session.shell?.send(frame.data);
+			} else if (frame.type === "resize") session.shell?.resize(clampDimension(frame.cols, 2, 80), clampDimension(frame.rows, 1, 24));
 			else if (frame.type === "auth_response") {
 				const finish = session.pendingAuthFinish;
 				session.pendingAuthFinish = void 0;
+				const responses = Array.isArray(frame.responses) ? frame.responses.filter((item) => typeof item === "string") : [];
 				try {
-					finish?.(frame.responses ?? []);
+					finish?.(responses);
 				} catch {}
-			} else if (frame.type === "close") this.end(session, true);
+			} else if (frame.type === "close") this.end(session);
 			else if (frame.type === "detach") this.detach(ws);
 		});
 		ws.on("close", () => {
@@ -1987,33 +2426,40 @@ var TerminalSessionRegistry = class {
 			this.detach(ws);
 		});
 	}
-	/** Remove a socket from its session, keeping the shell alive. */
+	/** Remove one socket while keeping the Host shell alive. */
 	detach(ws) {
 		for (const session of this.sessions.values()) {
 			if (!session.sockets.delete(ws)) continue;
 			if (session.sockets.size === 0) this.scheduleReap(session, session.exited ? this.exitGraceMs : this.idleMs);
+			if (session.paused) this.applyBackpressure(session);
 			return;
 		}
 	}
-	/** End the session a socket is attached to (explicit close from the view). */
-	end(session, notify) {
+	end(session) {
 		this.clearReap(session);
-		if (this.sessions.delete(session.id) && notify) {
-			if (session.pendingAuthFinish !== void 0) {
-				const finish = session.pendingAuthFinish;
-				session.pendingAuthFinish = void 0;
-				try {
-					finish([]);
-				} catch {}
-			}
+		this.sessions.delete(session.id);
+		if (session.pendingAuthFinish !== void 0) {
+			const finish = session.pendingAuthFinish;
+			session.pendingAuthFinish = void 0;
+			try {
+				finish([]);
+			} catch {}
+		}
+		for (const ws of [...session.sockets]) {
+			session.sockets.delete(ws);
+			try {
+				ws.close(1e3);
+			} catch {}
 		}
 		try {
 			session.shell?.close();
 		} catch {}
 	}
-	/** Mark a session exited and keep it briefly so a reattaching view sees it. */
+	/** Mark the session exited and retain it briefly for reattach. */
 	finish(session, code, error) {
 		if (session.exited) return;
+		const tail = session.decoder.end();
+		if (tail !== "") this.pushOutput(session, tail);
 		session.exited = true;
 		session.exit = {
 			code,
@@ -2032,44 +2478,83 @@ var TerminalSessionRegistry = class {
 		}
 		this.scheduleReap(session, this.exitGraceMs);
 	}
-	/** Append output to the replay buffer, trimmed to the byte cap. */
+	/** Keep at most maxBytes from the tail without splitting UTF-8 characters. */
+	trimTailToUtf8Bytes(data, maxBytes) {
+		if (maxBytes <= 0) return {
+			text: "",
+			bytes: 0
+		};
+		const buf = Buffer.from(data, "utf8");
+		if (buf.byteLength <= maxBytes) return {
+			text: data,
+			bytes: buf.byteLength
+		};
+		let start = buf.byteLength - maxBytes;
+		while (start < buf.byteLength && (buf[start] & 192) === 128) start += 1;
+		const tail = buf.subarray(start);
+		return {
+			text: tail.toString("utf8"),
+			bytes: tail.byteLength
+		};
+	}
+	/** Append to the constant-time replay ring while enforcing the byte cap. */
 	pushOutput(session, data) {
-		session.buffer.push(data);
-		session.bufferBytes += Buffer.byteLength(data);
-		while (session.bufferBytes > this.maxBufferBytes && session.buffer.length > 1) {
-			const dropped = session.buffer.shift();
-			session.bufferBytes -= Buffer.byteLength(dropped ?? "");
+		const chunkBytes = Buffer.byteLength(data, "utf8");
+		if (chunkBytes > this.maxBufferBytes) {
+			const trimmed = this.trimTailToUtf8Bytes(data, this.maxBufferBytes);
+			session.buffer = trimmed.text === "" ? [] : [trimmed.text];
+			session.bufferChunkBytes = trimmed.text === "" ? [] : [trimmed.bytes];
+			session.bufferHead = 0;
+			session.bufferBytes = trimmed.bytes;
+		} else {
+			session.buffer.push(data);
+			session.bufferChunkBytes.push(chunkBytes);
+			session.bufferBytes += chunkBytes;
+			while (session.bufferBytes > this.maxBufferBytes && session.buffer.length - session.bufferHead > 1) {
+				session.bufferBytes -= session.bufferChunkBytes[session.bufferHead];
+				session.bufferHead += 1;
+			}
+			if (session.bufferHead >= 64 && session.bufferHead * 2 >= session.buffer.length) {
+				session.buffer = session.buffer.slice(session.bufferHead);
+				session.bufferChunkBytes = session.bufferChunkBytes.slice(session.bufferHead);
+				session.bufferHead = 0;
+			}
 		}
 		this.send(session, {
 			type: "output",
 			data
 		});
 	}
-	/** Broadcast one frame to every attached socket, honoring backpressure. */
 	send(session, frame) {
-		for (const ws of session.sockets) this.sendTo(session, ws, frame);
+		const payload = JSON.stringify(frame);
+		for (const ws of session.sockets) this.sendPayload(session, ws, payload);
 		this.applyBackpressure(session);
 	}
-	sendTo(session, ws, frame) {
+	sendPayload(session, ws, payload) {
 		if (ws.readyState !== WebSocket.OPEN) return;
 		try {
-			ws.send(JSON.stringify(frame));
+			if ((session.paused || ws.bufferedAmount + payload.length > BACKPRESSURE_LOW_WATER) && session.onDrain !== void 0) ws.send(payload, session.onDrain);
+			else ws.send(payload);
 		} catch {}
 	}
-	/** Pause while any attached socket is backed up; resume once all drained. */
 	applyBackpressure(session) {
 		const shell = session.shell;
-		if (shell === void 0) return;
+		if (shell === void 0 || session.exited) return;
 		let high = false;
 		let low = true;
 		for (const ws of session.sockets) {
 			if (ws.bufferedAmount > BACKPRESSURE_HIGH_WATER) high = true;
 			if (ws.bufferedAmount > BACKPRESSURE_LOW_WATER) low = false;
 		}
-		if (high) shell.pause();
-		else if (low) shell.resume();
+		if (high && !session.paused) {
+			session.paused = true;
+			shell.pause();
+		} else if (low && session.paused) {
+			session.paused = false;
+			shell.resume();
+		}
 	}
-	/** Answer a keyboard-interactive challenge through whoever is attached. */
+	/** Route a keyboard-interactive challenge through an attached socket. */
 	keyboardInteractive(session) {
 		return (name, instructions, _lang, prompts, finish) => {
 			session.pendingAuthFinish = finish;
@@ -2089,7 +2574,7 @@ var TerminalSessionRegistry = class {
 		const timer = setTimeout(() => {
 			session.reapTimer = void 0;
 			if (session.sockets.size > 0) return;
-			this.end(session, false);
+			this.end(session);
 		}, delayMs);
 		timer.unref?.();
 		session.reapTimer = timer;
@@ -2103,20 +2588,14 @@ var TerminalSessionRegistry = class {
 };
 //#endregion
 //#region src/http.ts
-/** Default body cap for readJsonBody: 64 KiB. */
 const DEFAULT_JSON_BODY_MAX_BYTES = 64 * 1024;
-/** Family-default JSON response headers; callers may append or override. */
 const JSON_HEADERS = {
 	"content-type": "application/json; charset=utf-8",
 	"referrer-policy": "no-referrer"
 };
 /**
-* Lenient bounded body reader: parse a request body as JSON, or null on an
-* empty body, invalid JSON, or a body past maxBytes (default 64 KiB).
-* Overflow destroys the request instead of draining the remainder (no drain
-* call, matching the current repo-wide behavior); callers must not keep
-* reading the request afterwards. With objectOnly, non-JSON-object payloads
-* also yield null.
+* Returns null for empty, invalid, oversized, or (with objectOnly) non-object bodies.
+* Overflow abandons the request without draining it; callers must not read it again.
 */
 async function readJsonBody(req, opts = {}) {
 	const maxBytes = opts.maxBytes ?? DEFAULT_JSON_BODY_MAX_BYTES;
@@ -2141,15 +2620,10 @@ async function readJsonBody(req, opts = {}) {
 		return null;
 	}
 }
-/** Whether a value is a JSON object: typeof object, not null, not an array. */
 function isJsonObject(value) {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-/**
-* Write one JSON response. Default headers are the family defaults
-* (content-type and referrer-policy); caller headers are appended or
-* override them.
-*/
+/** Writes JSON with the shared headers; caller headers may append or override them. */
 function writeJson(res, status, body, headers = {}) {
 	const payload = JSON.stringify(body);
 	res.writeHead(status, {
@@ -2160,12 +2634,10 @@ function writeJson(res, status, body, headers = {}) {
 }
 //#endregion
 //#region src/loopback.ts
-/** IPv4 127/8 predicate (four decimal octets, first == 127). */
 function isIPv4Loopback(v4) {
 	const parts = v4.split(".");
 	return parts.length === 4 && parts[0] === "127" && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
 }
-/** Whether a socket remote address names the loopback range (127/8, ::1, IPv4-mapped). */
 function isLoopbackAddress(address) {
 	if (address === void 0) return false;
 	const normalized = address.toLowerCase();
@@ -2173,40 +2645,30 @@ function isLoopbackAddress(address) {
 	if (normalized.startsWith("::ffff:")) return isIPv4Loopback(normalized.slice(7));
 	return isIPv4Loopback(normalized);
 }
-/** Whether a normalized URL hostname names the loopback authority (localhost, [::1], 127/8). */
 function isLoopbackHostname(hostname) {
 	if (hostname === "localhost" || hostname === "[::1]") return true;
 	return isIPv4Loopback(hostname);
 }
-/**
-* Whether a reverse proxy stood between the client and this host: the request
-* carries CF-Connecting-IP or X-Forwarded-For. Either header is stamped by a
-* hop that forwards traffic, so the request did not originate on this machine.
-* @param request - node HTTP request.
-* @returns true when a forwarding header is present.
-*/
 function isProxiedRequest(request) {
-	return request.headers["cf-connecting-ip"] !== void 0 || request.headers["x-forwarded-for"] !== void 0;
+	return request.headers["cf-connecting-ip"] !== void 0 || request.headers["x-forwarded-for"] !== void 0 || request.headers["forwarded"] !== void 0 || request.headers["x-real-ip"] !== void 0 || request.headers["true-client-ip"] !== void 0;
+}
+function parseHostHeader(host) {
+	if (typeof host !== "string" || host.length === 0) return void 0;
+	if (/[\s@/\\?#]/.test(host)) return void 0;
+	try {
+		return new URL("http://" + host);
+	} catch {
+		return;
+	}
 }
 /**
-* Request-level trust fence: a loopback socket address AND a loopback Host
-* header, plus browser same-origin markers. The socket address is
-* authoritative for a direct connection; a request that carries a forwarding
-* header is refused outright, because a proxy in front of the host makes both
-* the socket address and the Host header describe the proxy rather than the
-* client. X-Forwarded-For is therefore never evidence *for* loopback.
+* Refuses forwarded requests because a proxy makes the socket and Host describe the proxy, not the client.
 */
 function isLoopbackRequest(request) {
 	if (!isLoopbackAddress(request.socket.remoteAddress)) return false;
 	if (isProxiedRequest(request)) return false;
-	const host = request.headers.host;
-	if (typeof host !== "string") return false;
-	let hostUrl;
-	try {
-		hostUrl = new URL("http://" + host);
-	} catch {
-		return false;
-	}
+	const hostUrl = parseHostHeader(request.headers.host);
+	if (hostUrl === void 0) return false;
 	if (!isLoopbackHostname(hostUrl.hostname)) return false;
 	if (request.headers["sec-fetch-site"] === "cross-site") return false;
 	const origin = request.headers.origin;
@@ -2218,9 +2680,46 @@ function isLoopbackRequest(request) {
 	}
 }
 //#endregion
+//#region src/connection-trust.ts
+function resolveConnection(ctx) {
+	try {
+		const candidate = typeof ctx.get === "function" ? ctx.get("connection", false) ?? ctx.get("connection") : ctx.connection;
+		return candidate !== void 0 && candidate !== null && typeof candidate.admit === "function" ? candidate : void 0;
+	} catch {
+		return;
+	}
+}
+function connectionAdmits(connection, request) {
+	if (connection === void 0 || typeof connection.admit !== "function") return false;
+	try {
+		const admission = connection.admit(request);
+		return admission.rejection === void 0 && "peer" in admission && admission.peer !== void 0;
+	} catch {
+		return false;
+	}
+}
+/**
+* Captures connection in a scope that injects connection.authentication, because admit(request) resolves it through the calling fiber.
+* Falls back to an optional bare lookup when that service is absent.
+*/
+function captureConnection(ctx, effectName) {
+	let captured;
+	const inject = ctx.inject;
+	if (typeof inject === "function") inject.call(ctx, ["connection", "connection.authentication"], (scoped) => {
+		scoped.effect(() => {
+			captured = resolveConnection(scoped);
+			return () => {
+				captured = void 0;
+			};
+		}, effectName);
+	});
+	return () => captured ?? resolveConnection(ctx);
+}
+//#endregion
 //#region src/protocol.ts
 const SSH_API = {
 	hosts: "/api/dsh-ssh/hosts",
+	keys: "/api/dsh-ssh/keys",
 	importSshConfig: "/api/dsh-ssh/hosts/import-ssh-config",
 	test: "/api/dsh-ssh/test",
 	exec: "/api/dsh-ssh/exec",
@@ -2234,42 +2733,40 @@ const SSH_API = {
 //#endregion
 //#region src/routes.ts
 /**
-* The /api/dsh-ssh route family: host CRUD, exec, cluster, SFTP transfer
-* (NDJSON progress stream for uploads, binary stream for downloads), remote
-* listing, tunnels, and the WebSocket PTY terminal upgrade. Every route
-* carries a loopback-only trust fence (plus browser same-origin markers) —
-* these endpoints execute commands on remote servers, so LAN-exposed dsh web
-* deployments must not serve them.
+* Every route executes remote operations and must pass Host connection trust
+* or the strict loopback and same-origin fence.
 */
-/** Cap on declared upload bodies (staged to disk before SFTP). */
+/** Upload and download bodies are staged to disk around SFTP transfers. */
 const MAX_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024;
-/**
-* One noServer WebSocket server for terminal upgrades: the browser half uses
-* a standards-compliant WebSocket, so the host must speak real RFC 6455
-* frames (the webserver hands us the raw upgraded socket).
-*/
+const MAX_DOWNLOAD_BYTES = MAX_UPLOAD_BYTES;
+/** The webserver hands over a raw upgraded socket, so terminal upgrades require real RFC 6455 framing. */
 const terminalWss = new WebSocketServer({ noServer: true });
-/** URL query helper (first value, decoded). */
 function queryParam(url, name) {
 	const value = url.searchParams.get(name);
 	return value === null ? void 0 : value;
 }
-/**
-* Build every /api/dsh-ssh route (exact paths) plus the terminal upgrade.
-* @param deps - store, engine, staging dir.
-* @returns routes and the upgrade route.
-*/
+function safeAttachmentFilename(raw) {
+	let clean = "";
+	for (let i = 0; i < raw.length; i += 1) {
+		const code = raw.charCodeAt(i);
+		if (code < 32 || code === 127 || code === 34 || code === 92) continue;
+		clean += raw[i];
+	}
+	return clean === "" ? "download" : clean;
+}
 function makeRoutes(deps) {
 	const { store, engine } = deps;
 	const staging = deps.stagingDir ?? join(tmpdir(), "dsh-ssh-uploads");
 	const maxUploadBytes = deps.maxUploadBytes ?? MAX_UPLOAD_BYTES;
+	const maxDownloadBytes = deps.maxDownloadBytes ?? MAX_DOWNLOAD_BYTES;
 	mkdirSync(staging, {
 		recursive: true,
 		mode: 448
 	});
-	/** Guard helper: fence + method check. */
+	const allowed = (req) => connectionAdmits(deps.connection?.(), req) || isLoopbackRequest(req);
+	/** Require Host connection trust or the loopback fence, then the expected method. */
 	const guard = (req, res, method) => {
-		if (!isLoopbackRequest(req)) {
+		if (!allowed(req)) {
 			writeJson(res, 403, { error: "forbidden: loopback-only" });
 			return false;
 		}
@@ -2285,13 +2782,17 @@ function makeRoutes(deps) {
 			path: SSH_API.hosts,
 			handler: async (req, res) => {
 				const method = req.method ?? "GET";
-				if (!isLoopbackRequest(req)) {
+				if (!allowed(req)) {
 					writeJson(res, 403, { error: "forbidden: loopback-only" });
 					return;
 				}
 				const url = new URL(req.url ?? "/", "http://localhost");
 				if (method === "GET") {
-					writeJson(res, 200, { hosts: engine.list(queryParam(url, "query")) });
+					try {
+						writeJson(res, 200, { hosts: store.listPanelSummaries(queryParam(url, "query")) });
+					} catch (error) {
+						writeJson(res, 503, { error: error instanceof Error ? error.message : String(error) });
+					}
 					return;
 				}
 				if (method === "POST") {
@@ -2301,8 +2802,8 @@ function makeRoutes(deps) {
 						return;
 					}
 					try {
-						const entry = store.create(body);
-						writeJson(res, 201, { host: store.summarize(entry) });
+						const entry = store.create(store.resolveManagedKey(body));
+						writeJson(res, 201, { host: store.summarizePanel(entry) });
 					} catch (error) {
 						writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
 					}
@@ -2324,8 +2825,9 @@ function makeRoutes(deps) {
 						return;
 					}
 					try {
-						const entry = store.update(alias, body);
-						const patch = body;
+						const resolved = store.resolveManagedKey(body);
+						const entry = store.update(alias, resolved);
+						const patch = resolved;
 						if ([
 							"host",
 							"port",
@@ -2335,7 +2837,7 @@ function makeRoutes(deps) {
 							"proxyCommand",
 							"forwardAgent"
 						].some((key) => patch[key] !== void 0)) engine.dropAlias(alias);
-						writeJson(res, 200, { host: store.summarize(entry) });
+						writeJson(res, 200, { host: store.summarizePanel(entry) });
 					} catch (error) {
 						writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
 					}
@@ -2352,6 +2854,67 @@ function makeRoutes(deps) {
 					return;
 				}
 				writeJson(res, 405, { error: `method not allowed: ${method}` });
+			}
+		},
+		{
+			kind: "exact",
+			path: SSH_API.keys,
+			handler: async (req, res) => {
+				const method = req.method ?? "GET";
+				if (!allowed(req)) {
+					writeJson(res, 403, { error: "forbidden: loopback-only" });
+					return;
+				}
+				if (method === "GET") {
+					try {
+						writeJson(res, 200, { keys: store.listKeys() });
+					} catch (error) {
+						writeJson(res, 503, { error: error instanceof Error ? error.message : String(error) });
+					}
+					return;
+				}
+				const url = new URL(req.url ?? "/", "http://localhost");
+				if (method === "POST") {
+					const body = await readJsonBody(req);
+					if (body === null) {
+						writeJson(res, 400, { error: "invalid JSON body" });
+						return;
+					}
+					try {
+						writeJson(res, 201, { key: store.createKey(body) });
+					} catch (error) {
+						writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+					}
+					return;
+				}
+				if (method !== "PATCH" && method !== "DELETE") {
+					writeJson(res, 405, { error: `method not allowed: ${method}` });
+					return;
+				}
+				const id = queryParam(url, "id");
+				if (id === void 0 || id === "") {
+					writeJson(res, 400, { error: "id query parameter is required" });
+					return;
+				}
+				if (method === "DELETE") {
+					try {
+						store.deleteKey(id);
+						writeJson(res, 200, { ok: true });
+					} catch (error) {
+						writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+					}
+					return;
+				}
+				const body = await readJsonBody(req);
+				if (body === null) {
+					writeJson(res, 400, { error: "invalid JSON body" });
+					return;
+				}
+				try {
+					writeJson(res, 200, { key: store.updateKey(id, body) });
+				} catch (error) {
+					writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+				}
 			}
 		},
 		{
@@ -2420,10 +2983,11 @@ function makeRoutes(deps) {
 				const environment = typeof body?.environment === "string" ? body.environment : void 0;
 				const timeoutMs = typeof body?.timeoutMs === "number" ? body.timeoutMs : void 0;
 				const maxWorkers = typeof body?.maxWorkers === "number" ? body.maxWorkers : void 0;
-				const hasAliases = aliases?.some((alias) => alias.trim() !== "") === true;
-				const hasEnvironment = typeof environment === "string" && environment.trim() !== "";
-				const hasTags = tags?.some((tag) => tag.trim() !== "") === true;
-				if (!hasAliases && !hasEnvironment && !hasTags) {
+				if (!hasClusterSelector({
+					aliases,
+					environment,
+					tags
+				})) {
 					writeJson(res, 400, { error: "ssh_cluster requires aliases, environment, or tags to limit the target set" });
 					return;
 				}
@@ -2533,6 +3097,10 @@ function makeRoutes(deps) {
 						res.write(JSON.stringify(line) + "\n");
 					} catch {}
 				};
+				mkdirSync(staging, {
+					recursive: true,
+					mode: 448
+				});
 				const tmp = join(staging, `upload-${randomBytes(6).toString("hex")}`);
 				const sink = createWriteStream(tmp, { mode: 384 });
 				let settled = false;
@@ -2640,23 +3208,67 @@ function makeRoutes(deps) {
 				}
 				const tmp = join(staging, `download-${randomBytes(6).toString("hex")}`);
 				try {
-					closeSync(openSync(tmp, "w", 384));
-					const outcome = await engine.download(alias, remotePath, tmp);
+					mkdirSync(staging, {
+						recursive: true,
+						mode: 448
+					});
+					closeSync(openSync(tmp, "wx", 384));
+					const outcome = await engine.download(alias, remotePath, tmp, void 0, maxDownloadBytes);
+					if (outcome.bytes > maxDownloadBytes) {
+						writeJson(res, 413, { error: `download exceeds maximum size (${maxDownloadBytes} bytes)` });
+						return;
+					}
+					if (req.destroyed || res.destroyed) return;
 					res.writeHead(200, {
 						"content-type": "application/octet-stream",
 						"content-length": String(outcome.bytes),
-						"content-disposition": `attachment; filename="${basename(remotePath).replace(/"/g, "")}"`,
+						"content-disposition": `attachment; filename="${safeAttachmentFilename(posix.basename(remotePath))}"`,
 						"referrer-policy": "no-referrer"
 					});
 					await new Promise((resolve, reject) => {
 						const source = createReadStream(tmp);
-						source.on("error", reject);
-						res.on("error", reject);
+						let settled = false;
+						const finish = (err) => {
+							if (settled) return;
+							settled = true;
+							res.off("error", onResError);
+							res.off("close", onResClose);
+							if (err !== void 0) reject(err);
+							else resolve();
+						};
+						const abortSource = (err) => {
+							if (settled) return;
+							if (source.closed) {
+								finish(err);
+								return;
+							}
+							source.once("close", () => {
+								finish(err);
+							});
+							if (!source.destroyed) try {
+								source.destroy();
+							} catch {
+								finish(err);
+							}
+						};
+						const onResError = (err) => {
+							abortSource(err);
+						};
+						const onResClose = () => {
+							if (!res.writableEnded) abortSource();
+						};
+						source.on("error", (err) => {
+							abortSource(err);
+						});
+						source.on("close", () => {
+							finish();
+						});
+						res.on("error", onResError);
+						res.on("close", onResClose);
 						source.pipe(res);
-						source.on("end", resolve);
 					});
 				} catch (error) {
-					if (!res.headersSent) writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+					if (!res.headersSent) writeJson(res, error?.code === "ERR_DOWNLOAD_TOO_LARGE" ? 413 : 400, { error: error instanceof Error ? error.message : String(error) });
 					else res.destroy();
 				} finally {
 					await unlink(tmp).catch(() => void 0);
@@ -2665,68 +3277,77 @@ function makeRoutes(deps) {
 		}
 	];
 	const terminalSessions = new TerminalSessionRegistry({ openShell: (alias, size, onKeyboardInteractive) => engine.openShell(alias, size, onKeyboardInteractive) });
-	return {
-		routes,
-		upgrade: {
-			path: SSH_API.terminal,
-			handler: (req, socket, head) => {
-				if (!isLoopbackRequest(req)) {
-					socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-					socket.destroy();
-					return;
-				}
-				const url = new URL(req.url ?? "/", "http://localhost");
-				const alias = queryParam(url, "alias");
-				const sessionId = queryParam(url, "session");
-				if (alias === void 0 && sessionId === void 0) {
-					socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
-					socket.destroy();
-					return;
-				}
-				const cols = Number.parseInt(queryParam(url, "cols") ?? "80", 10);
-				const rows = Number.parseInt(queryParam(url, "rows") ?? "24", 10);
-				const size = {
-					cols: Number.isFinite(cols) ? cols : 80,
-					rows: Number.isFinite(rows) ? rows : 24
-				};
-				terminalWss.handleUpgrade(req, socket, head, (ws) => {
-					if (sessionId !== void 0) {
-						if (terminalSessions.attach(ws, sessionId, size)) return;
-						const expired = {
-							type: "exit",
-							code: null,
-							error: "terminal session expired"
-						};
-						try {
-							ws.send(JSON.stringify(expired));
-						} catch {}
-						try {
-							ws.close(1e3);
-						} catch {}
-						return;
-					}
-					terminalSessions.open(ws, alias, size);
-				});
+	const upgrade = {
+		path: SSH_API.terminal,
+		handler: (req, socket, head) => {
+			if (!allowed(req)) {
+				socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+				socket.destroy();
+				return;
 			}
+			const url = new URL(req.url ?? "/", "http://localhost");
+			const alias = queryParam(url, "alias");
+			const sessionId = queryParam(url, "session");
+			if (alias === void 0 && sessionId === void 0) {
+				socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+				socket.destroy();
+				return;
+			}
+			const cols = Number.parseInt(queryParam(url, "cols") ?? "80", 10);
+			const rows = Number.parseInt(queryParam(url, "rows") ?? "24", 10);
+			const size = {
+				cols: Number.isFinite(cols) ? cols : 80,
+				rows: Number.isFinite(rows) ? rows : 24
+			};
+			terminalWss.handleUpgrade(req, socket, head, (ws) => {
+				if (sessionId !== void 0) {
+					if (terminalSessions.attach(ws, sessionId, size)) return;
+					const expired = {
+						type: "exit",
+						code: null,
+						error: "terminal session expired"
+					};
+					try {
+						ws.send(JSON.stringify(expired));
+					} catch {}
+					try {
+						ws.close(1e3);
+					} catch {}
+					return;
+				}
+				terminalSessions.open(ws, alias, size);
+			});
+		}
+	};
+	return {
+		routes: routes.map((route) => ({
+			...route,
+			auth: "anonymous"
+		})),
+		upgrade: {
+			...upgrade,
+			auth: "anonymous"
 		},
 		terminalSessions
 	};
 }
 //#endregion
-//#region src/tools.ts
+//#region src/service.ts
 /**
-* Agent tools: the DSH-native counterpart of ssh-skill's CLI. Every tool
-* talks to the same engine the web UI uses, so a host configured in the GUI
-* is immediately operable by any agent, and vice versa.
+* Import-free published contract for sibling plugins. Consumers restate this
+* shape and resolve it by service name; terminal, tunnel, cluster, listing,
+* and streaming capabilities stay outside the face.
+* @module @linxin666/dsh-ssh/service
 */
-/** One text content block (the only render shape these tools emit). */
+const DSH_SSH_SERVICE = "dshSsh";
+//#endregion
+//#region src/tools.ts
 function text(value) {
 	return [{
 		type: "text",
 		text: value
 	}];
 }
-/** Project one summary onto the agent-facing row shape. */
 function toAgentHostRow(host) {
 	const { proxyCommand, ...rest } = host;
 	return {
@@ -2734,7 +3355,6 @@ function toAgentHostRow(host) {
 		proxyCommandConfigured: proxyCommand !== void 0
 	};
 }
-/** Host table render shared by list surfaces. */
 function renderHosts(hosts) {
 	if (hosts.length === 0) return "no hosts configured";
 	return [
@@ -2754,7 +3374,7 @@ function renderHosts(hosts) {
 		].join(" | "))
 	].join("\n");
 }
-/** Render one exec result (mirrors the bash-tool exit-code convention). */
+/** Render one exec result using the bash-tool exit-code convention. */
 function renderExec(result) {
 	const parts = [result.timedOut ? "[timed out]" : `[exit code: ${result.exitCode ?? "null"}]`];
 	if (result.stdout !== "") parts.push("stdout:\n" + result.stdout);
@@ -2763,7 +3383,6 @@ function renderExec(result) {
 	parts.push(`duration: ${result.durationMs} ms`);
 	return parts.join("\n");
 }
-/** Render cluster outcomes compactly. */
 function renderCluster(results) {
 	if (results.length === 0) return "no hosts matched";
 	return results.map((result) => {
@@ -2772,14 +3391,13 @@ function renderCluster(results) {
 		return `${result.alias}: ${status} [exit code: ${result.exitCode ?? "null"}]${tail}`;
 	}).join("\n");
 }
-/** One tunnel line. */
 function renderTunnel(tunnel) {
 	return `${tunnel.id} ${tunnel.alias} 127.0.0.1:${tunnel.localPort} -> ${tunnel.remoteHost}:${tunnel.remotePort} [${tunnel.state}]`;
 }
-/** The host-list tool. */
 function sshListTool(engine) {
 	return defineTool({
 		name: "ssh_list",
+		host: "independent",
 		description: "List configured SSH hosts (alias, host, user, auth, agent forwarding, environment, tags, description). Use ssh_exec etc. with the alias.",
 		parameters: { query: {
 			type: "string",
@@ -2866,10 +3484,10 @@ function sshListTool(engine) {
 		}
 	});
 }
-/** The command-execution tool. */
 function sshExecTool(engine) {
 	return defineTool({
 		name: "ssh_exec",
+		host: "explicit",
 		description: "Execute a shell command on a REMOTE SSH host by alias; the command runs on the remote host, never on this machine. For commands on this machine, use the local bash tool. Prefer combining independent read-only queries into one command.",
 		parameters: {
 			alias: {
@@ -2938,7 +3556,6 @@ function sshExecTool(engine) {
 		}
 	});
 }
-/** The upload tool. */
 function sshUploadTool(engine) {
 	return defineTool({
 		name: "ssh_upload",
@@ -2993,7 +3610,6 @@ function sshUploadTool(engine) {
 		}
 	});
 }
-/** The download tool. */
 function sshDownloadTool(engine) {
 	return defineTool({
 		name: "ssh_download",
@@ -3045,7 +3661,6 @@ function sshDownloadTool(engine) {
 		}
 	});
 }
-/** The tunnel tool. */
 function sshTunnelTool(engine) {
 	return defineTool({
 		name: "ssh_tunnel",
@@ -3197,13 +3812,14 @@ function sshTunnelTool(engine) {
 			if (args.action === "start") {
 				if (args.alias === void 0 || args.remotePort === void 0) throw new Error("alias and remotePort are required for start");
 				try {
+					const tunnel = await engine.startTunnel(args.alias, {
+						remotePort: args.remotePort,
+						remoteHost: args.remoteHost,
+						localPort: args.localPort
+					});
 					return {
-						ok: true,
-						tunnel: await engine.startTunnel(args.alias, {
-							remotePort: args.remotePort,
-							remoteHost: args.remoteHost,
-							localPort: args.localPort
-						})
+						ok: tunnel.state !== "failed",
+						tunnel
 					};
 				} catch (error) {
 					return {
@@ -3240,10 +3856,10 @@ function sshTunnelTool(engine) {
 		}
 	});
 }
-/** The cluster tool. */
 function sshClusterTool(engine) {
 	return defineTool({
 		name: "ssh_cluster",
+		host: "explicit",
 		description: "Run one command concurrently across selected SSH hosts; at least one aliases, environment, or tags filter is required.",
 		parameters: {
 			command: {
@@ -3306,7 +3922,7 @@ function sshClusterTool(engine) {
 			render: (_args, value) => text(renderCluster(value.results ?? []))
 		},
 		async execute(args, exec) {
-			if (!(Array.isArray(args.aliases) && args.aliases.some((alias) => typeof alias === "string" && alias.trim() !== "") || typeof args.environment === "string" && args.environment.trim() !== "" || Array.isArray(args.tags) && args.tags.some((tag) => typeof tag === "string" && tag.trim() !== ""))) throw new Error("ssh_cluster requires aliases, environment, or tags to limit the target set");
+			if (!hasClusterSelector(args)) throw new Error("ssh_cluster requires aliases, environment, or tags to limit the target set");
 			return { results: await engine.cluster({
 				...args,
 				signal: exec.signal
@@ -3317,59 +3933,17 @@ function sshClusterTool(engine) {
 //#endregion
 //#region src/mount-once.ts
 /**
-* Host single-instance guard shared by the plugin family. The family bundle
-* (dsh-web-all / dsh-skins) namespaces every child row id (web-ui-*), so
-* the loader accepts a standalone install of the same package side by side;
-* without this guard the second instance would still re-register the same
-* webserver routes, tools, settings namespaces, and system-prompt sections
-* and fail the boot. mountOnce makes a mount of an already-mounted package a
-* no-op for as long as the first instance lives (the browser half is already
-* deduped by package name in the client module host).
-*
-* A no-op is only safe while the holder is ALIVE. The holder can be disposed
-* long after the refused mount ran its course: the Host reloads a profile by
-* creating the new loader entries before the old ones are torn down (a
-* plugin-manager enable/disable/install write, a settings-driven row reload,
-* HMR), so the new aggregate shell entry mounts its family plugin while the
-* previous entry still owns the name. Dropping that refused mount lost the
-* plugin for good - the previous entry then disposed its own mount, releasing
-* the name with nobody left to take it, and the family row stayed listed as
-* active while its host routes 404ed (the task-board panel showed
-* "board.hostError.notMounted", no degraded record appeared, and only a Host
-* restart recovered it).
-*
-* The refused mount is therefore QUEUED, not dropped, and replayed the moment
-* the holder releases the name - if the waiting fiber is still alive then. The
-* single-instance guarantee is unchanged: exactly one mount is live per
-* package name, and the replay re-enters the guard so a later mount still
-* dedupes against it.
-*
-* The registry rides a global symbol so two module instances of the same
-* package (npm copy vs repository link) still share one verdict. That symbol
-* is a CROSS-REPOSITORY contract, not this file's private state: the four
-* satellite packages (dsh-skins / dsh-pet / dsh-presets /
-* dsh-community-plugins) are separate repositories carrying their own copy of
-* this guard, rebuilt on their own schedule, so the value under `MOUNTED`
-* must keep the shape every published copy reads (a `Set` of package names
-* with `has`/`add`/`delete`). The wait queues this guard added therefore live
-* under their own additive key, and the registry reads back a `Set` even when
-* some other build left a different value there. Changing `MOUNTED`'s shape
-* in place broke that contract once: a satellite's legacy copy created a
-* `Set`, the family's new copy read it as a `Map`, and every family row
-* mounted after it failed with "claims.get is not a function".
-*
-* cordis `ctx.effect` runs its callback immediately and treats the callback's
-* return value as the fiber disposer, so the unmarker is returned, not run.
+* Keeps one live mount per package while preserving a mount refused during an overlapping reload.
+* A refused live fiber waits for the holder and replays unless its own fiber disposes first.
+* MOUNTED is a cross-repository Set contract; WAITERS is additive and tolerates foreign MOUNTED values.
+* Global symbols let npm and linked copies share one verdict.
 */
-/** Published cross-repository contract: package names currently mounted. */
+/** Cross-repository contract: package names currently mounted; the value must remain a Set. */
 const MOUNTED = Symbol.for("dsh-web.mounted-plugins");
-/** Additive key this guard owns: refused mounts waiting for the name. */
+/** Additive key for mounts waiting on a live holder. */
 const WAITERS = Symbol.for("dsh-web.mounted-plugins.waiters");
 /**
-* The shared name registry, always a `Set` whatever another build stored here:
-* a foreign value (an interim shape, a hand-written global) must not take every
-* family plugin down with it.
-* @returns the process-wide set of mounted package names.
+* Repairs a foreign MOUNTED value to a Set so an incompatible build cannot break every family mount.
 */
 function mountedSet() {
 	const registry = globalThis;
@@ -3379,20 +3953,11 @@ function mountedSet() {
 	registry[MOUNTED] = created;
 	return created;
 }
-/** Queue per package name for mounts refused while a holder was alive. */
 function mountWaiters() {
 	const registry = globalThis;
 	return registry[WAITERS] ??= /* @__PURE__ */ new Map();
 }
-/**
-* Wrap a cordis plugin apply so the package runs at most once per process.
-* The first mount registers normally and releases the name when its fiber
-* disposes; a mount refused while that name is held waits for the release and
-* then runs, unless its own fiber disposes first.
-* @param packageName - npm package identity shared by every install source.
-* @param fn - the original plugin apply.
-* @returns an apply of the same shape.
-*/
+/** Wraps apply so one package name is live at a time; refused mounts wait for release unless their fiber disposes first. */
 function mountOnce(packageName, fn) {
 	const mount = (...args) => {
 		const mounted = mountedSet();
@@ -3404,79 +3969,62 @@ function mountOnce(packageName, fn) {
 			const pending = { run: () => {
 				if (alive) mount(...args);
 			} };
+			queue.push(pending);
+			waiters.set(packageName, queue);
 			ctx?.effect?.(() => () => {
 				alive = false;
 				const index = queue.indexOf(pending);
 				if (index >= 0) queue.splice(index, 1);
 			});
-			queue.push(pending);
-			waiters.set(packageName, queue);
+			if (!alive) {
+				const index = queue.indexOf(pending);
+				if (index >= 0) queue.splice(index, 1);
+			}
 			return;
 		}
 		mounted.add(packageName);
-		ctx?.effect?.(() => () => {
+		let released = false;
+		const release = () => {
+			if (released) return;
+			released = true;
 			mounted.delete(packageName);
 			const waiters = mountWaiters();
 			const queue = waiters.get(packageName);
 			if (queue === void 0) return;
 			waiters.delete(packageName);
 			for (const waiter of queue.splice(0)) queueMicrotask(() => {
-				waiter.run();
+				try {
+					waiter.run();
+				} catch {}
 			});
-		});
-		return fn(...args);
+		};
+		try {
+			ctx?.effect?.(() => release);
+			return fn(...args);
+		} catch (error) {
+			release();
+			throw error;
+		}
 	};
 	return mount;
 }
 //#endregion
 //#region src/tool-surface.ts
 /**
-* Family-shared tool-surface conventions for the packages that register
-* model-facing tools.
-*
-* One home for the prompt-section placement and the visibility gate this
-* family previously restated per package.
-*
-* Modelled on the official tool packages:
-* - `@deepseek-ai/dsh-tool-subagent` renders its section through
-*   `tools.get(name, context.scope) === undefined ? '' : text`, so guidance
-*   disappears together with a restricted tool.
-* - 21 of the 22 official tool packages register their tools GLOBALLY and gate
-*   them with a setting, not per agent. Only the Agent Teams tool package —
-*   whose tools belong to one membership — installs into each `agent.ctx`.
-*   This family follows the majority: registration stays global so the
-*   registry's per-scope `restrict()` mask (which filters inherited global
-*   tools and REJECTS scope-local names) can still withhold these tools.
-*
-* Structural types only: this copy lands in packages that do not all depend on
-* the same SDK service packages.
+* Shares prompt placement and visibility conventions for model-facing tools.
+* Tools register globally so scope restriction masks can withhold them; guidance renders only while a described tool remains visible.
+* Structural types avoid forcing every package onto the same SDK services.
 */
-/**
-* Prompt-section order for each package's tool guidance.
-*
-* These sit in the family band between the deployment persona and the SDK's
-* `PLAN_POLICY` (500). Values are owned here rather than written per package so
-* the host plugins whose guidance shares one prompt cannot drift into an
-* accidental tie.
-*/
+/** Family prompt band between the deployment persona and PLAN_POLICY; shared ownership prevents accidental ties. */
 const PLUGIN_TOOL_SECTION_ORDERS = {
 	ssh: 150,
 	"task-board": 200,
 	agents: 220
 };
 /**
-* Build a section provider that renders \`text\` only while at least one of
-* \`toolNames\` is visible to the rendering scope.
-*
-* The native convention: a tool that a restriction, a preset, or a missing
-* registry removed must not leave guidance behind telling the model to call it.
-* An unreadable registry renders the text unchanged — guidance that outlives a
-* momentary read failure is recoverable; guidance for a tool that is gone is
-* not.
-* @param tools - the scoped tool registry, when the deployment serves one.
-* @param toolNames - registered names the guidance describes.
-* @param text - the guidance rendered while they are reachable.
-* @returns the section text provider.
+* Renders guidance only while at least one described tool is visible.
+* PTC exposes only run_code to scoped lookup, so an active run_code falls back to the unscoped registry.
+* A failed lookup keeps the guidance because stale text is recoverable; text for a removed tool is not.
 */
 function visibleToolText(tools, toolNames, text) {
 	if (tools === void 0) return () => text;
@@ -3486,26 +4034,27 @@ function visibleToolText(tools, toolNames, text) {
 		} catch {
 			return text;
 		}
+		if (context.scope !== void 0 && toolNames.length > 0) try {
+			if (tools.get("run_code", context.scope) !== void 0) {
+				for (const name of toolNames) if (tools.get(name) !== void 0) return text;
+			}
+		} catch {
+			return text;
+		}
 		return "";
 	};
 }
 //#endregion
 //#region src/index.ts
-/** Stable cordis plugin name. */
 const name = "ssh";
-/** Services required before the SSH surfaces can mount. */
 const inject = [
 	"webServer",
 	"tools",
 	"systemPrompt"
 ];
 /**
-* Plugin config schema. Under the 0.1.7 settings model this schema IS the
-* entry's settings page: the Host derives one form per profile entry from it
-* and serves it through the shared configuration forms. Every field is
-* `volatile()`, which is what puts it on that page and what lets an edit reach
-* a running instance without a remount: the loader commits the new value into
-* the field's reference and announces `loader/volatile-update` on this fiber.
+* The Host derives this entry's settings form from this schema. Every field is
+* volatile so edits reach the running instance without a remount.
 */
 const Config = z.object({
 	announceToAgent: z.boolean().default(false).volatile(),
@@ -3513,10 +4062,9 @@ const Config = z.object({
 	terminalFontFamily: z.string().default("").volatile(),
 	connectTimeoutMs: z.number().step(1).min(1e3).max(6e5).default(DEFAULT_CONNECT_TIMEOUT_MS).volatile().description("TCP connect, SSH key exchange and user authentication timeout in milliseconds; raise it for hosts whose authentication is slow.")
 });
-/** Schema defaults, re-read for hand-built test contexts (the loader applies them normally). */
+/** Schema defaults for hand-built contexts; the loader applies them normally. */
 const DEFAULT_ANNOUNCE = false;
 const DEFAULT_ENABLED = true;
-/** Read one resolved config field, following the live reference the schema produces. */
 function readConfigField(field, fallback) {
 	if (field === void 0) return fallback;
 	if (typeof field === "object" && field !== null && typeof field.get === "function") {
@@ -3525,15 +4073,12 @@ function readConfigField(field, fallback) {
 	}
 	return field;
 }
-/** Raw config the profile declares for this entry, when the loader exposes it. */
 function profileConfig(ctx) {
 	const config = ctx.fiber.entry?.options?.config;
 	if (typeof config !== "object" || config === null || Array.isArray(config)) return void 0;
 	return config;
 }
-/** Order of the announcement section within the shared tool-guidance band. */
 const SECTION_ORDER = PLUGIN_TOOL_SECTION_ORDERS.ssh;
-/** The six agent-tool names this plugin's announcement describes. */
 const SSH_TOOL_NAMES = [
 	"ssh_list",
 	"ssh_exec",
@@ -3542,23 +4087,42 @@ const SSH_TOOL_NAMES = [
 	"ssh_tunnel",
 	"ssh_cluster"
 ];
-/** Model-facing announcement: plugin presence, capabilities, and limits. */
-const SSH_GUIDANCE = "本机已安装 dsh-ssh 插件（DSH 远程 SSH 运维）：侧边栏「SSH」入口；在 dsh-web 插件全家桶仓库（packages/dsh-ssh）统一维护。能力：主机配置存 $DSH_HOME/dsh-ssh.json（默认 ~/.dsh）（可从 ~/.ssh/config 导入）；持久连接池复用长连接（空闲 30 分钟自动断开）；ssh_list 列出主机、ssh_exec 执行远程命令、ssh_upload/ssh_download 传输文件、ssh_tunnel 本地端口转发（访问远程数据库/内网服务）、ssh_cluster 按 aliases/environment/tags 至少一种非空 selector 筛选后集群并发执行；支持密钥/密码/ssh-agent 认证、passphrase 密钥、ProxyJump 跳板机（别名或 [user@]host[:port] 地址）与 OpenSSH 语义的 ProxyCommand（跳过堡垒机客户端场景，只能由用户在 GUI 配置，agent 不可写）；Web 终端走 WebSocket。限制：主机操作由用户在 GUI 中配置后 agent 方可使用；密码以明文存在用户主目录私有文件（权限 0600）；命令输出原样返回、可能含敏感信息；断线重连可能重放非幂等命令；传输/执行消耗真实远程资源，先确认再操作。路径区分：本机（dsh host）上的文件与命令一律用本地工具（read / write / edit / bash），ssh_* 工具只针对远程主机上的路径。用户提到「SSH / 远程服务器 / 服务器操作 / 跳板机 / 隧道 / 部署 / 上传下载」时即指本插件，请据此协作。";
-/**
-* Mount the SSH engine, routes, tools, and announcement.
-* @param ctx - host plugin context carrying webServer/tools/systemPrompt.
-* @param config - resolved plugin config (schema defaults applied by the loader).
-*/
-const apply = mountOnce("@linxin666/dsh-ssh", applyImpl);
-function applyImpl(ctx, config) {
-	const store = new HostStore();
+const SSH_GUIDANCE = "本机已安装 dsh-ssh 插件（DSH 远程 SSH 运维）：侧边栏「SSH」入口；在 dsh-web 插件全家桶仓库（packages/dsh-ssh）统一维护。能力：主机配置存 $DSH_HOME/dsh-ssh.json（默认 ~/.dsh）（可从 ~/.ssh/config 导入）；持久连接池复用长连接（空闲 30 分钟自动断开）；ssh_list 列出主机、ssh_exec 执行远程命令、ssh_upload/ssh_download 传输文件、ssh_tunnel 本地端口转发（访问远程数据库/内网服务）、ssh_cluster 按 aliases/environment/tags 至少一种非空 selector 筛选后集群并发执行；支持密钥/密码/ssh-agent 认证、passphrase 密钥、ProxyJump 跳板机（别名或 [user@]host[:port] 地址）与 OpenSSH 语义的 ProxyCommand（跳过堡垒机客户端场景，只能由用户在 GUI 配置，agent 不可写）；Web 终端走 WebSocket。限制：主机操作由用户在 GUI 中配置后 agent 方可使用；密码、密钥口令与导入的私钥正文由系统钥匙串中的主密钥加密，配置文件只存密文；命令输出原样返回、可能含敏感信息；断线重连可能重放非幂等命令；传输/执行消耗真实远程资源，先确认再操作。路径区分：本机（dsh host）上的文件与命令一律用本地工具（read / write / edit / bash），ssh_* 工具只针对远程主机上的路径。用户提到「SSH / 远程服务器 / 服务器操作 / 跳板机 / 隧道 / 部署 / 上传下载」时即指本插件，请据此协作。";
+/** Forward the public host summary while withholding the privileged ProxyCommand text. */
+function toServiceHost(summary) {
+	const { proxyCommand: _proxyCommand, ...host } = summary;
+	return host;
+}
+/** Forward to the existing engine so consumers share one Host store and connection pool. */
+function createService(engine) {
+	return {
+		apiVersion: 1,
+		hosts: {
+			list: () => engine.list().map(toServiceHost),
+			find: (alias) => {
+				const summary = engine.find(alias);
+				return summary === void 0 ? void 0 : toServiceHost(summary);
+			}
+		},
+		exec: (alias, command, options) => engine.exec(alias, command, options?.timeoutMs, options?.signal),
+		upload: (alias, localPath, remotePath) => engine.upload(alias, localPath, remotePath, false),
+		download: (alias, remotePath, localPath) => engine.download(alias, remotePath, localPath)
+	};
+}
+function createApply(createStore = () => new HostStore()) {
+	return mountOnce("@linxin666/dsh-ssh", (ctx, config) => {
+		applyImpl(ctx, config, createStore());
+	});
+}
+const apply = createApply();
+function applyImpl(ctx, config, store) {
 	const engine = new SshEngine(store, { connectTimeoutMs: readConfigField(config?.connectTimeoutMs, DEFAULT_CONNECT_TIMEOUT_MS) });
 	ctx.effect(() => () => {
 		engine.dispose();
 	}, "dsh-ssh: engine");
 	const resolve = () => {
 		let enabled = readConfigField(config?.enabled, DEFAULT_ENABLED);
-		if (enabled === false && profileConfig(ctx)?.enabled === void 0 && store.list().length > 0) enabled = true;
+		if (enabled === false && profileConfig(ctx)?.enabled === void 0 && store.hasStoredHosts()) enabled = true;
 		return {
 			announceToAgent: readConfigField(config?.announceToAgent, DEFAULT_ANNOUNCE),
 			enabled
@@ -3566,7 +4130,8 @@ function applyImpl(ctx, config) {
 	};
 	const { routes, upgrade, terminalSessions } = makeRoutes({
 		store,
-		engine
+		engine,
+		connection: captureConnection(ctx, "dsh-ssh: connection trust")
 	});
 	let disposeRoutes;
 	const tools = [
@@ -3579,28 +4144,36 @@ function applyImpl(ctx, config) {
 	];
 	let disposeTools;
 	let disposeSection;
+	let disposeService;
 	const sync = () => {
 		engine.setConnectTimeout(readConfigField(config?.connectTimeoutMs, DEFAULT_CONNECT_TIMEOUT_MS));
 		const value = resolve();
-		if (disposeSection !== void 0) {
+		const wantSection = value.enabled && value.announceToAgent;
+		if (!wantSection && disposeSection !== void 0) {
 			disposeSection();
 			disposeSection = void 0;
 		}
-		if (disposeRoutes !== void 0) {
-			disposeRoutes();
-			disposeRoutes = void 0;
+		if (!value.enabled) {
+			if (disposeRoutes !== void 0) {
+				disposeRoutes();
+				disposeRoutes = void 0;
+			}
+			if (disposeTools !== void 0) {
+				disposeTools();
+				disposeTools = void 0;
+			}
+			if (disposeService !== void 0) {
+				disposeService();
+				disposeService = void 0;
+			}
+			return;
 		}
-		if (disposeTools !== void 0) {
-			disposeTools();
-			disposeTools = void 0;
-		}
-		if (!value.enabled) return;
-		if (value.announceToAgent) disposeSection = ctx.systemPrompt.section({
+		if (wantSection && disposeSection === void 0) disposeSection = ctx.systemPrompt.section({
 			name: "plugin:dsh-ssh",
 			order: SECTION_ORDER,
 			text: visibleToolText(ctx.tools, SSH_TOOL_NAMES, SSH_GUIDANCE)
 		});
-		disposeRoutes = ctx.effect(() => {
+		if (disposeRoutes === void 0) disposeRoutes = ctx.effect(() => {
 			const disposers = routes.map((route) => ctx.webServer.register(route));
 			const upgradeDisposer = ctx.webServer.registerUpgrade(upgrade);
 			return () => {
@@ -3609,12 +4182,13 @@ function applyImpl(ctx, config) {
 				terminalSessions.dispose();
 			};
 		}, "dsh-ssh: routes");
-		disposeTools = ctx.effect(() => {
+		if (disposeTools === void 0) disposeTools = ctx.effect(() => {
 			const disposers = tools.map((tool) => ctx.tools.register(tool));
 			return () => {
 				for (const dispose of disposers) dispose();
 			};
 		}, "dsh-ssh: tools");
+		if (disposeService === void 0 && typeof ctx.provide === "function") disposeService = ctx.provide(DSH_SSH_SERVICE, createService(engine));
 	};
 	ctx.on("loader/volatile-update", () => {
 		sync();
@@ -3622,4 +4196,4 @@ function applyImpl(ctx, config) {
 	sync();
 }
 //#endregion
-export { Config, SSH_GUIDANCE, apply, inject, name };
+export { Config, SSH_GUIDANCE, apply, createApply, inject, name };

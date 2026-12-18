@@ -1,19 +1,11 @@
 /**
- * Pure Chat-snapshot readers and executed-rewind cut derivation.
+ * Rewind-marker cut derivation and message image readers, pure.
  *
  * @module dsh-rewind/client/hidden
  */
-import type { CommandNode } from '@deepseek-ai/dsh-client-ui-conversation/client';
-/**
- * The internal engine channel every client call is sent to. Mirrored by
- * `ENGINE_COMMAND` in `src/index.ts` — the two bundles share no module.
- */
-export declare const ENGINE_COMMAND = "rewind-plugin";
-/** Legacy engine command name. */
-export declare const LEGACY_ENGINE_COMMAND = "rewind";
-/** Engine command names the client recognizes. */
-export declare const ENGINE_COMMANDS: ReadonlySet<string>;
-/** A Chat-snapshot view node as the client readers see it. */
+/** The retired engine channel; its rows appear only in older session logs. */
+export declare const RETIRED_REWIND_COMMAND = "rewind-plugin";
+/** A Chat-snapshot view node. */
 export interface ChatConversationViewNode {
     readonly key: string;
     readonly kind?: string;
@@ -29,65 +21,6 @@ export interface ChatConversationViewNode {
     /** Chat-only row visibility; absent on older test doubles. */
     readonly visibility?: 'visible' | 'hidden';
 }
-/** Minimal Chat-snapshot reader the client helpers need. */
-export interface HiddenChat {
-    readonly order: readonly string[];
-    readonly nodes: {
-        get(key: string): ChatConversationViewNode | undefined;
-        /** Every materialized node, including hidden ones. Absent on older snapshots. */
-        values?(): readonly ChatConversationViewNode[];
-    };
-}
-/**
- * Every materialized Chat node, preferring the store's own values (which also
- * includes rows the visibility layer hid) and falling back to the visible
- * order for older snapshots / test doubles.
- * @param chat - the live chat snapshot, when available.
- * @returns all nodes in store insertion order.
- */
-export declare function chatNodesOf(chat: HiddenChat | undefined): readonly ChatConversationViewNode[];
-/**
- * Reader for one session's live chat snapshot: the chat is served by the
- * `uiConversation` service's named "chat" view (contributed by
- * dsh-client-ui-chat through the uiSession slot hook).
- */
-export type ChatOf = (session: {
-    readonly sessionId: string;
-} | undefined) => HiddenChat | undefined;
-/**
- * Subscribe to one session's live chat-update signal, for waiting on a chat
- * snapshot change without polling. The `uiConversation` "chat" view's own
- * `subscribe` is the chat-update signal; `cb` fires whenever the
- * chat snapshot invalidates.
- */
-export type ChatWatch = (sessionId: string, cb: () => void) => () => void;
-/**
- * Choose the chat-update subscription for `waitForCommand`: the
- * `uiConversation` "chat" view's own `subscribe`. Extracted as a pure
- * channel-selection step so the resolver is unit-testable; the resolver is
- * injected by the caller (see `watchChat` in index.ts). Never throws.
- */
-export declare function resolveChatWatch(resolveView: (sessionId: string) => {
-    subscribe?(cb: () => void): () => void;
-} | undefined, sessionId: string, cb: () => void): () => void;
-/**
- * Resolve the chat snapshot from the `uiConversation` "chat" view. The view's
- * `getSnapshot()` returns undefined until the named view is registered, which
- * degrades to `undefined` (no targets — never a crash).
- */
-export declare function chatSnapshotOf(chatView: {
-    getSnapshot(): unknown;
-} | undefined): HiddenChat | undefined;
-/**
- * The plain text of the human message at `seq` in the chat snapshot, for
- * filling the composer after a withdraw. Accepts BOTH `user` and `steering`
- * nodes: a plan-mode (`/plan <text>`) input is delivered through the agent
- * inbox next-step and claimed, so it renders as `steering`, and its text must
- * still return to the composer (`rewind-flow.ts` `runRewindAndFill`). State absent
- * → undefined; a message with no text blocks → ''. Same text-blocks join the
- * candidate side uses.
- */
-export declare function messageTextAt(chat: HiddenChat | undefined, seq: number): string | undefined;
 /**
  * A durable image reference carried by an `image` content block in the chat
  * snapshot, read structurally (the harness's `ImageAttachmentRef` from
@@ -122,36 +55,17 @@ export interface ImageBlockLike {
  * @returns the image references, in message order.
  */
 export declare function imageRefsOf(content: readonly ImageBlockLike[] | undefined): readonly MessageImageRef[];
-/**
- * The durable image references of the human message at `seq` in the chat
- * snapshot, in message order. The composer-refill counterpart of
- * `messageTextAt` (see `rewind-flow.ts` `runRewindAndFill`): rewinding an
- * image-bearing message restores its pictures into the composer so the
- * withdraw does not silently drop them.
- *
- * Reads the same node kinds as `messageTextAt` (`user` and `steering`).
- * Blocks tolerate malformed or missing references (skipped, never a throw),
- * and `image/offload` projections leave the durable reference in place —
- * which is all the host image read needs. `file` blocks are intentionally
- * excluded: the harness exposes no client-side file-bytes loader (file
- * uploads go one-way), so a file is not restorable.
- * State absent → undefined; a message without images → [].
- */
-export declare function messageAttachmentsAt(chat: HiddenChat | undefined, seq: number): readonly MessageImageRef[] | undefined;
-/**
- * Extract the rewind target seq from a `/rewind` command's structured `args`
- * (e.g. `@5 chat`). Locale-independent — never parses the
- * host's human outcome copy.
- */
-export declare function targetSeqOfArgs(args: string | null | undefined): number | undefined;
-/**
- * True when one of this plugin's engine command nodes is an EXECUTED rewind for
- * `seq` — the admission form the popover drives (`@<seq> chat` / `both`) that
- * settled with a marker-carrying success outcome. The composer refill waits for
- * exactly this node after the user confirms, so a history-loaded command can
- * never trigger a fill.
- */
-export declare function isExecutedRewindCommand(node: CommandNode, seq: number): boolean;
+/** The Conversation Definition kind that publishes the marker node. */
+export declare const REWIND_MARKER_KIND = "rewind-marker";
+/** The marker node's cut coordinates. */
+export interface RewindMarkerData {
+    /** First withdrawn anchor seq (the target user message). */
+    readonly target: number;
+    /** The marker event's seq, the last withdrawn anchor seq. */
+    readonly marker: number;
+}
+/** True for a Chat node carrying the marker's cut coordinates. */
+export declare function hasRewindMarker(node: ChatConversationViewNode): boolean;
 /** One executed rewind's cut: the target seq through the marker's seq, inclusive. */
 export interface RewindCut {
     /** First withdrawn anchor seq. */
@@ -160,10 +74,11 @@ export interface RewindCut {
     readonly marker: number;
 }
 /**
- * Read every executed rewind cut from a node set. Internal probes never
- * contribute; a success without a marker rewound nothing; a command whose
- * args carry no `@<seq>` target has no recoverable span.
- * @param nodes - every materialized Chat node.
- * @returns one cut per marker-carrying successful engine command, in input order.
+ * Read every executed rewind cut from the marker nodes a Chat builder receives.
+ * The marker node is produced by this plugin's marker Definition from the
+ * durable rewind marker event, so the cut survives reloads and is independent
+ * of how the rewind was triggered.
+ * @param nodes - materialized marker nodes.
+ * @returns one cut per valid marker node, in input order.
  */
 export declare function rewindCutsOf(nodes: Iterable<ChatConversationViewNode>): RewindCut[];

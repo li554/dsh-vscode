@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client';
-import type { MessageId } from '@deepseek-ai/dsh-llm/brand';
+import type { MessageId } from '@deepseek-ai/dsh-llm/types';
 import { SessionSeq, type SessionId } from '@deepseek-ai/dsh-session/types';
 import type { PromptContentPart, QueueAction, SessionRequestId } from '../../types.ts';
 import type { BeginSubmissionInput, SessionFace, SubmissionHandle } from '../contract/session.ts';
@@ -166,7 +166,7 @@ export declare class Session implements SessionFace {
      */
     readAttachment(attachment: ImageAttachmentRef): Promise<RemoteResult<{
         attachment: ImageAttachmentRef;
-        data: Uint8Array;
+        data: Uint8Array<ArrayBuffer>;
     }>>;
     /** Apply one operation to a still-pending queue occurrence. */
     updateQueue(itemId: MessageId, action: QueueAction): Promise<RemoteResult<{
@@ -252,13 +252,27 @@ export declare class Session implements SessionFace {
      * @param blank - New Session display state after Manager reconciliation.
      */
     handleBlank(blank: boolean): void;
-    /** `api-session/removed` relay: flag the snapshot while retaining the resident instance. */
-    handleRemoved(): void;
+    /**
+     * Set `SessionSnapshot.removed`; the resident instance is retained.
+     * @param removed - whether the Host Session list omits this Session.
+     */
+    handleRemoved(removed: boolean): void;
     /**
      * `api-session/error` relay: the outlet for live failures with no turn position.
      * @param message - the stringified error.
      */
     handleAgentError(message: string): void;
+    /**
+     * Keep only the last page visible and buffer the older entries in the event stream, so paging back returns them
+     * without a request. Applies only to an open window longer than one page with no paging in progress.
+     */
+    bufferOlder(): void;
+    /**
+     * Close the event connection and drop the window while keeping the Session object, including pending
+     * submission echoes; the next `open()` connects as the first open did.
+     * @returns when the Remote iterator has completed teardown.
+     */
+    disconnect(): Promise<void>;
     /**
      * Stop the Session's live Remote source.
      * @returns when the Remote iterator has completed teardown.
