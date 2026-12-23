@@ -110,6 +110,13 @@ const ext = require(path.join(ROOT, "src", "extension.js"));
   check("no adaptive directory-picker override in the overlay", !/^- id: directory-picker$/m.test(text) && !text.includes("dsh-host-directory-picker") && !text.includes("dsh-client-ui-directory-picker"));
   check("enables the built-in sidebar browser", /^- id: ui-sidebar-browser$\n  disabled: false$/m.test(text));
   check("overlay mentions no retired modlens plugin", !text.toLowerCase().includes("modlens"));
+  const webManifest = JSON.parse(fs.readFileSync(path.join(PROFILE, "package.json"), "utf8"));
+  const bundles = webManifest?.dsh?.profile?.bundles ?? [];
+  const shimIndex = bundles.indexOf("dsh-gitlab-shim");
+  const forgeIndex = bundles.indexOf("@deepseek-ai/dsh-experimental-forge-bundle");
+  check("profile enables the bundled GitLab shim plugin", shimIndex >= 0);
+  check("profile enables the official Forge feature bundle", forgeIndex >= 0);
+  check("shim bundle is ordered before the Forge bundle", shimIndex >= 0 && forgeIndex >= 0 && shimIndex < forgeIndex, bundles.join(", "));
 
   console.log("\n3. the user's own patch file is untouched");
   check("cordis.patch.yml unchanged", fs.readFileSync(path.join(PROFILE, "cordis.patch.yml"), "utf8") === USER_PATCH);
@@ -143,6 +150,9 @@ const ext = require(path.join(ROOT, "src", "extension.js"));
   check("directory-picker (auto) is present and enabled", /id: directory-picker\s+name: '@deepseek-ai\/dsh-host-directory-picker-auto'/.test(out) && !/id: directory-picker\s+name: '@deepseek-ai\/dsh-host-directory-picker-auto'\s+disabled: true/.test(out));
   check("both directory-picker surfaces are declared by the platform", out.includes("@deepseek-ai/dsh-client-ui-directory-picker-browse") && out.includes("@deepseek-ai/dsh-client-ui-directory-picker-native"));
   check("sidebar browser is enabled", /id: ui-sidebar-browser\s+name: '@deepseek-ai\/dsh-client-ui-sidebar-browser'\s+disabled: false/.test(out));
+  check("composed config mounts the standalone GitLab shim", /name:\s+dsh-gitlab-shim/.test(out));
+  check("composed config mounts the official GitLab provider", out.includes("@deepseek-ai/dsh-forge-gitlab"));
+  check("composed config mounts the official Code Review panel", out.includes("@deepseek-ai/dsh-experimental-client-ui-forge"));
 
   // The overlay must not add or remove any plugin rows: it only toggles the
   // existing browser row. A patch row with a bare `id` could otherwise have

@@ -1,0 +1,4 @@
+{
+  "$policy": "历史上发布过、现在既没有定义、也没有登记别名的 id 必须在这里留下 reason + fallback + since，否则 check-preset-compat 判失败。0.2.9 之后所有历史 id 都已进 legacy-preset-map.json 的别名表，所以这里是空的；保留该机制是为了以后真有无法解析的 id 时有地方记账。",
+  "$format": "exceptions[id] = { reason, fallback, since }；冻结 id（canonical 与 balance）不允许出现在这里"
+}

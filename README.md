@@ -1,11 +1,11 @@
 # DeepSeek Harness for VS Code
 
-[![version](https://img.shields.io/badge/version-0.5.1-blue.svg)](package.json)
+[![version](https://img.shields.io/badge/version-0.5.6-blue.svg)](package.json)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-%40deepseek--ai%2Fdsh%200.3.0--rc.2-4b5563.svg)](docs/upgrade/0.3.0-rc.2-deltas.md)
 [![vscode](https://img.shields.io/badge/VS%20Code-%E2%89%A51.105-007ACC.svg)](https://code.visualstudio.com/)
 
-在 VS Code 侧边栏里运行完整的 DeepSeek Harness（DSH）：对话、子代理、内置生态插件、SSH、三层记忆、上下文压缩、Git 管理、元素批注、过程播报与插件管理，开箱即用。扩展自带运行时、网页前端和插件，用户机器不需要额外安装 Node.js、npm、pnpm 或 Python。
+在 VS Code 侧边栏里运行完整的 DeepSeek Harness（DSH）：对话、子代理、内置生态插件、SSH、三层记忆、上下文分析、上下文压缩、Git 管理、元素批注、过程播报与插件管理，开箱即用。扩展自带运行时、网页前端和插件，用户机器不需要额外安装 Node.js、npm、pnpm 或 Python。
 
 当前构建面向 **Windows x64**，平台版本为 `@deepseek-ai/dsh@0.3.0-rc.2`（与 DSH NEXT 2.0.28-next 内置底座一致）。
 
@@ -18,12 +18,18 @@
 ## 功能特性
 
 - **VS Code 原生侧边栏面板**：内嵌完整 DSH Web 界面；宿主运行在 OS 分配的随机端口，扩展在本地回环端口上提供鉴权中转代理，启动令牌不会进入 Webview。
-- **内置生态插件**：随附自动续写、对话回退、上下文压缩、三层记忆、SSH、Git 管理、架构图 Skill、右侧栏工作台、元素批注、归档管理、中文界面等插件，无需联网安装。
+- **内置生态插件**：随附自动续写、对话回退、上下文分析（`dsh-context`）、上下文压缩（`dsh-live-compact`）、Flash 精简预设、三层记忆、SSH、Git 管理、架构图 Skill、右侧栏工作台、元素批注、过程播报、归档管理、中文界面（默认停用）等插件，无需联网安装。
 - **随附插件可管理**：在插件页「已安装 → 已安装插件」中启停或卸载随附插件；状态记录在 profile 的 `.dsh-vscode-baked.json`，可用命令恢复。
 - **崩溃恢复与本地服务自检（0.4.9 / 0.4.10）**：启动成功后保存健康配置快照；启动失败、插件加载失败或界面超时未就绪时打开恢复视图，可修复被改坏的随附插件、恢复最近健康配置、检查本地代理服务。
 - **端口冲突自愈**：`dsh.port` 默认从 `37750` 开始；代理端口与 `dsh-annotate` 的 8 个预览端口组成一个 9 端口块，整块被占用时自动切换到下一空闲块。
 - **dsh-annotate 元素批注**：右侧栏 Annotations 页签（`Ctrl+Shift+B`），支持本地开发服务器与工作区内的 HTML 文件（包括嵌套子目录）；在 `dsh-better-sidebar` 中打开 HTML 文件时，可直接点击标签栏的「页面批注」，或从 Annotations 的「侧边栏中打开的 HTML」入口进入。点击页面元素写批注、发送到输入框；自带 loopback 预览代理与 iframe 遮罩。
 - **过程播报（0.5.1）**：内置 `dsh-plugin-progress-narration@0.2.12`，在对话输入框右侧提供气泡按钮，可切换「克制 / 标准 / 话多」三档说话密度，让模型干活时定期用一两句正文播报进度；可关闭；仅对主代理生效，不干扰子代理。
+- **上下文洞察与费用估算（0.5.3）**：内置 `dsh-context@0.99.1`，提供侧栏「上下文洞察」仪表盘、会话「上下文」视图、`/context` 命令与子 Agent 家族；可查看 Token 组成、缓存命中率、每步用量、预估费用和 DeepSeek 余额。它不是压缩引擎，不与 `dsh-live-compact` 争用 `compaction-spine`，两者可以同时启用。
+- **GitLab 变更请求与代码评审（0.5.4）**：内置独立的 `dsh-gitlab-shim` 插件，并默认启用平台官方 Forge 套件（工作树、GitHub/GitLab provider、代码评审面板）。该插件生成随扩展运行的 `glab` 包装器，离线实现 Forge 所需的 `auth` / `api` 命令，因此**机器上无需安装 GitLab CLI**；在命令面板用 **DeepSeek Harness: Set GitLab Token** 保存 GitLab 访问令牌（需要 `api` 权限）即可。原始 `dsh-forge-gitlab` 代码未被修改。
+- **后台 GitLab 监控与 DSH 内弹窗（0.5.6）**：`dsh-gitlab-shim@1.1.1` 在宿主内独立轮询 GitLab（**默认每 15 秒**），**不依赖 Forge 的变更请求页是否打开**；只要 VS Code 与 DSH 宿主在运行就会持续检查。它跟踪当前用户作为作者、指派人或评审人的开放 MR：新增评审请求、其他相关新 MR，或已跟踪 MR 的 head 提交变化时，把提醒持久化入队；DSH 页面可见时会在**当前任意页面的顶部弹出 DSH 通知条**（点击可打开 MR、可关闭，30 秒自动消失），不会调用 VS Code 通知。页面隐藏或重启时提醒保留到下次可见，首次轮询只建立静默基线，避免把已有 MR 全部提醒一遍。
+- **上下文压缩（0.5.2）**：内置 `dsh-live-compact@1.2.2` 替代已移除的 `billion-context`，接管 `compaction-spine` 压缩引擎（`takeoverPresets: true`）；旧 profile 中的 `billion-context` 在升级后首次启动时自动清理。
+- **Flash 精简预设（0.5.2）**：内置 `dsh-flash-presets@0.4.4`，提供 `flash-lean-ptc-v3-5` 与 `flash-lean-ptc-v3-5-balance` 两个 Flash Lean 预设，以及 `flash-sh` 工具和压缩/缓存集成（随包附带 win32 `flash-sh.exe`）。预设选择器共 7 个预设（5 个平台内置 + 2 个 Flash）。
+- **`dsh-zh-kit` 默认停用（0.5.2）**：插件仍随扩展内置并在「已安装插件」中可见，但新装或首次升级后默认不启用，可在插件页手动打开；默认停用状态用 `<profile>/.dsh-vscode-defaults.json` 记录已应用的默认项，之后重启会保留你的启用选择。
 - **内置浏览器页签（0.4.13）**：扩展默认启用平台 `ui-sidebar-browser`，右侧栏可以浏览 HTTP(S) 与 loopback 页面（Web profile 使用 sandbox iframe；拒绝嵌入的站点需改用外部浏览器；VS Code Webview 内访问本地端口仍受扩展声明的端口映射限制）。
 - **数据与扩展隔离**：会话、设置、记忆与插件数据默认位于 VS Code 的 `globalStorage` 下的独立 DSH_HOME，升级或卸载扩展不会丢失会话；可用 `dsh.dshHome` 指向已有 DSH_HOME。
 
@@ -35,7 +41,9 @@
 | --- | --- | --- |
 | `dsh-client-auto-continue` | 0.24.0 | 请求被网络错误等非人为原因中断时自动续写 |
 | `dsh-rewind-plugin` | 0.28.1 | 对话回退/撤销（`/undo`、消息行与头部回退按钮、fork 会话、影子 Git 文件恢复） |
-| `billion-context` | 0.1.219 | 上下文压缩引擎；替代已移除的 `dsh-live-compact`，自带嵌套 `node_modules` |
+| `dsh-context` | 0.99.1 | 上下文洞察与管理：侧栏仪表盘、会话上下文视图、`/context`、缓存命中率和费用估算；与 `dsh-live-compact` 可共存 |
+| `dsh-live-compact` | 1.2.2 | 上下文压缩引擎（`compaction-spine` 接管）；替代已移除的 `billion-context`，不可与 `dsh-compaction-weave` 同时启用 |
+| `dsh-flash-presets` | 0.4.4 | Flash 精简预设：`flash-lean-ptc-v3-5` / `flash-lean-ptc-v3-5-balance` 两个预设与 flash-sh 工具/压缩集成，随带 win32 `flash-sh.exe` |
 | `dsh-mnemon` | 0.5.71 | 三层记忆（Runtime / Documents / Memory Spaces），含随附的 source / strategy / provider 兄弟包与本地 Mnemon 二进制（0.2.15） |
 | `@linxin666/dsh-ssh` | 0.4.27 | SSH 远程：模型工具、设置页主机配置、Web 终端 / SFTP；仅出站连接（0.4.28+ 需要 DSH ≥0.3.0-rc.3，本版固定在兼容的 0.4.27） |
 | `@duke-dsh-plugins/dsh-git-manager` | 1.7.2 | Git 工作区管理：status/diff、分支、提交历史、worktree 等 |
@@ -43,11 +51,14 @@
 | `dsh-better-sidebar` | 0.35.1 | 右侧栏工作台：文件、CodeMirror 编辑器、真实终端、Git、子代理与后台任务页。**浏览器页签由平台的 `ui-sidebar-browser` 提供，0.4.13 起由扩展覆盖层在 web profile 中启用** |
 | `dsh-annotate` | 0.1.15 | 页面元素批注：本地 dev server 与工作区 HTML 文件预览、点击元素写批注、发送到输入框；与 better-sidebar 的 HTML 标签页打通（「页面批注」入口），支持嵌套静态页与 Windows 路径；预览服务使用固定端口池 |
 | `dsh-plugin-progress-narration` | 0.2.12 | 过程播报：输入框右侧气泡按钮、三档说话密度与系统提示注入；本地适配 DSH 0.3 主代理识别（`session.header.origin`）、Schemastery 定位与插件头部注释 |
+| `dsh-gitlab-shim` | 1.1.1 | 独立的 GitLab CLI shim 插件：为官方 Forge provider 生成 `glab` 包装器，实现 `auth status/login/logout` 与 `api`（REST/GraphQL 读写）；不修改 Forge 原始代码，无需安装 `glab`，凭证保存在 `<DSH_HOME>/gitlab-cli/credentials.json`。另含始终运行的后台 MR 监控（默认 15 秒）和 DSH 内提醒条 |
 | `@mlgbnb/dsh-archive-manager` | 1.0.10 | 归档任务列表 / 恢复 / 删除 |
-| `dsh-zh-kit` | 0.1.2 | 中文界面与中文输入体验 |
+| `dsh-zh-kit` | 0.1.2 | 中文界面与中文输入体验；**默认停用**，需在插件页手动启用 |
 | `_hostdeps/` | — | 各插件共享的宿主依赖（ssh2、ws、zod、yaml、@xterm、@napi-rs/keyring、node-pty、schemastery 等），移植时扁平化进 profile 的 `node_modules` |
 
 > `dsh-mnemon` 的 provider / source / strategy 成员包以兄弟包形式放在 `plugins/bundled/`，由各自 bundle 的 cordis patch 认领，不在 `BUNDLED_PLUGINS` 主列表中。
+
+> `dsh-zh-kit` 是内置但默认停用的插件：新 profile 初始不启用；旧 profile 首次升级到 0.5.2 会被停用一次并写入 `<profile>/.dsh-vscode-defaults.json`，之后在插件页重新启用即可持久保留。
 
 ## 快速开始
 
@@ -81,9 +92,11 @@
 | **DeepSeek Harness: Open in External Browser** | 在系统浏览器中打开带令牌的宿主地址（逃生通道） |
 | **DeepSeek Harness: Show Host Logs** | 打开宿主 stdout/stderr 输出通道 |
 | **DeepSeek Harness: Migrate Legacy Home** | 从旧发行者的 `globalStorage` 复制会话与设置 |
-| **DeepSeek Harness: Restore Bundled Plugins** | 将全部随附插件重新标记为已安装并启用（重置单插件状态），随后重启宿主；总开关关闭时只恢复状态 |
+| **DeepSeek Harness: Restore Bundled Plugins** | 将全部随附插件重新标记为已安装，默认启用的插件同时启用；默认停用的插件（如 `dsh-zh-kit`）保持停用，随后重启宿主；总开关关闭时只恢复状态 |
 | **DeepSeek Harness: Recover Bundled Plugins** | 从扩展内的原始副本强制修复已安装的随附插件文件，保留停用 / 卸载选择；不重置状态 |
 | **DeepSeek Harness: Restore Healthy Configuration** | 恢复最近一次健康配置快照（仅配置，不含会话 / 记忆 / 插件数据），随后重启宿主 |
+| **DeepSeek Harness: Set GitLab Token** | 输入 GitLab 地址（默认 `https://gitlab.com`）和具有 `api` 权限的访问令牌，验证后保存到当前 DSH_HOME 并重启宿主；令牌只存本机、不写设置或日志 |
+| **DeepSeek Harness: Clear GitLab Token** | 选择并清除已保存的 GitLab 主机令牌，随后重启宿主 |
 
 ## 设置
 
@@ -191,7 +204,7 @@ dsh-vscode/
 python .smoke/pack.py
 ```
 
-`pack.py` 在打包前会执行 `platform-patches.py verify`（平台补丁缺失/漂移则拒绝打包），并将平台中非 Windows 的 wasm 回退包（`libreoffice-kit-wasm`、`sharp-wasm32`）裁剪掉。当前产物约 **285 MB**（约 35,000 个文件），包含 README、恢复视图截图、`vendor/` 与 `plugins/bundled/`。打包后可用：
+`pack.py` 在打包前会执行 `platform-patches.py verify`（平台补丁缺失/漂移则拒绝打包），并将平台中非 Windows 的 wasm 回退包（`libreoffice-kit-wasm`、`sharp-wasm32`）裁剪掉。当前产物约 **281 MB**（约 34,000 个文件），包含 README、恢复视图截图、`vendor/` 与 `plugins/bundled/`。打包后可用：
 
 ```bash
 node .smoke/installed-boot.mjs --vsix=dsh-vscode.vsix
@@ -231,13 +244,16 @@ npm install --no-audit --no-fund
 | `.smoke/ui-boot-test.mjs` | 用 VS Code 运行时 + headless Edge/Chrome 对 VSIX 或源码树做真实浏览器验收（已安装插件开关/卸载控件、页面渲染、0 个 console error、跳过条目检查） |
 | `.smoke/installed-boot.mjs` | 解包真实 `.vsix`，从包内 `vendor/` + `plugins/bundled/` 启动宿主验收 (`--from-repo` 用源码树) |
 | `.smoke/extension-proxy-test.cjs` | 用 stub `vscode` 跑真实 `activate()`，验证代理首页 200、未知 `/api` 通道不被 401/403、WebSocket upgrade 返回 101 |
-| `.smoke/baked-state-test.cjs` | 验证随附插件状态文件：默认启用、停用/启用持久化、卸载删除目录、总开关保留选择、恢复命令、不写 `dependencies` |
+| `.smoke/baked-state-test.cjs` | 验证随附插件状态文件：默认启用集合、`dsh-zh-kit` 默认停用与旧 profile 一次性迁移、用户重新启用持久化、停用/启用持久化、卸载删除目录、总开关保留选择、恢复命令、不写 `dependencies` |
 | `.smoke/recovery-test.cjs` | 验证健康配置快照 save/latest/restore、5 份环形上限、SHA-256 校验、损坏备份、恢复视图与消息协议 |
 | `.smoke/recovery-ui-test.cjs` | 验证启动失败经 `webview.postMessage` 发送 `recovery` 消息、`shell-ready` 重发、无快照时的恢复提示 |
 | `.smoke/service-recovery-test.cjs` | 验证代理端口块避让、`EADDRINUSE` 明确拒绝、代理 `/` 健康探测、恢复命令贡献声明 |
 | `.smoke/plugin-repair-test.cjs` | 在临时 profile 移植真实插件并篡改目标 `package.json`，验证目标摘要失配触发重新复制、`forceRepairBundledPlugins` 尊重总开关与安装状态 |
 | `.smoke/legacy-cleanup-test.cjs` | 复现各类升级残留，验证旧插件/旧预设清理且会话、记忆、用户数据与在用插件状态不变 |
 | `.smoke/profile-overlay-test.mjs` | 验证 web profile 覆盖层（启用 `ui-sidebar-browser`、不再固定目录选择器）、`--patch` 合成顺序、`--dump-config` 合成结果，且不修改用户自己的 `cordis.patch.yml` |
+| `.smoke/gitlab-shim-test.mjs` | 以本地模拟 GitLab 验证内置 shim 的 `auth login/status`、REST/GraphQL、`-i` / `X-Total`、写入、错误状态映射，以及 `execa` 经 PATH 调用生成包装器 |
+| `.smoke/gitlab-monitor-test.mjs` | 验证后台监控首次静默基线、新提交/新 MR/新评审请求事件、重复轮询去重、提醒确认持久化、移除令牌后重置基线、15 秒默认间隔与最小间隔钳制 |
+| `.smoke/gitlab-shim-host-test.mjs` | 启动真实 DSH 宿主，挂载独立 shim 与官方 Forge bundle；确认 Forge GitLab provider 经插件生成的 `glab` 包装器访问模拟 GitLab，不依赖系统 `glab`；同时验证后台监控在无变更页/无浏览器时主动轮询，以及提醒队列的认证读取与确认删除 |
 | `.smoke/readme-recovery-shot.cjs` | 用真实 `shellHtml()` + headless 浏览器重新生成 README 的恢复视图截图 |
 
 ## 常见问题
@@ -260,16 +276,25 @@ npm install --no-audit --no-fund
 **问：VS Code 里有内置浏览器页签吗？**
 答：0.4.13 起有。`dsh-better-sidebar` 自身不提供浏览器，右侧栏浏览器页签来自平台 `@deepseek-ai/dsh-client-ui-sidebar-browser`；扩展生成的 `.dsh-vscode-profile-patch.yml` 会把 `ui-sidebar-browser` 设为 `disabled: false`，因此在 web profile 中默认启用。Web 使用 sandbox iframe，拒绝 iframe 嵌入（`X-Frame-Options` / CSP）的站点无法加载，需改用外部浏览器；VS Code Webview 内访问 loopback 本地端口仍受扩展声明的端口映射限制。
 
+**问：GitLab 变更请求 / 代码评审能用吗？需要安装 `glab` 吗？**
+答：0.5.4 起可直接使用，**不需要安装外部 `glab`**。扩展自带独立插件 `dsh-gitlab-shim`，为官方 Forge 的 GitLab provider 生成兼容的 `glab` 包装器；provider 的原始代码没有改动。在命令面板执行 **DeepSeek Harness: Set GitLab Token**，输入 `https://gitlab.com`（或自建 GitLab 地址）和有 `api` 权限的个人/项目/群组访问令牌，验证通过后会保存到 `<DSH_HOME>/gitlab-cli/credentials.json` 并重启宿主。自建主机登录后会通过 `glab auth status` 自动加入 provider 的服务主机，无需手改 `hosts`。内置 shim 只覆盖 DSH Forge 用到的 `auth` 与 `api` 命令，不是完整的 glab CLI；停用 `dsh-gitlab-shim` 后会回退为查找系统已安装的 `glab`。
+
+**问：不在代码评审页时，GitLab 有新提交/新评审请求会提醒吗？**
+答：0.5.5 起会，0.5.6 起默认每 15 秒轮询。`dsh-gitlab-shim` 在 DSH 宿主里启动独立后台轮询，不依赖 Forge 变更请求页或会话面板是否打开；只要 VS Code 窗口和 DSH 宿主在运行就继续检查。监控范围是当前 GitLab 用户作为**作者、指派人或评审人**的开放 MR，事件包括新的评审请求、相关新 MR，以及已跟踪 MR 的 head 提交变化（以 MR 的 `sha` 变化判定）。事件写入 `<DSH_HOME>/gitlab-cli/monitor-state.json` 的持久化队列；DSH 页面任意界面可见时，客户端插件在顶部弹出 DSH 内提醒（不调用 VS Code 通知，30 秒自动消失，也可点 × 关闭、点链接打开 MR）。页面隐藏、DSH 重启或 VS Code 暂时没有打开面板时事件不丢，重新可见后弹出。首次对某个主机/令牌轮询只建立静默基线，不会把已有 MR 全部弹一遍；网络失败不会破坏已有基线，后续周期继续重试。若 VS Code 整个应用关闭，则无法运行轮询或弹窗，重新打开后会基于持久化的上一次快照继续检测并补提醒（期间已关闭/合并而消失的 MR 不补提醒）。`monitorIntervalMs` 可调（最低 5 秒），但不建议继续大幅缩短，以免增加 GitLab API 限流风险。
+
 **问：dsh-annotate 能批注本地 HTML 文件吗？**
 答：可以。在 `dsh-better-sidebar` 中打开 HTML 文件后，点击标签栏的「页面批注」即可直接进入批注；Annotations 页签也会列出「侧边栏中打开的 HTML」以及工作区内的 HTML（包括嵌套子目录）和本地开发服务器。插件会为文件所在目录启动只读临时 loopback 静态服务并在 iframe 中加载，点击元素即可批注。工作区外的文件、非 HTML 文件不受支持；浏览器会阻止 `file://` iframe 注入，所以必须走预览服务。
 
 **问：随附插件如何停用、卸载和重新安装？**
-答：在插件页「已安装 → 已安装插件」中可使用包级开关和卸载按钮；卸载会删除该插件目录，但保留「已卸载」记录。恢复办法：执行 **DeepSeek Harness: Restore Bundled Plugins** 会把全部随附插件重新标记为已安装并启用（重置单插件选择）；仅修复文件用 **DeepSeek Harness: Recover Bundled Plugins**。状态文件是 `<profile>/.dsh-vscode-baked.json`，不要通过手工删除它来「重装」。
+答：在插件页「已安装 → 已安装插件」中可使用包级开关和卸载按钮；卸载会删除该插件目录，但保留「已卸载」记录。恢复办法：执行 **DeepSeek Harness: Restore Bundled Plugins** 会把全部随附插件重新标记为已安装，默认启用的插件恢复启用（默认停用的 `dsh-zh-kit` 保持停用）；仅修复文件用 **DeepSeek Harness: Recover Bundled Plugins**。状态文件是 `<profile>/.dsh-vscode-baked.json`，不要通过手工删除它来「重装」。
+
+**问：为什么 `billion-context` 不见了，或 `dsh-zh-kit` 默认是关的？**
+答：0.5.2 起上下文压缩引擎换回 `dsh-live-compact`，并新增 `dsh-flash-presets`；旧 profile 中的 `billion-context` 会在启动时自动从 `bundles` 与 `node_modules` 清理。`dsh-zh-kit` 仍然随扩展内置，但默认不启用；在插件页打开它的开关后即可使用，重启不会重置。若升级前你已手动启用过 `dsh-zh-kit`，首次升级到 0.5.2 会按新的默认值停用一次，之后可以重新开启并持久保存。
 
 **问：升级扩展会丢会话或配置吗？数据存在哪里？**
 答：不会。会话、设置、记忆与插件数据在 `dsh.dshHome` 指定的 DSH_HOME（默认 `globalStorage/li554.dsh-vscode/dsh-home`）中，与扩展安装目录无关。升级后旧 profile 中已退役的内置插件会按 `RETIRED_PLUGINS` 自动清理，但会话、记忆与你自己的快照/状态目录不会被该清理逻辑删除。
 
-**问：为什么 VSIX 约 285 MB？**
+**问：为什么 VSIX 约 281 MB？**
 答：平台闭包包含完整运行时、网页前端、Office 套件等依赖。`pack.py` 已剔除非 Windows 的 wasm 回退包（约省 75 MB），其余以体积换取零依赖、开箱即用。
 
 **问：如何清理某个插件的旧副本或旧预设？**
@@ -281,6 +306,11 @@ npm install --no-audit --no-fund
 
 | 版本 | 变更 |
 | --- | --- |
+| **0.5.6** | 后台 GitLab 监控默认轮询间隔从 60 秒缩短为 **15 秒**，最低可配 5 秒；`dsh-gitlab-shim` 1.1.1；其余逻辑不变（仍为宿主后台轮询、DSH 内全局提醒条、首次静默基线、持久化队列） |
+| **0.5.5** | `dsh-gitlab-shim` 升级至 1.1.0：宿主内独立后台轮询 GitLab（默认 60 秒，不依赖变更页，监控作为作者/指派人/评审人的开放 MR）；head SHA 变化、新评审请求、相关新 MR 持久化入队；新增 DSH 内全局 `shell.overlay` 提醒条（非 VS Code 通知，隐藏/重启不丢、首次静默基线、30 秒自动消失）。新增监控单测并扩展宿主/浏览器验收 |
+| **0.5.4** | 新增独立内置插件 `dsh-gitlab-shim@1.0.0`：生成 `glab` 包装器并实现 Forge 所需的 `auth` / `api` 子命令，不修改原始 Forge 代码、无需安装外部 `glab`；默认启用官方 `@deepseek-ai/dsh-experimental-forge-bundle`（变更请求、代码评审、工作树）；新增 **Set GitLab Token** / **Clear GitLab Token** 命令；补充 shim 单测与真实宿主集成测试 |
+| **0.5.3** | 内置 `dsh-context@0.99.1`（Apache-2.0）：上下文洞察仪表盘、会话上下文视图与 `/context`，显示 Token 组成、缓存命中率、预估费用与 DeepSeek 余额；不接管压缩引擎，可与 `dsh-live-compact` 共存；共享 `zod` 更新至 4.6.6 |
+| **0.5.2** | 移除 `billion-context`（旧 profile 自动清理），内置 `dsh-live-compact@1.2.2` 与 `dsh-flash-presets@0.4.4`（新增 `flash-lean-ptc-v3-5` / `flash-lean-ptc-v3-5-balance` 两个预设）；`dsh-zh-kit` 改为内置但默认停用，并记录一次性默认迁移标记 |
 | **0.5.1** | 内置 `dsh-plugin-progress-narration@0.2.12`（过程播报）：输入框右侧气泡按钮、克制/标准/话多三档密度与系统提示注入；适配 DSH 0.3 主代理识别、Schemastery 定位与头部注释；新增宿主/客户端单元测试与已安装插件页 UI 断言 |
 | **0.5.0** | 平台底座升级到 `@deepseek-ai/dsh@0.3.0-rc.2`（与 DSH NEXT 2.0.28-next 相同）；随附插件升级到面向 0.3.0-rc.2 的最新兼容版本；移除 0.3 已不兼容的旧目录选择器 overlay 固定规则，改用平台补丁在嵌入式运行时选择 browse；11 个平台补丁重新移植；做 0.3 客户端/会话/React 19 适配 |
 | **0.4.13** | 默认启用平台内置右侧栏浏览器页签（`ui-sidebar-browser`，通过 `--patch` 覆盖层设置 `disabled: false`） |
@@ -303,7 +333,9 @@ npm install --no-audit --no-fund
 - [linxin666/dsh-web](https://github.com/zhu1090093659/dsh-web) — SSH 插件与插件生态
 - [dsh-annotate](https://github.com/alaliqing/dsh-annotate) — 元素批注插件
 - [jevonhou/dsh-progress-narration](https://github.com/jevonhou/dsh-progress-narration) — 过程播报插件
-- [ranxianglei/billion-context](https://github.com/ranxianglei/billion-context) — 上下文压缩引擎
+- [Tranquillitatis-Lab/dsh-live-compact](https://github.com/Tranquillitatis-Lab/dsh-live-compact) — 上下文压缩引擎
+- [LarryE135/dsh-flash-presets](https://github.com/LarryE135/dsh-flash-presets) — Flash 精简预设
+- [bowenliang123/dsh-context](https://github.com/bowenliang123/dsh-context) — 上下文洞察与用量分析插件
 - 以及其他随附插件作者
 
 ## 许可证

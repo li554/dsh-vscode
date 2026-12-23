@@ -1,0 +1,11 @@
+# Keep the host stock entry available until Live Compact has activated.
+# takeoverPresets controls future preset loads, not existing session engines.
+- insert:
+    - id: compaction-spine
+      name: dsh-live-compact
+      config:
+        takeoverPresets: true
+        # Runtime resolves explicit settings > environment > the 1.1.1 defaults.
+        # Keep defaults out of the base patch so reset can restore env fallback.
+
+

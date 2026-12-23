@@ -5,6 +5,7 @@
 // test drives the REAL extension sync/restore functions through a stubbed
 // `vscode` module and asserts the choices survive sync cycles:
 //   - a fresh profile adopts the full bundled set without touching dependencies
+//   - dsh-zh-kit is installed but default-disabled (and can be re-enabled by the user)
 //   - a per-plugin disable stays disabled across sync cycles (package kept)
 //   - an uninstall removes the package directory and stays gone
 //   - the global dsh.enableBakedPlugins switch removes/returns packages while
@@ -31,6 +32,14 @@ function readBundledPlugins() {
   return [...body.matchAll(/"([^"]+)"/g)].map((x) => x[1]);
 }
 const BUNDLED = readBundledPlugins();
+function readDefaultDisabledPlugins() {
+  const src = fs.readFileSync(path.join(ROOT, "src", "extension.js"), "utf8");
+  const m = /const DEFAULT_DISABLED_PLUGINS = new Set\(\[([^\]]*)\]\)/.exec(src);
+  if (!m) throw new Error("DEFAULT_DISABLED_PLUGINS not found in src/extension.js");
+  return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+}
+const DEFAULT_DISABLED = readDefaultDisabledPlugins();
+const DEFAULT_ENABLED = BUNDLED.filter((name) => !DEFAULT_DISABLED.includes(name));
 const BASE = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"];
 const USER_BUNDLE = "user-custom-bundle";
 const USER_DEPS = { "dsh-undo-savepoint": "^0.5.5", "user-plugin": "^1.0.0" };
@@ -65,6 +74,7 @@ const { syncBakedPlugins, restoreBakedPlugins, readBakedState } = ext.__test;
 
 const manifestFile = path.join(WEB, "package.json");
 const stateFile = path.join(WEB, ".dsh-vscode-baked.json");
+const defaultsFile = path.join(WEB, ".dsh-vscode-defaults.json");
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const writeJson = (file, value) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -89,11 +99,34 @@ console.log("fresh profile");
 syncBakedPlugins(WEB);
 let state = readBakedState(WEB);
 let manifest = readJson(manifestFile);
-check("state file created with all bundled plugins", Boolean(state) && state?.version === 1 && sameSet(state.known, BUNDLED) && sameSet(state.installed, BUNDLED) && sameSet(state.enabled, BUNDLED) && state.globalEnabled === true);
+check("state file created with all bundled plugins known/installed and default-enabled set", Boolean(state) && state?.version === 1 && sameSet(state.known, BUNDLED) && sameSet(state.installed, BUNDLED) && sameSet(state.enabled, DEFAULT_ENABLED) && state.globalEnabled === true);
 check("bundled plugin packages transplanted", BUNDLED.every((name) => fs.existsSync(moduleDir(name))));
 check("manifest keeps base + custom bundles first", manifest.dsh?.profile?.bundles?.slice(0, BASE.length).join("|") === BASE.join("|") && manifest.dsh.profile.bundles.includes(USER_BUNDLE));
-check("all bundled plugins enabled in manifest", BUNDLED.every((name) => manifest.dsh?.profile?.bundles?.includes(name)));
+check("default-enabled bundled plugins enabled in manifest", DEFAULT_ENABLED.every((name) => manifest.dsh?.profile?.bundles?.includes(name)));
+check("default-disabled plugins are installed but not enabled", DEFAULT_DISABLED.every((name) => state.installed.includes(name) && !state.enabled.includes(name) && fs.existsSync(moduleDir(name)) && !manifest.dsh.profile.bundles.includes(name)));
+const freshDefaults = readJson(defaultsFile);
+check("defaults marker records the applied defaults", freshDefaults?.version === 1 && sameSet(freshDefaults.appliedDefaults, DEFAULT_DISABLED));
 check("profile dependencies untouched (bundled plugins are not dependencies)", JSON.stringify(manifest.dependencies) === JSON.stringify(USER_DEPS));
+
+console.log("migrate an older profile where the default-disabled plugin was enabled");
+const MIG = path.join(TMP, "migrated", "profiles", "web");
+const MIG_MODULES = path.join(MIG, "node_modules");
+fs.mkdirSync(MIG_MODULES, { recursive: true });
+writeJson(path.join(MIG, "package.json"), { dsh: { profile: { bundles: [...BASE, ...BUNDLED] } }, dependencies: USER_DEPS });
+writeJson(path.join(MIG, ".dsh-vscode-baked.json"), { version: 1, known: BUNDLED, installed: BUNDLED, enabled: BUNDLED, globalEnabled: true });
+syncBakedPlugins(MIG);
+const migState1 = readBakedState(MIG);
+const migManifest1 = readJson(path.join(MIG, "package.json"));
+const migMarker = readJson(path.join(MIG, ".dsh-vscode-defaults.json"));
+check("legacy profile disables the default-disabled plugin once but keeps it installed", DEFAULT_DISABLED.every((name) => migState1.installed.includes(name) && !migState1.enabled.includes(name) && !migManifest1.dsh.profile.bundles.includes(name) && fs.existsSync(path.join(MIG_MODULES, ...name.split("/")))));
+check("legacy profile gets the defaults marker", migMarker?.version === 1 && sameSet(migMarker.appliedDefaults, DEFAULT_DISABLED));
+migState1.enabled.push("dsh-zh-kit");
+writeJson(path.join(MIG, ".dsh-vscode-baked.json"), migState1);
+migManifest1.dsh.profile.bundles.push("dsh-zh-kit");
+writeJson(path.join(MIG, "package.json"), migManifest1);
+syncBakedPlugins(MIG);
+const migState2 = readBakedState(MIG);
+check("user re-enable of dsh-zh-kit survives later syncs", migState2.enabled.includes("dsh-zh-kit") && readJson(path.join(MIG, "package.json")).dsh.profile.bundles.includes("dsh-zh-kit"));
 
 console.log("disable one plugin");
 const toggled = "dsh-archify";
@@ -119,8 +152,8 @@ writeJson(manifestFile, manifest);
 syncBakedPlugins(WEB);
 check("re-enabled plugin appears in state and manifest", readBakedState(WEB).enabled.includes(toggled) && readJson(manifestFile).dsh.profile.bundles.includes(toggled));
 
-console.log("uninstall one plugin");
-const dropped = "dsh-zh-kit";
+console.log("uninstall one default-enabled plugin");
+const dropped = "dsh-annotate";
 state = readBakedState(WEB);
 state.installed = state.installed.filter((name) => name !== dropped);
 state.enabled = state.enabled.filter((name) => name !== dropped);
@@ -152,7 +185,7 @@ manifest = readJson(manifestFile);
 check("global off flips state.globalEnabled", state.globalEnabled === false);
 check("global off keeps per-plugin installed/enabled choices", state.installed.includes("dsh-mnemon") && !state.installed.includes(dropped) && !state.enabled.includes(toggled));
 check("global off removes bundled packages from the profile", !fs.existsSync(moduleDir("dsh-mnemon")) && !fs.existsSync(moduleDir("@linxin666/dsh-ssh")));
-check("global off strips bundled entries from manifest bundles but keeps base+custom", manifest.dsh.profile.bundles.every((name) => BASE.includes(name) || name === USER_BUNDLE) && manifest.dsh.profile.bundles.includes(USER_BUNDLE));
+  check("global off strips bundled entries from manifest bundles but keeps base+custom+platform features", manifest.dsh.profile.bundles.every((name) => BASE.includes(name) || name === USER_BUNDLE || name === "@deepseek-ai/dsh-experimental-forge-bundle") && manifest.dsh.profile.bundles.includes(USER_BUNDLE));
 check("global off leaves dependencies untouched", JSON.stringify(manifest.dependencies) === JSON.stringify(USER_DEPS));
 
 settings.enableBakedPlugins = true;
@@ -168,13 +201,13 @@ const restoredOff = restoreBakedPlugins(HOME);
 state = readBakedState(WEB);
 manifest = readJson(manifestFile);
 check("restore reports profile dir and global off", restoredOff.profileDir === WEB && restoredOff.globalEnabled === false);
-check("restore while global off records all bundled plugins", sameSet(state.installed, BUNDLED) && sameSet(state.enabled, BUNDLED) && state.globalEnabled === false);
-check("restore while global off does not mount bundled plugins", manifest.dsh.profile.bundles.every((name) => BASE.includes(name) || name === USER_BUNDLE));
+check("restore while global off records all bundled plugins installed and default-enabled ones enabled", sameSet(state.installed, BUNDLED) && sameSet(state.enabled, DEFAULT_ENABLED) && state.globalEnabled === false);
+  check("restore while global off does not mount bundled plugins", manifest.dsh.profile.bundles.every((name) => BASE.includes(name) || name === USER_BUNDLE || name === "@deepseek-ai/dsh-experimental-forge-bundle"));
 settings.enableBakedPlugins = true;
 syncBakedPlugins(WEB);
 state = readBakedState(WEB);
 manifest = readJson(manifestFile);
-check("global on after restore mounts the full bundled set", state.globalEnabled === true && sameSet(state.installed, BUNDLED) && sameSet(state.enabled, BUNDLED) && BUNDLED.every((name) => manifest.dsh.profile.bundles.includes(name) && fs.existsSync(moduleDir(name))));
+check("global on after restore mounts default-enabled plugins and keeps default-disabled installed but off", state.globalEnabled === true && sameSet(state.installed, BUNDLED) && sameSet(state.enabled, DEFAULT_ENABLED) && DEFAULT_ENABLED.every((name) => manifest.dsh.profile.bundles.includes(name) && fs.existsSync(moduleDir(name))) && DEFAULT_DISABLED.every((name) => !manifest.dsh.profile.bundles.includes(name) && fs.existsSync(moduleDir(name))));
 check("restore never writes bundled names into dependencies", JSON.stringify(readJson(manifestFile).dependencies) === JSON.stringify(USER_DEPS));
 
 console.log("");

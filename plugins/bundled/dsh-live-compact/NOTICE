@@ -1,0 +1,9 @@
+DSH Live Compact 1.2.0 incorporates portions of Penro Loop 1.1.0
+by Xiangjin Xie (muzhi-xie), https://github.com/muzhi-xie/penro-loop
+Penro Loop: The Endless Ascent Inside a Finite Context Window, arXiv:2612.27532.
+
+Penro Loop is distributed under the Apache License, Version 2.0 (LICENSE-PENRO).
+Live Compact adapted the TypeScript policy, estimators, presets and model cards
+to JavaScript and integrated them with DSH session events, Shadow storage,
+ingress previews, model-tier protection and indexed recall. The original
+Live Compact code remains under the MIT license (LICENSE).

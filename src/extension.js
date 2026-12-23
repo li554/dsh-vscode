@@ -322,6 +322,20 @@ function hostPath(env) {
   if (dirs.length === 0) return current;
   return [...dirs, current].filter((part) => part !== "").join(path.delimiter);
 }
+/** The standalone dsh-gitlab-shim plugin writes its `glab` wrapper here. The
+ * extension only makes the directory visible before the host starts: the plugin
+ * remains the sole owner of the command, credentials and Forge integration. */
+function gitlabShimBinDir(home) {
+  return path.join(home, "gitlab-cli", "bin");
+}
+function profileUsesGitlabShim(profileDir) {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(profileDir, "package.json"), "utf8"));
+    return Array.isArray(manifest?.dsh?.profile?.bundles) && manifest.dsh.profile.bundles.includes("dsh-gitlab-shim");
+  } catch {
+    return false;
+  }
+}
 
 function configuredHostPort() {
   const configured = Number(vscode.workspace.getConfiguration("dsh").get("port") ?? 0);
@@ -483,7 +497,7 @@ function rawResponseHead(statusCode, statusMessage, headers) {
 }
 
 /**
- * Client plugins the profile actually ships.
+ * Client plugins the profile actually ships and currently enables.
  *
  * A bundled plugin is only useful if the host MOUNTS it, and a plugin whose
  * `inject` cannot be satisfied is skipped silently — nothing appears in the host
@@ -493,11 +507,19 @@ function rawResponseHead(statusCode, statusMessage, headers) {
  * advertised set turns that silence into a named list.
  *
  * @param {string} profileDir - the web profile directory.
+ * Disabled bundled plugins stay in <profile>/node_modules so they can be
+ * re-enabled without copying, but they are intentionally absent from
+ * `dsh.profile.bundles` and must not be expected in the advertised surface.
  * @returns {Set<string>} package names declaring a web client half.
  */
 function shippedClientPlugins(profileDir) {
   const names = new Set();
   const modules = path.join(profileDir, "node_modules");
+  let enabledBundles = new Set();
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(profileDir, "package.json"), "utf8"));
+    if (Array.isArray(manifest?.dsh?.profile?.bundles)) enabledBundles = new Set(manifest.dsh.profile.bundles);
+  } catch { /* no readable manifest yet */ }
   const consider = (dir) => {
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
@@ -505,7 +527,10 @@ function shippedClientPlugins(profileDir) {
       if (!entry.isDirectory()) continue;
       try {
         const pkg = JSON.parse(fs.readFileSync(path.join(dir, entry.name, "package.json"), "utf8"));
-        if (pkg?.dsh?.client?.platform === "web" && typeof pkg.name === "string") names.add(pkg.name);
+        if (pkg?.dsh?.client?.platform === "web" && typeof pkg.name === "string") {
+          if (BUNDLED_PLUGINS.includes(pkg.name) && !enabledBundles.has(pkg.name)) continue;
+          names.add(pkg.name);
+        }
       } catch { /* not a readable package */ }
     }
   };
@@ -964,6 +989,11 @@ function hostCwd() {
  * anyway.
  */
 const BUNDLED_PLUGINS = [
+  // Bundled GitLab CLI shim (local, MIT): an independent plugin that materializes
+  // a `glab` wrapper and prepends it to the host PATH, so the official Forge
+  // GitLab provider works without a system glab install. It must be mounted
+  // before the official Forge bundle (FEATURE_BUNDLES is appended last).
+  "dsh-gitlab-shim",
   "dsh-client-auto-continue",
   "dsh-rewind-plugin",
   "@mlgbnb/dsh-archive-manager",
@@ -1017,8 +1047,9 @@ const BUNDLED_PLUGINS = [
   // DSH 0.3 removed the old agents roots API, so root detection uses the session
   // header origin (anything except "subagent" is a root agent).
   "dsh-plugin-progress-narration",
-  // NOTE: dsh-live-compact was RETIRED in 0.4.3 — replaced by billion-context
-  // (below). See RETIRED_PLUGINS for why stale profile copies are pruned.
+  // Flash presets (0.4.4, MIT, LarryE135/dsh-flash-presets): two Flash Lean
+  // agent presets (v3.5 and balance) plus their tool and compaction integration.
+  "dsh-flash-presets",
   // NOTE: dsh-mcp was RETIRED on 0.2.2 — see RETIRED_PLUGINS. Its host half works
   // (it disables the platform mcp-manager row and owns the service name), but its
   // client half self-mounts a Remote contribution in the SAME namespace that
@@ -1029,25 +1060,18 @@ const BUNDLED_PLUGINS = [
   // caught by CDP against a real browser. 0.2.2 ships the MCP plane itself
   // (dsh-mcp-manager + dsh-mcp-client + its settings form), so the official
   // manager owns it from this release.
-  // Context-compression engine (billion-context@0.1.214, MIT) — replaces the
-  // retired dsh-live-compact spine compaction engine.
-  //
-  // Why it is LAST in this list: its dsh.bundle.patch.yml patches bundle rows by
-  // id — `preset-standard` / `preset-ptc` / `preset-minimal` / `preset-cordis`
-  // (each gets `inject: [biliBasicCompactionPolicy]` so the preset waits for the
-  // gate entry the bundle inserts) plus the host rows `compaction-basic`
-  // (`config.auto: false`) and `llm-deepseek{,-account}` (restored retryPolicy).
-  // A patch layer can only target rows a PREVIOUS layer declared; the preset
-  // rows come from the platform @deepseek-ai/dsh-web-app bundle, so this bundle
-  // must come after the platform base bundles (BASE_BUNDLES precede BUNDLED_PLUGINS).
-  //
-  // Packaging: the package ships its own nested node_modules (zod 4.6.7 pinned
-  // by the upstream package, mysql2 + its chain) because _hostdeps already
-  // carries a DIFFERENT zod (4.6.4) for git-manager/mnemon; flattening would
-  // shadow one of the two. Its patch also disables the host-level
-  // compaction-basic row and relies on the presets' own compaction rows, which
-  // is exactly how dsh-web-app already scopes compaction.
-  "billion-context"
+  // Context insight and management (0.99.1, Apache-2.0, bowenliang123/dsh-context):
+  // sidebar Context Insight dashboard, per-session context view, /context and
+  // cache/cost estimates. It only inserts its own row and does not take over a
+  // compaction engine, so it can coexist with dsh-live-compact. Keep it BEFORE
+  // dsh-live-compact so the compaction bundle remains the last entry.
+  "dsh-context",
+  // Live compaction engine (1.2.2, MIT, Tranquillitatis-Lab/dsh-live-compact):
+  // replaces billion-context and owns the compaction-spine takeover
+  // (takeoverPresets: true). It must remain LAST so its bundle patch composes
+  // after the platform preset rows; it must never coexist with billion-context
+  // or dsh-compaction-weave.
+  "dsh-live-compact"
 ];
 /** Plugins that older vsix releases bundled but this build does not. A DSH_HOME
  * that previously ran with them enabled still carries their names in the profile
@@ -1128,13 +1152,11 @@ const RETIRED_PLUGINS = [
   "@dsh-undo/rollback-archive",
   "@dsh-undo/rollback-fork",
   "@dsh-undo/rollback-undo",
-  // retired by dsh-vscode 0.4.3: the spine compaction engine was replaced by
-  // billion-context (BUNDLED_PLUGINS). Both own the host compaction policy, so
-  // they must never coexist — leaving the old bundle in a profile manifest would
-  // mount compaction-spine beside billion-context's gate. Retirement prunes the
-  // name from `bundles` and deletes the transplanted tree on the next boot.
-  "dsh-live-compact",
   "dsh-rollback-withdraw",
+  // retired by dsh-vscode 0.5.2: the compaction engine is now dsh-live-compact
+  // (BUNDLED_PLUGINS). Both own the host compaction policy, so stale profiles
+  // must be pruned before the new engine mounts.
+  "billion-context",
   // retired by request: the built-in vision bridge plugin is no longer bundled
   "@liustack/modlens",
   // retired by dsh-vscode 0.4.5: the bundled agent presets (router-standard /
@@ -1165,6 +1187,10 @@ const BASE_BUNDLES = [
   "@deepseek-ai/dsh-base",
   "@deepseek-ai/dsh-web-app"
 ];
+/** Official platform feature bundle enabled by dsh-vscode. It is appended after
+ * the baked plugins so dsh-gitlab-shim has already prepared its CLI wrapper on
+ * PATH before the GitLab provider starts and reads its signed-in hosts. */
+const FEATURE_BUNDLES = ["@deepseek-ai/dsh-experimental-forge-bundle"];
 /** Baked-in plugins are ON by default (dsh.enableBakedPlugins). The default web
  * profile carries base+web-app plus every bundled ecosystem plugin. */
 function bakedPluginsEnabled() {
@@ -1224,6 +1250,47 @@ function writeBakedState(profileDir, state) {
     return null;
   }
 }
+/** Defaults that must be applied once per profile: a plugin bundled by the
+ * extension but off until the user enables it. The marker is kept separate from
+ * the baked state so the host plugin-manager patch never has to understand it. */
+const DEFAULT_DISABLED_FILE = ".dsh-vscode-defaults.json";
+const DEFAULT_DISABLED_VERSION = 1;
+const DEFAULT_DISABLED_PLUGINS = new Set(["dsh-zh-kit"]);
+function defaultDisabledPath(profileDir) {
+  return path.join(profileDir, DEFAULT_DISABLED_FILE);
+}
+function readDefaultDisabledMarker(profileDir) {
+  const file = defaultDisabledPath(profileDir);
+  try {
+    if (!fs.existsSync(file)) return null;
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!parsed || parsed.version !== DEFAULT_DISABLED_VERSION) throw new Error("unsupported defaults marker version");
+    return {
+      version: DEFAULT_DISABLED_VERSION,
+      appliedDefaults: bakedNameList(parsed.appliedDefaults)
+    };
+  } catch (error) {
+    log("baked defaults marker unreadable; applying defaults again: " + String(error && error.message ? error.message : error));
+    return null;
+  }
+}
+function writeDefaultDisabledMarker(profileDir, appliedDefaults) {
+  const file = defaultDisabledPath(profileDir);
+  const data = {
+    version: DEFAULT_DISABLED_VERSION,
+    appliedDefaults: [...new Set(appliedDefaults)].sort()
+  };
+  try {
+    fs.mkdirSync(profileDir, { recursive: true });
+    const temporary = file + "." + process.pid + ".tmp";
+    fs.writeFileSync(temporary, JSON.stringify(data, null, 2) + "\n");
+    fs.renameSync(temporary, file);
+    return data;
+  } catch (error) {
+    log("baked defaults marker write failed: " + String(error && error.message ? error.message : error));
+    return null;
+  }
+}
 /** Delete one transplanted baked package tree (scoped packages clean up an
  * empty @scope directory). Shared _hostdeps and user-installed packages are
  * never touched. */
@@ -1262,6 +1329,9 @@ function syncBakedPlugins(profileDir) {
   const previousState = readBakedState(profileDir);
   const previousGlobal = previousState ? previousState.globalEnabled : null;
   const newNames = previousState ? BUNDLED_PLUGINS.filter((n) => !previousState.known.includes(n)) : BUNDLED_PLUGINS.slice();
+  const defaultsMarker = readDefaultDisabledMarker(profileDir);
+  const appliedDefaults = defaultsMarker ? defaultsMarker.appliedDefaults : [];
+  const unappliedDefaults = [...DEFAULT_DISABLED_PLUGINS].filter((name) => !appliedDefaults.includes(name));
   let installedSet;
   let enabledSet;
   if (!previousState) {
@@ -1270,13 +1340,19 @@ function syncBakedPlugins(profileDir) {
   } else {
     installedSet = new Set(BUNDLED_PLUGINS.filter((n) => previousState.installed.includes(n) || !previousState.known.includes(n)));
     enabledSet = new Set(BUNDLED_PLUGINS.filter((n) => previousState.enabled.includes(n)));
-    for (const name of newNames) enabledSet.add(name);
+    for (const name of newNames) if (!DEFAULT_DISABLED_PLUGINS.has(name)) enabledSet.add(name);
     if (previousGlobal === true) {
       // While baked plugins were globally on, dsh.profile.bundles is authoritative
       // for per-plugin toggles made in the plugin manager.
       enabledSet = new Set(BUNDLED_PLUGINS.filter((n) => bundles.includes(n) && installedSet.has(n)));
-      for (const name of newNames) enabledSet.add(name);
+      for (const name of newNames) if (!DEFAULT_DISABLED_PLUGINS.has(name)) enabledSet.add(name);
     }
+  }
+  // New/unknown profiles start with default-disabled plugins off. Existing
+  // profiles apply each newly introduced default exactly once, so a later user
+  // enable choice in the plugin manager is preserved on every boot.
+  for (const name of DEFAULT_DISABLED_PLUGINS) {
+    if (!previousState || unappliedDefaults.includes(name)) enabledSet.delete(name);
   }
   for (const name of [...enabledSet]) if (!installedSet.has(name)) enabledSet.delete(name);
   // Always put the platform web profile (base + web-app) first; keep any other
@@ -1284,7 +1360,7 @@ function syncBakedPlugins(profileDir) {
   // remove exactly the baked plugin set.
   const changed = [
     ...BASE_BUNDLES,
-    ...bundles.filter((b) => !BASE_BUNDLES.includes(b) && !BUNDLED_PLUGINS.includes(b) && !RETIRED_PLUGINS.includes(b))
+    ...bundles.filter((b) => !BASE_BUNDLES.includes(b) && !FEATURE_BUNDLES.includes(b) && !BUNDLED_PLUGINS.includes(b) && !RETIRED_PLUGINS.includes(b))
   ];
   // Retire plugins that older vsix releases bundled: drop them from the manifest
   // and delete any previously-transplanted tree, so a stale DSH_HOME can never
@@ -1311,7 +1387,17 @@ function syncBakedPlugins(profileDir) {
       if (installedSet.has(name) && removeBakedPackageDir(profileDir, name)) log("removed baked plugin package from profile: " + name);
     }
   }
+  // Keep the official Forge bundle (worktree + change-request providers + Code
+  // Review panel) on by default. It is a platform bundle, not a baked package,
+  // so it is listed after the enabled baked plugins and appended regardless of
+  // the per-plugin install state; disabling dsh-gitlab-shim simply falls back to
+  // any external glab on PATH.
+  for (const name of FEATURE_BUNDLES) if (!changed.includes(name)) changed.push(name);
   writeBakedState(profileDir, { known: BUNDLED_PLUGINS.slice(), installed, enabled, globalEnabled });
+  const nextAppliedDefaults = [...new Set([...appliedDefaults, ...DEFAULT_DISABLED_PLUGINS])];
+  if (!defaultsMarker || nextAppliedDefaults.length !== appliedDefaults.length) {
+    writeDefaultDisabledMarker(profileDir, nextAppliedDefaults);
+  }
   // 0.2.2's plugin compatibility gate: sanction only the plugins this build
   // vouches for on the vendored runtime (see writeCompatibilityExemptions).
   writeCompatibilityExemptions(profileDir);
@@ -1323,10 +1409,11 @@ function syncBakedPlugins(profileDir) {
   }
 }
 /**
- * Put every bundled plugin back as installed+enabled (the "Restore Bundled
- * Plugins" command). The restore survives restarts through the state file;
- * when the global dsh.enableBakedPlugins switch is off, the state is restored
- * but the plugins only mount once the switch is turned on.
+ * Put every bundled plugin back as installed (the "Restore Bundled Plugins"
+ * command). Plugins whose built-in default is disabled stay installed but not
+ * enabled. The restore survives restarts through the state file; when the
+ * global dsh.enableBakedPlugins switch is off, the state is restored but the
+ * plugins only mount once the switch is turned on.
  * @param {string} home - the DSH_HOME dir.
  */
 function restoreBakedPlugins(home) {
@@ -1335,18 +1422,22 @@ function restoreBakedPlugins(home) {
   let manifest = {};
   try { if (fs.existsSync(manifestPath)) manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")); } catch { manifest = {}; }
   const globalEnabled = bakedPluginsEnabled();
-  const restoredBundles = [...(manifest?.dsh?.profile?.bundles ?? [])];
+  const restoredBundles = [...(manifest?.dsh?.profile?.bundles ?? [])].filter((name) => !DEFAULT_DISABLED_PLUGINS.has(name));
   if (globalEnabled) {
-    for (const name of BUNDLED_PLUGINS) if (!restoredBundles.includes(name)) restoredBundles.push(name);
+    for (const name of BUNDLED_PLUGINS) {
+      if (!DEFAULT_DISABLED_PLUGINS.has(name) && !restoredBundles.includes(name)) restoredBundles.push(name);
+    }
   }
   manifest.dsh = { ...(manifest.dsh ?? {}), profile: { ...(manifest.dsh?.profile ?? {}), bundles: restoredBundles } };
   try { fs.mkdirSync(profileDir, { recursive: true }); fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n"); } catch { /* sync will rewrite */ }
   writeBakedState(profileDir, {
     known: BUNDLED_PLUGINS.slice(),
     installed: BUNDLED_PLUGINS.slice(),
-    enabled: BUNDLED_PLUGINS.slice(),
+    enabled: BUNDLED_PLUGINS.filter((name) => !DEFAULT_DISABLED_PLUGINS.has(name)),
     globalEnabled
   });
+  const existingDefaults = readDefaultDisabledMarker(profileDir);
+  writeDefaultDisabledMarker(profileDir, [...DEFAULT_DISABLED_PLUGINS, ...(existingDefaults?.appliedDefaults ?? [])]);
   syncBakedPlugins(profileDir);
   return { profileDir, globalEnabled };
 }
@@ -2361,6 +2452,18 @@ function startHost(requestedPort = 0) {
       if (key.toUpperCase() === "PATH" && key !== "PATH") delete env[key];
     }
     env.PATH = hostPath(process.env);
+    if (profileUsesGitlabShim(path.join(home, "profiles", "web"))) {
+      try {
+        // Pre-create the wrapper through the standalone plugin's own API so the
+        // first Forge provider call sees the command; the plugin created after
+        // the host boots refreshes the exact same files.
+        gitlabShimModule().ensureShimInstallation({ home });
+        env.PATH = [gitlabShimBinDir(home), env.PATH].filter(Boolean).join(path.delimiter);
+        log("gitlab shim PATH prepends: " + gitlabShimBinDir(home));
+      } catch (error) {
+        log("gitlab shim preparation failed: " + String(error && error.message ? error.message : error));
+      }
+    }
     const pnpmDirs = pnpmSearchDirs();
     if (pnpmDirs.length > 0) log("host PATH prepends: " + pnpmDirs.join("; "));
 
@@ -3055,6 +3158,83 @@ async function openView() {
   }
 }
 
+/** The standalone dsh-gitlab-shim plugin owns the CLI and credential format. */
+function gitlabShimModule() {
+  return require(path.join(__dirname, "..", "plugins", "bundled", "dsh-gitlab-shim", "shim.cjs"));
+}
+
+/** Prompt for a GitLab host/access token, validate it, store it owner-only, and
+ * restart the host so the Forge GitLab provider sees the new sign-in. */
+async function configureGitLabToken() {
+  const shim = gitlabShimModule();
+  const address = await vscode.window.showInputBox({
+    prompt: "GitLab 地址（如 https://gitlab.com；自建实例含协议和端口）",
+    value: "https://gitlab.com",
+    ignoreFocusOut: true,
+    validateInput: (value) => {
+      try { shim.normalizeGitLabTarget(value); return null; } catch (error) { return error.message; }
+    }
+  });
+  if (!address) return;
+  let target;
+  try { target = shim.normalizeGitLabTarget(address); } catch (error) {
+    void vscode.window.showWarningMessage("DSH: 无效的 GitLab 地址：" + String(error && error.message ? error.message : error));
+    return;
+  }
+  const token = await vscode.window.showInputBox({
+    prompt: `GitLab 访问令牌（需要 api 权限，仅保存在本机，不会写入设置或日志）`,
+    password: true,
+    ignoreFocusOut: true,
+    validateInput: (value) => String(value || "").trim() ? null : "请输入访问令牌"
+  });
+  if (!token) return;
+  const checked = await shim.verifyCredential(target, token);
+  if (!checked.ok) {
+    log(`gitlab token validation failed for ${target.host}: ${checked.message}`);
+    void vscode.window.showWarningMessage(`DSH: GitLab 令牌验证失败：${checked.message}`);
+    return;
+  }
+  try {
+    shim.saveCredentialForHome(dshHomeForHost(), target, token, checked.username);
+  } catch (error) {
+    const message = String(error && error.message ? error.message : error);
+    log(`gitlab token save failed for ${target.host}: ${message}`);
+    void vscode.window.showWarningMessage("DSH: 保存 GitLab 令牌失败：" + message);
+    return;
+  }
+  const who = checked.username ? `（${checked.username}）` : "";
+  log(`gitlab token saved for ${target.host} user=${checked.username || "unknown"}`);
+  void vscode.window.showInformationMessage(`DSH: 已保存 ${target.host} 的 GitLab 令牌${who}，正在重启 DSH 宿主。`);
+  await restartHost();
+  if (!currentView) {
+    await ensureHost().catch((error) => log("host start after GitLab token failed: " + String(error && error.message ? error.message : error)));
+  }
+}
+
+/** Remove one stored GitLab token and restart the host. */
+async function clearGitLabToken() {
+  const shim = gitlabShimModule();
+  const home = dshHomeForHost();
+  let hosts = [];
+  try { hosts = Object.keys(shim.readCredentialStore(shim.credentialsPathForHome(home)).hosts).sort(); } catch (error) {
+    void vscode.window.showWarningMessage("DSH: 无法读取 GitLab 令牌存储：" + String(error && error.message ? error.message : error));
+    return;
+  }
+  if (hosts.length === 0) {
+    void vscode.window.showInformationMessage("DSH: 当前没有保存任何 GitLab 令牌。");
+    return;
+  }
+  const picked = await vscode.window.showQuickPick(hosts, { placeHolder: "选择要清除 GitLab 令牌的主机" });
+  if (!picked) return;
+  shim.removeCredentialForHome(home, picked);
+  log(`gitlab token removed for ${picked}`);
+  void vscode.window.showInformationMessage(`DSH: 已清除 ${picked} 的 GitLab 令牌，正在重启 DSH 宿主。`);
+  await restartHost();
+  if (!currentView) {
+    await ensureHost().catch((error) => log("host start after GitLab token removal failed: " + String(error && error.message ? error.message : error)));
+  }
+}
+
 async function activate(context) {
   stage("activate");
   extensionContext = context;
@@ -3147,6 +3327,8 @@ async function activate(context) {
   });
   const recover = vscode.commands.registerCommand("dsh.recover", () => { handleRepairPlugins(); });
   const restoreHealthy = vscode.commands.registerCommand("dsh.restoreHealthyConfig", () => { handleRecoveryRestore(); });
+  const setGitlabToken = vscode.commands.registerCommand("dsh.setGitlabToken", () => void configureGitLabToken());
+  const clearGitlabToken = vscode.commands.registerCommand("dsh.clearGitlabToken", () => void clearGitLabToken());
   let configListener;
   if (typeof vscode.workspace.onDidChangeConfiguration === "function") {
     configListener = vscode.workspace.onDidChangeConfiguration((event) => {
@@ -3160,7 +3342,7 @@ async function activate(context) {
       })();
     });
   }
-  const subscriptions = [providerHandle, open, restart, browser, logs, migrate, restoreBaked, recover, restoreHealthy];
+  const subscriptions = [providerHandle, open, restart, browser, logs, migrate, restoreBaked, recover, restoreHealthy, setGitlabToken, clearGitlabToken];
   if (configListener) subscriptions.push(configListener);
   context.subscriptions.push(...subscriptions);
 

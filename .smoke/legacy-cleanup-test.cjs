@@ -101,7 +101,7 @@ link(path.join(PROFILE_FALLBACK, "@deepseek-ai", "dsh-client-ui-slots"),
 
 // (d) profile manifest with stale dependencies + one the user added themselves
 write(path.join(WEB, "package.json"), JSON.stringify({
-  dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@dsh-vscode/presets", "dsh-ppt-master", "@canglongcl/dsh-web-review"] } },
+  dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@dsh-vscode/presets", "dsh-ppt-master", "@canglongcl/dsh-web-review", "billion-context"] } },
   dependencies: {
     "dsh-free-search": "^0.4.17",                                                   // retired plugin
     "dsh-zh-kit": "link:" + path.join(ROOT, "plugins", "bundled", "dsh-zh-kit"),    // self link: (bundled plugin)
@@ -137,6 +137,10 @@ for (const name of RETIRED_PRESET_PACKAGES) {
 
 // (g) 0.4.7-era profiles carried the bundled web-preview plugin; 0.4.8 retires it.
 write(path.join(WEB_MODULES, "@canglongcl", "dsh-web-review", "package.json"), JSON.stringify({ name: "@canglongcl/dsh-web-review", version: "0.6.0" }) + "\n");
+
+// (h) 0.5.2 replaces the billion-context compaction engine with dsh-live-compact.
+write(path.join(WEB_MODULES, "billion-context", "package.json"), JSON.stringify({ name: "billion-context", version: "0.1.219" }) + "\n");
+write(path.join(WEB_MODULES, "billion-context", "node_modules", "zod", "package.json"), "{}\n");
 
 // ------------------------------------------------------------------- the stub
 const disposable = { dispose() {} };
@@ -214,6 +218,11 @@ const isLink = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch {
   }
   check("retired web-review bundle pruned", !(manifest.dsh?.profile?.bundles ?? []).includes("@canglongcl/dsh-web-review"));
   check("retired web-review package removed", !exists(path.join(WEB_MODULES, "@canglongcl", "dsh-web-review")));
+  check("retired billion-context bundle pruned", !(manifest.dsh?.profile?.bundles ?? []).includes("billion-context"));
+  check("retired billion-context package removed", !exists(path.join(WEB_MODULES, "billion-context")));
+  const bakedState = JSON.parse(fs.readFileSync(path.join(WEB, ".dsh-vscode-baked.json"), "utf8"));
+  check("dsh-zh-kit is installed but default-disabled", bakedState.installed.includes("dsh-zh-kit") && !bakedState.enabled.includes("dsh-zh-kit"));
+  check("default-disabled migration marker written", exists(path.join(WEB, ".dsh-vscode-defaults.json")));
 
   console.log("\nstill intact");
   // Narrow-rule invariants: only DANGLING links may go.

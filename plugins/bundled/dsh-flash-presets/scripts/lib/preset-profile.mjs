@@ -1,0 +1,253 @@
+// 只读检查安装声明、实际补丁与别名目标。离线扫描不执行 YAML 中的 !!js。
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { aliasCandidates, loadAliasMap } from '../../lib/preset-alias.js';
+import { collectRowOverrides, effectiveConfig } from '../../lib/row-overrides.js';
+import { runDsh, resolveDsh } from './run-dsh.mjs';
+
+const require = createRequire(import.meta.url);
+const pkg = 'dsh-flash-presets';
+const read = file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '') : '';
+const parseJson = file => { try { return JSON.parse(read(file)); } catch { return null; } };
+const yaml = (() => {
+  const { file } = resolveDsh();
+  const bin = path.isAbsolute(file) && path.dirname(file);
+  for (const spec of [process.env.DSH_JS_YAML, 'js-yaml', bin && path.resolve(bin, '../js-yaml'),
+    bin && path.resolve(bin, 'node_modules/@deepseek-ai/dsh/node_modules/js-yaml')]) {
+    if (!spec) continue;
+    try { return require(spec); } catch {}
+  }
+})();
+
+function stripInlineComment(s) {
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote !== null) {
+      if (quote === '"' && c === '\\' && i + 1 < s.length) { i++; continue; }
+      if (quote === "'" && c === "'" && s[i + 1] === "'") { i++; continue; }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") { quote = c; continue; }
+    if (c === '#' && (i === 0 || /\s/.test(s[i - 1]))) return s.slice(0, i).trimEnd();
+  }
+  return s.trimEnd();
+}
+
+function unquoteYaml(raw) {
+  if (raw.length >= 2 && raw[0] === "'" && raw.at(-1) === "'") return raw.slice(1, -1).replace(/''/g, "'");
+  if (raw.length >= 2 && raw[0] === '"' && raw.at(-1) === '"') {
+    try { return JSON.parse(raw); } catch { return raw.slice(1, -1); }
+  }
+  return raw;
+}
+
+// 无 js-yaml 时只识别发行补丁与 dump 使用的块状行（含标准 Cordis before/after/delete），跳过标量正文及嵌套工具。
+function blockItems(text) {
+  const rows = [];
+  let row, indent, wrapper, deleting = false, scalar = -1, section, sub;
+  for (const line of text.split(/\r?\n/)) {
+    const n = line.length - line.trimStart().length;
+    const value = stripInlineComment(line.trim());
+    if (!value || value.startsWith('#') || (n > scalar && scalar >= 0)) continue;
+    scalar = -1;
+    if (/(?:^-\s*|:\s*)[|>][-+\d]*$/.test(value)) scalar = n;
+    if (!n) {
+      row = undefined;
+      indent = undefined;
+      wrapper = undefined;
+      deleting = /^-\s+delete:(?:\s+.*)?$/.test(value);
+      if (/^\[\s*\]$/.test(value)) continue;
+      if (/^-\s+(?:insert:|(?:before|after):\s*.+)$/.test(value)) {
+        wrapper = { insert: [] };
+        rows.push(wrapper);
+        continue;
+      }
+      if (deleting) {
+        const delVal = value.replace(/^-\s+delete:\s*/, '');
+        rows.push({ delete: delVal ? unquoteYaml(delVal) : true });
+        continue;
+      }
+    }
+    if (deleting && n > 0) continue;
+    if (n === 2 && value === 'insert:' && indent === 0) {
+      wrapper = row;
+      wrapper.insert = [];
+    }
+    if (wrapper && n === 2 && /^(?:insert:|(?:before|after|id):\s*.+)$/.test(value)) {
+      if (value.startsWith('id:')) wrapper.id = unquoteYaml(value.slice(3).trim());
+      row = undefined;
+      indent = undefined;
+      section = sub = undefined;
+      continue;
+    }
+    if ((!n || (wrapper && !row) || n === indent) && /^-\s+id:\s+/.test(value)) {
+      row = { id: unquoteYaml(value.replace(/^-\s+id:\s*/, '')) };
+      (wrapper?.insert ?? rows).push(row);
+      indent = n;
+      section = sub = undefined;
+      continue;
+    }
+    if (!row || n <= indent) throw new Error('请安装 js-yaml@4 以读取非标准补丁格式');
+    const m = /^([\w-]+):\s*(.*)$/.exec(value);
+    if (!m) continue;
+    const [, key, raw] = m;
+    const val = raw === 'true' ? true : raw === 'false' ? false : unquoteYaml(raw);
+    if (n === indent + 2) {
+      section = key;
+      sub = undefined;
+      if (key === 'config' && !raw) row.config = {};
+      else if (key === 'name' || key === 'disabled' || key === 'group') row[key] = val;
+      else if (key === 'config' && row.id === 'ptc-runtime') {
+        if (!/^(?:\{\s*\}|null|~)$/.test(raw)) throw new Error('需要 js-yaml 解析 ptc-runtime 行内配置');
+        row.config = {};
+      } else if (key === 'config' && raw.includes('alias')) throw new Error('需要 js-yaml 解析行内配置');
+    } else if (section === 'config' && row.config && n === indent + 4) {
+      sub = key;
+      if (key === 'id' || key === 'enabled' || key === 'executionMode') row.config[key] = val;
+      if (key === 'alias') {
+        if (raw && typeof val !== 'boolean') throw new Error('需要 js-yaml 解析行内别名');
+        row.config.alias = raw ? val : {};
+      }
+    } else if (section === 'config' && sub === 'alias' && n === indent + 6 && key === 'enabled') {
+      row.config.alias.enabled = val;
+    }
+  }
+  return rows;
+}
+
+function readItems(text) {
+  text = text.replace(/^\uFEFF/, '');
+  if (!text.trim()) return [];
+  if (!yaml) return blockItems(text);
+  const schema = yaml.DEFAULT_SCHEMA.extend([new yaml.Type('tag:yaml.org,2002:js', {
+    kind: 'scalar', construct: value => ({ __jsExpr: value }),
+  })]);
+  const items = yaml.load(text, { schema }) ?? [];
+  if (!Array.isArray(items)) throw new Error('补丁应是 YAML 数组');
+  return items.filter(Boolean);
+}
+
+const flatten = items => items.flatMap(item => Array.isArray(item.insert) ? item.insert : [item]).filter(Boolean);
+export const blockRows = text => flatten(blockItems(text));
+export const presetRows = text => flatten(readItems(text));
+
+// 只递归展开 group 的子行，预设 config 内的工具列表不属于顶层插件。
+function indexRows(entries, skipDisabledGroups = false) {
+  const rows = new Map();
+  const seen = new Set();
+  function visit(list) {
+    for (const row of list) {
+      if (!row || seen.has(row)) continue;
+      seen.add(row);
+      if (row.id) rows.set(row.id, row);
+      if (skipDisabledGroups && row.disabled) continue;
+      if (row.group === true && Array.isArray(row.config)) visit(row.config);
+    }
+  }
+  visit(entries);
+  return rows;
+}
+
+// 对齐 Cordis 的覆盖顺序。未命中的覆盖不创建行，定向 insert 只允许挂到已有组。
+function applyProfilePatches(entries, patches) {
+  let rows = indexRows(entries);
+  for (const patch of patches) {
+    const base = rows.get(patch.id);
+    if (Array.isArray(patch.insert)) {
+      if (!patch.id) entries.push(...patch.insert);
+      else if (base?.group === true) base.config = [...(Array.isArray(base.config) ? base.config : []), ...patch.insert];
+      else continue;
+      rows = indexRows(entries);
+    } else if (base && (!patch.name || patch.name === base.name)) {
+      for (const key of ['disabled', 'config', 'group']) if (Object.hasOwn(patch, key)) base[key] = patch[key];
+      if (base.group || Object.hasOwn(patch, 'group')) rows = indexRows(entries);
+    }
+  }
+  return indexRows(entries, true);
+}
+
+// dump 是已合成的行。离线时从宿主的内建行开始，按顺序应用补丁。
+export function resolveProfileRow(base, { dump, patches = [] }) {
+  const rows = dump === undefined
+    ? applyProfilePatches([{ ...base }], patches.flatMap(readItems))
+    : indexRows(readItems(dump), true);
+  return rows.get(base.id);
+}
+
+export function inspectProfile({ home, profile, dumpFile, offline = false, forceAlias, patchFile }) {
+  const dir = path.join(home, 'profiles', profile);
+  const root = path.join(dir, 'node_modules', pkg);
+  const bundles = parseJson(path.join(dir, 'package.json'))?.dsh?.profile?.bundles;
+  const registered = Array.isArray(bundles) && bundles.includes(pkg);
+  const installed = registered && parseJson(path.join(root, 'package.json'));
+  let bundled, error = null;
+  try { bundled = installed && read(path.join(root, 'cordis.patch.yml')); }
+  catch (err) { error = err.message; }
+  const localMap = loadAliasMap();
+  const installedMap = installed && loadAliasMap(root);
+  const map = installedMap || localMap;
+  const ids = new Set();
+  const confirmedIds = new Set();
+  let rows = new Map();
+  let dump = null;
+  let source = 'profiles/' + profile + '（离线配置）';
+  if (dumpFile) {
+    source = 'dump:' + dumpFile;
+    try { dump = fs.readFileSync(dumpFile, 'utf8'); }
+    catch (err) { error = err.message; dump = ''; }
+  } else if (!offline && fs.existsSync(dir)) {
+    try {
+      dump = runDsh(['--profile', profile, '--dump-config'], { timeout: 120000, maxBuffer: 64 * 1024 * 1024,
+        env: { ...process.env, DSH_HOME: home }, stdio: ['ignore', 'pipe', 'ignore'] });
+      source = 'dsh --profile ' + profile + ' --dump-config';
+    } catch { /* 继续离线检查 */ }
+  }
+  const patches = [];
+  const patchPaths = new Set([patchFile || path.join(dir, 'cordis.patch.yml'), path.join(home, 'cordis.patch.yml')]);
+  try {
+    const entries = [];
+    if (dump === null) {
+      // 没有导出配置时只把各代共有的内建项作诊断基线，不能据此授权 --to 写入。
+      for (const id of ['standard', 'minimal', 'ptc', 'cordis'])
+        entries.push({ id: 'preset-' + id, name: '@deepseek-ai/dsh-agent-preset', config: { id }, inferred: true });
+    }
+    for (const file of patchPaths) patches.push(...readItems(read(file)));
+    entries.push(...readItems(dump ?? read(path.join(dir, 'cordis.yml'))));
+    rows = applyProfilePatches(entries, dump === null ? [...readItems(bundled || ''), ...patches] : []);
+  } catch (err) { error = err.message; }
+  const fileExists = rel => {
+    try { return fs.statSync(path.join(root, rel)).isFile(); } catch { return false; }
+  };
+  const runtime = rows.get('flash-presets') ?? rows.get('flash-presets-alias');
+  const config = effectiveConfig(runtime?.config, collectRowOverrides(patches));
+  const bundledRuntime = runtime?.name === pkg;
+  const entryOk = bundledRuntime ? fileExists('lib/bundle.js') : runtime?.name === pkg + '/alias';
+  const present = Boolean(installedMap && bundled && entryOk && fileExists('lib/alias-plugin.js') &&
+    fileExists('lib/preset-alias.js') && !runtime.disabled);
+  if (registered && !dumpFile) {
+    if (!bundled) error ??= '组合包未落盘或缺少组合补丁';
+    else if (bundledRuntime && !entryOk) error ??= '组合包缺少 lib/bundle.js';
+    else if (runtime && !runtime.disabled && !present) error ??= '组合包兼容层入口或映射缺失';
+  }
+  for (const row of rows.values()) {
+    if (row.name !== '@deepseek-ai/dsh-agent-preset' || row.disabled || typeof row.config?.id !== 'string') continue;
+    const id = row.config.id;
+    if ((id === 'flash-lean-ptc-v3-5' || id === 'flash-lean-ptc-v3-5-balance' || id === 'flash-lean-ptc-v3-7') && registered && !dumpFile && bundled?.includes('dsh-flash-presets/hybrid') &&
+        (!fileExists('lib/hybrid.js') || !fileExists('lib/hybrid-text.js'))) {
+      error ??= '组合包缺少自适应混合工具展示模块';
+      continue;
+    }
+    ids.add(id);
+    if (!row.inferred) confirmedIds.add(id);
+  }
+  const aliasEnabled = config.alias === true || config.alias?.enabled === true;
+  const aliasLayer = forceAlias ?? Boolean(!error && present && aliasEnabled &&
+    process.env.DSH_FLASH_PRESETS_ALIAS !== '0');
+  const known = new Set([...Object.keys(localMap?.aliases ?? {}), ...Object.keys(map?.aliases ?? {})]);
+  const targets = Object.fromEntries([...known].map(id => [id, aliasCandidates(map, id).find(to => ids.has(to)) ?? null]));
+  return { ids, confirmedIds, source, aliasLayer, map, targets, dump, error, reliable: !error && (dump !== null ||
+    (fs.existsSync(dir) && (!registered || !!bundled))) };
+}

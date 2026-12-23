@@ -1,0 +1,174 @@
+#!/usr/bin/env node
+// diag-preset-load.mjs —— 定位 GUI 里「Agent 预设」卡片显示「加载失败」的原因
+// 用法：node scripts/diag-preset-load.mjs [--profile desktop] [--dsh-home <path>]
+// 离线：node scripts/diag-preset-load.mjs --crash-log <crash-*-host.log>
+// 它只读，不改任何文件。
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+
+import { runDshCapture, resolveDsh } from './lib/run-dsh.mjs';
+import { readOptions } from './lib/cli-options.mjs';
+const args = process.argv.slice(2);
+// 崩溃日志独立于当前安装环境。即使参数有误也不回退到会输出本机路径的 profile 扫描。
+if (args.some((arg) => arg === '--crash-log' || arg.startsWith('--crash-log='))) {
+  const { reportDesktopCrash } = await import('./lib/desktop-crash.mjs');
+  process.exit(reportDesktopCrash(args));
+}
+
+const opts = readOptions(['profile', 'dsh-home'], ['help'],
+  args.map((arg) => (arg === '-h' ? '--help' : arg)));
+if (opts.help) {
+  console.log('用法：node scripts/diag-preset-load.mjs [--profile <name>] [--dsh-home <path>]');
+  console.log('离线：node scripts/diag-preset-load.mjs --crash-log <crash-*-host.log>');
+  process.exit(0);
+}
+const profile = opts.profile ?? 'web';
+const dshHome = path.resolve(opts['dsh-home'] ?? (process.env.DSH_HOME || path.join(os.homedir(), '.dsh')));
+const profileDir = path.join(dshHome, 'profiles', profile);
+
+let failures = 0;
+const say = (s) => console.log(s);
+const ok = (s) => console.log('  ✓ ' + s);
+const bad = (s) => { failures += 1; console.log('  ✖ ' + s); };
+
+say('profile : ' + profileDir);
+
+// 1) 包内的预设文件
+const pkgDir = path.join(profileDir, 'node_modules', 'dsh-flash-presets');
+if (!fs.existsSync(pkgDir)) {
+  bad('profile 里没有 dsh-flash-presets（未安装或装到别的 profile）');
+  process.exit(1);
+}
+const version = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')).version;
+ok('dsh-flash-presets ' + version);
+
+// 2) 每个预设引用了哪些插件包
+const presetDir = path.join(pkgDir, 'presets');
+const presets = fs.existsSync(presetDir) ? fs.readdirSync(presetDir).filter((f) => f.endsWith('.yml')) : [];
+const names = new Set();
+for (const f of presets) {
+  const text = fs.readFileSync(path.join(presetDir, f), 'utf8');
+  for (const m of text.matchAll(/name:\s*'(@deepseek-ai\/[^']+)'/g)) names.add(m[1]);
+  for (const m of text.matchAll(/name:\s*"(@deepseek-ai\/[^"]+)"/g)) names.add(m[1]);
+  if (/name:\s*['"]dsh-flash-presets\/hybrid['"]/.test(text)) {
+    names.add('@deepseek-ai/dsh-tool-registry-ptc');
+  }
+}
+say('预设引用插件数 : ' + names.size + '（来自 ' + presets.length + ' 个预设文件）');
+
+// 3) 这些包在 profile / 应用自带依赖里能不能找到
+const pnpmDir = path.join(profileDir, 'node_modules', '.pnpm');
+const have = new Set();
+const addName = (n) => have.add(n);
+if (fs.existsSync(path.join(profileDir, 'node_modules'))) {
+  for (const scope of fs.readdirSync(path.join(profileDir, 'node_modules'))) {
+    if (!scope.startsWith('@')) continue;
+    for (const sub of fs.readdirSync(path.join(profileDir, 'node_modules', scope))) addName(scope + '/' + sub);
+  }
+}
+if (fs.existsSync(pnpmDir)) {
+  for (const d of fs.readdirSync(pnpmDir)) {
+    const m = d.match(/^(@[^+]+)\+(.+?)@/);
+    if (m) addName(m[1] + '/' + m[2]);
+    else {
+      const m2 = d.match(/^(.+?)@[^@]+$/);
+      if (m2 && d.includes('@deepseek-ai')) addName(m2[1]);
+    }
+  }
+}
+const bundles = (() => {
+  try {
+    const pj = JSON.parse(fs.readFileSync(path.join(profileDir, 'package.json'), 'utf8'));
+    return pj['dsh'] && pj['dsh']['profile'] ? pj['dsh']['profile']['bundles'] || [] : [];
+  } catch { return []; }
+})();
+say('bundles : ' + (bundles.length ? bundles.join(', ') : '(无)'));
+
+// DSH 自身安装目录里的插件包也算“能找到”（解析 symlink 真实路径 + 扫描全局/本地 node_modules）
+try {
+  const roots = new Set();
+  const dshFile = resolveDsh().file;
+  if (dshFile && dshFile !== 'dsh') {
+    const candidates = [dshFile];
+    try { candidates.push(fs.realpathSync(dshFile)); } catch {}
+    for (const f of candidates) {
+      const dir = path.dirname(f);
+      roots.add(path.join(dir, 'node_modules'));
+      roots.add(path.join(dir, 'node_modules', '@deepseek-ai', 'dsh', 'node_modules'));
+      roots.add(path.join(dir, '..', 'node_modules'));
+      roots.add(path.join(dir, '..', 'node_modules', '@deepseek-ai', 'dsh', 'node_modules'));
+      roots.add(path.join(dir, '..', 'lib', 'node_modules', '@deepseek-ai', 'dsh', 'node_modules'));
+      roots.add(path.join(dir, '..', '..', 'node_modules'));
+    }
+  }
+  if (process.env.LOCALAPPDATA) roots.add(path.join(process.env.LOCALAPPDATA, 'dsh-alpha', 'node_modules'));
+  for (const base of roots) {
+    if (!fs.existsSync(base)) continue;
+    for (const scope of fs.readdirSync(base)) {
+      if (!scope.startsWith('@')) continue;
+      const scopeDir = path.join(base, scope);
+      try {
+        if (!fs.statSync(scopeDir).isDirectory()) continue;
+        for (const sub of fs.readdirSync(scopeDir)) addName(scope + '/' + sub);
+      } catch {}
+    }
+  }
+} catch {}
+const baseName = (n) => n.split('/').slice(0, 2).join('/'); // 去掉 /tools 之类的子路径
+// Desktop 的用户 profile 通常在 app.asar 外。扫描本机目录看不到归档内部的宿主依赖。
+const desktop = profile === 'desktop' || /(?:^|[\\/])app\.asar(?:[\\/]|$)/i.test(fs.realpathSync(pkgDir));
+const haveBase = new Set([...have].map(baseName));
+const missing = [...names].filter((n) => !haveBase.has(baseName(n)));
+const unverified = missing.filter(n => desktop && /^@deepseek-ai\/(?:dsh-|cordis(?:-|$))/.test(baseName(n)));
+const unresolved = missing.filter(n => !unverified.includes(n));
+if (missing.length === 0) {
+  ok('在 profile 或 DSH 安装目录中找到了预设引用的包名');
+}
+if (unverified.length) {
+  say('  · ' + unverified.length + ' 个宿主包待核实。Desktop 可能从 app.asar 加载这些包，目录扫描无法确认是否缺失。');
+  for (const n of unverified.sort()) say('      - ' + n);
+}
+if (unresolved.length) {
+  bad('在扫描的目录中未找到 ' + unresolved.length + ' 个插件包，请结合宿主加载日志确认。');
+  for (const n of unresolved.sort()) say('      - ' + n);
+}
+
+// 4) 客户端注册 id 是否等于包名（旧版「Failed to load plugins」的经典原因）
+const client = path.join(pkgDir, 'lib', 'client.js');
+if (fs.existsSync(client)) {
+  const t = fs.readFileSync(client, 'utf8');
+  const m = t.match(/__ModuleLoader__\.load\(\{\s*id:\s*['"]([^'"]+)['"]/);
+  if (m && m[1] === 'dsh-flash-presets') ok('客户端注册 id = 包名（' + m[1] + '）');
+  else bad('客户端注册 id 不等于包名：' + (m ? m[1] : '(未找到 load 调用)'));
+} else {
+  say('  · 包内没有 lib/client.js（只有计划模式才需要，属于正常）');
+}
+
+// 5) 组合配置能否解析（同时检查 stdout 与 stderr：DSH 的 disabling/not found 告警写在 stderr）
+{
+  const r = runDshCapture(['--profile', profile, '--dump-config'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, DSH_HOME: dshHome },
+  });
+  if (r.status === 0) {
+    const out = String(r.stdout || '');
+    const err = String(r.stderr || '');
+    const rows = (out.match(/id: preset-flash-lean-ptc-v[\w-]+/g) || []);
+    ok('--dump-config 解析成功，预设行 ' + rows.length + ' 条：' + [...new Set(rows)].join(', '));
+    const warns = (out + '\n' + err).split(/\r?\n/).filter((l) => /not found|mismatch|unknown|disabling profile plugin row/i.test(l));
+    if (warns.length) { bad('组合期有 ' + warns.length + ' 条告警：'); warns.slice(0, 10).forEach((w) => say('      ' + w.trim())); }
+  } else {
+    const msg = String(r.stderr || (r.error && r.error.message) || ('exit ' + r.status)).split('\n')[0];
+    if (/failed to parse (?:overlay|config)|YAMLParseError/i.test(String(r.stderr))) {
+      bad('dsh --dump-config 报告配置解析失败。' + msg);
+      say('    运行 node scripts/doctor.mjs --profile ' + profile + ' 检查补丁文件和 UTF-8 BOM。');
+    } else {
+      say('  · dsh --dump-config 未完成，无法验证实际加载情况。' + msg);
+    }
+  }
+}
+
+if (failures > 0) process.exitCode = 1;
+

@@ -110,6 +110,11 @@ function readBundledPlugins() {
   return [...body.matchAll(/"([^"]+)"/g)].map((x) => x[1]);
 }
 const entries = readBundledPlugins();
+const extensionSrc = fs.readFileSync(path.join(EXT, "src", "extension.js"), "utf8");
+const disabledSrc = /const DEFAULT_DISABLED_PLUGINS = new Set\(\[([^\]]*)\]\)/.exec(extensionSrc);
+if (!disabledSrc) throw new Error("DEFAULT_DISABLED_PLUGINS not found in src/extension.js");
+const defaultDisabled = new Set([...disabledSrc[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]));
+const defaultEnabled = entries.filter((name) => !defaultDisabled.has(name));
 const manifestOf = (name) => {
   try { return JSON.parse(fs.readFileSync(path.join(BUNDLED, ...name.split("/"), "package.json"), "utf8")); } catch { return null; }
 };
@@ -127,10 +132,13 @@ for (const dir of fs.readdirSync(BUNDLED)) {
 const hostdeps = path.join(BUNDLED, "_hostdeps");
 if (fs.existsSync(hostdeps)) for (const dir of fs.readdirSync(hostdeps)) fs.cpSync(path.join(hostdeps, dir), path.join(MODULES, dir), { recursive: true, force: true });
 fs.writeFileSync(path.join(PROFILE, "package.json"), JSON.stringify({
-  dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", ...entries] } }
+  dsh: { profile: { bundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", ...defaultEnabled] } }
 }, null, 2) + "\n");
 fs.writeFileSync(path.join(PROFILE, ".dsh-vscode-baked.json"), JSON.stringify({
-  version: 1, known: entries, installed: entries, enabled: entries, globalEnabled: true
+  version: 1, known: entries, installed: entries, enabled: defaultEnabled, globalEnabled: true
+}, null, 2) + "\n");
+fs.writeFileSync(path.join(PROFILE, ".dsh-vscode-defaults.json"), JSON.stringify({
+  version: 1, appliedDefaults: [...defaultDisabled]
 }, null, 2) + "\n");
 const exemptions = {};
 for (const name of entries) {
@@ -138,6 +146,24 @@ for (const name of entries) {
   if (manifest?.name && manifest?.version) exemptions[`${manifest.name}@${manifest.version}`] = [runtimeVersion];
 }
 fs.writeFileSync(path.join(PROFILE, "compatibility.json"), JSON.stringify(exemptions, null, 2) + "\n");
+// Seed one background GitLab reminder. The standalone shim plugin should show
+// it inside the DSH shell overlay on the default (non-review) page, then
+// acknowledge/remove it from the host queue.
+const pendingMonitorState = path.join(HOME, "gitlab-cli", "monitor-state.json");
+fs.mkdirSync(path.dirname(pendingMonitorState), { recursive: true });
+fs.writeFileSync(pendingMonitorState, JSON.stringify({
+  version: 1,
+  hosts: {},
+  pending: [{
+    id: "ui-test-gitlab-reminder",
+    host: "gitlab.example",
+    kind: "new-commits",
+    title: "GitLab：group/app!7 有新提交",
+    body: "测试后台提醒：即使不在变更界面也能收到",
+    url: "https://gitlab.example/group/app/-/merge_requests/7",
+    createdAt: new Date().toISOString()
+  }]
+}, null, 2) + "\n");
 
 // ---------------------------------------------------------------- host
 const host = spawn(RUNTIME, ["--expose-internals", BIN, "--profile", "web", "--port", "0", "--no-open"], {
@@ -265,6 +291,16 @@ const evalPage = async (expression) => {
   const reply = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId).catch(() => null);
   return reply?.result?.value;
 };
+let reminderSeen = false;
+for (let i = 0; i < 24; i++) {
+  if (await evalPage(`!!document.querySelector('[data-dsh-gitlab-notification="ui-test-gitlab-reminder"]')`)) {
+    reminderSeen = true;
+    break;
+  }
+  await wait(500);
+}
+const reminderText = reminderSeen ? await evalPage(`document.querySelector('[data-dsh-gitlab-notification="ui-test-gitlab-reminder"]')?.innerText || ""`) : "";
+check("background GitLab reminder renders as an in-DSH overlay on the default page", reminderSeen && /GitLab/.test(reminderText || "") && /测试后台提醒/.test(reminderText || ""), String(reminderText).slice(0, 300));
 const openedPlugins = await evalPage(`(() => {
   const button = [...document.querySelectorAll("button[aria-label]")]
     .find((el) => /^(Plugins|插件)$/.test(el.getAttribute("aria-label") || ""));
@@ -283,32 +319,37 @@ for (let i = 0; i < 30; i++) {
 }
 const installedCards = (installedReady ? await evalPage(`(() => {
   const group = document.querySelector('[data-plugin-scope="global"][data-plugin-group="bundles"]');
-  return ["dsh-mnemon", "@linxin666/dsh-ssh", "dsh-annotate", "dsh-plugin-progress-narration"].map((name) => {
+  return ["dsh-mnemon", "@linxin666/dsh-ssh", "dsh-annotate", "dsh-plugin-progress-narration", "dsh-live-compact", "dsh-flash-presets", "dsh-context", "dsh-gitlab-shim", "dsh-zh-kit"].map((name) => {
     const card = group?.querySelector('[data-plugin-package="' + name + '"]');
     if (!card) return { name, present: false };
+    const sw = card.querySelector('[role="switch"], input[type="checkbox"]');
     const labels = [...card.querySelectorAll("[aria-label]")]
       .map((el) => el.getAttribute("aria-label") || "")
       .filter((label) => /^(启用|Enable|卸载|Uninstall|更新|Update)(\\s|到|$)/.test(label));
     return {
       name,
       present: true,
-      switch: Boolean(card.querySelector('[role="switch"], input[type="checkbox"]')),
+      switch: Boolean(sw),
+      switchOn: sw ? Boolean(sw.checked ?? (sw.getAttribute("aria-checked") === "true" || sw.getAttribute("aria-pressed") === "true")) : false,
       labels
     };
   });
 })()`) : null) ?? [];
-for (const name of ["dsh-mnemon", "@linxin666/dsh-ssh", "dsh-annotate", "dsh-plugin-progress-narration"]) {
+for (const name of ["dsh-mnemon", "@linxin666/dsh-ssh", "dsh-annotate", "dsh-plugin-progress-narration", "dsh-live-compact", "dsh-flash-presets", "dsh-context", "dsh-gitlab-shim", "dsh-zh-kit"]) {
   const card = installedCards.find((item) => item.name === name);
   check(`Installed plugins group lists ${name}`, Boolean(card?.present), card?.present ? "" : "card missing");
   check(`${name} card has a package-level switch`, Boolean(card?.present) && card.switch === true, card?.present ? JSON.stringify({ switch: card.switch, labels: card.labels }) : "card missing");
   check(`${name} card exposes enable/disable control`, Array.isArray(card?.labels) && card.labels.some((label) => /^(启用|Enable|禁用|Disable)/.test(label)), JSON.stringify(card?.labels ?? []));
 }
+const zhKitCard = installedCards.find((item) => item.name === "dsh-zh-kit");
+check("dsh-zh-kit card is disabled by default", Boolean(zhKitCard?.present) && zhKitCard.switch === true && zhKitCard.switchOn === false, JSON.stringify(zhKitCard ?? "card missing"));
 const groupText = installedReady ? await evalPage(`(() => {
   const group = document.querySelector('[data-plugin-scope="global"][data-plugin-group="bundles"]');
   return group ? group.innerText : "";
 })()`) : "";
 check("no package metadata error is shown in the Installed plugins group", typeof groupText === "string" && groupText.length > 0 && !/元信息错误|metadata error|Plugin metadata for/i.test(groupText), typeof groupText === "string" ? groupText.slice(0, 200) : "group unavailable");
 check("Installed plugins group displays the progress narration plugin", typeof groupText === "string" && (groupText.includes("过程播报") || groupText.includes("dsh-plugin-progress-narration")), typeof groupText === "string" ? groupText.slice(0, 200) : "group unavailable");
+check("Installed plugins group displays the context insight plugin", typeof groupText === "string" && (groupText.includes("上下文洞察") || groupText.includes("dsh-context")), typeof groupText === "string" ? groupText.slice(0, 200) : "group unavailable");
 const openedDetail = await evalPage(`(() => {
   const card = document.querySelector('[data-plugin-group="bundles"] [data-plugin-package="dsh-mnemon"]');
   const button = (card && [...card.querySelectorAll("button[aria-label]")]

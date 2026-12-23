@@ -275,7 +275,7 @@ async function assertPresetRoster(base, cookie) {
     if (res.status !== 200 || body?.result?.ok !== true) throw new Error(`HTTP ${res.status} ${JSON.stringify(body).slice(0, 300)}`);
   } catch (error) {
     console.log("  WARN preset roster: agentPresets/list failed — " + String(error.message ?? error));
-    return { pass: 0, checks: 3 };
+    return { pass: 0, checks: 4 };
   }
   const presets = body.result.value?.presets ?? [];
   let pass = 1;
@@ -289,7 +289,12 @@ async function assertPresetRoster(base, cookie) {
   const gone = leftovers.length === 0;
   if (gone) pass++;
   console.log(`  ${gone ? "OK  " : "WARN"} retired baked presets absent` + (gone ? "" : ": " + leftovers.map((p) => p.id).join(", ")));
-  return { pass, checks: 3 };
+  const expectedFlash = ["flash-lean-ptc-v3-5", "flash-lean-ptc-v3-5-balance"];
+  const missingFlash = expectedFlash.filter((id) => !presets.some((p) => p.id === id));
+  const flashOk = missingFlash.length === 0;
+  if (flashOk) pass++;
+  console.log(`  ${flashOk ? "OK  " : "WARN"} flash presets present` + (flashOk ? "" : ": missing " + missingFlash.join(", ")));
+  return { pass, checks: 4 };
 }
 
 (async () => {

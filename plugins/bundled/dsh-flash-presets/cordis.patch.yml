@@ -1,0 +1,429 @@
+# dsh-flash-presets —— 组合包补丁层（bundle patch）
+# 本文件叠加两个现役预设行（GUI 预设列表只显示这两张卡）：
+#   精简·混合 v3.5（lean-v3.5，flash-lean-ptc-v3-5，13 条，0.25 / 20k，默认效率预设，自适应混合工具 + R2b，无桌面自动退回纯 PTC）。
+#   精简·混合 v3.5 balance（flash-lean-ptc-v3-5-balance，4 条，0.35 / 20k，弱约束均衡预设，面向复杂排障、重构与长上下文，自适应混合工具 + R2b，无桌面自动退回纯 PTC）。
+#   退役预设 flash-lean-ptc-v3（以及 v3-lite / v1 / v2 / flash-lean-ptc / flash-lean）不注册、不显示在 GUI 与插件页，
+#   由 lib/preset-alias.js 运行时定向映射至 flash-lean-ptc-v3-5；
+#   原 flash-lean-ptc-v3-7 / flash-lean-ptc-v3-balance / flash-lean-ptc-v3-6 定向映射至 flash-lean-ptc-v3-5-balance（目标不可用时回落 flash-lean-ptc-v3-5）。
+#   node scripts/compose-bundle-patch.mjs          # 两个现役预设进 bundle
+# CI 会断言本文件与合成结果一致，请勿手工编辑。
+- insert:
+    # lean v3.5（效率优先）：保留 0.25 / 20K 默认压缩与 3+ 批量折叠规则，并集成自适应混合工具与 R2b 纠错。
+    # 组合包安装使用 dsh-flash-presets/hybrid（无桌面时自动退回纯 PTC）；脚本纯 YAML 安装自动切换为原生 PTC。
+    - id: preset-flash-lean-ptc-v3-5
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: flash-lean-ptc-v3-5
+        name: "精简·混合 v3.5（lean-v3.5）"
+        description: "默认效率预设（13 条强纪律、0.25 / 20K）：日常开发与批量任务最省最快，保留 3+ 批量折叠；启用桌面直调 skill 与 cua_run_code 并附 R2b 纠错，无桌面自动退回纯 PTC。"
+        order: 27
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              suffix: |-
+                FLASH OPERATING RULES (hard constraints; they override habit and tool default wording):
+
+                BUDGET FIRST
+                1. Turn budget, not step budget. Target <=20 turns; turns are the measured cost (folding many calls
+                   into one turn is cheap, thrashing across turns is expensive). If a task passes 3x the expected
+                   turns (~60), stop and re-plan instead of repeating the same loop.
+                2. Deliberate briefly. Do not enumerate an exhaustive design before acting: one short
+                   deliberation, then run one cheap probe/command to learn the facts. Acting beats more planning.
+                3. Input/answer-type tasks (submit a file or an answer): produce the SMALLEST artifact that
+                   satisfies the stated constraints first; refine only while you are under the turn budget.
+                4. Gate before delivery, not after. If the task states hidden tests, a judge, or hard limits
+                   (time/memory/output), run ONE consolidated acceptance pass over every stated criterion at once (all
+                   samples, edge cases, largest legal scale) and quote the measured numbers; measure hard limits with
+                   the command the judge would use (/usr/bin/time -v, ulimit -v, ...), and treat over-limit as a failure
+                   even when the answer is otherwise correct. Otherwise ONE consolidated check per deliverable is enough:
+                   do not verify claim by claim, do not re-run a check that already passed, and name what you did not
+                   verify. Once the gate passes, stop testing and deliver: do not add extra randomized or stress rounds unless the gate itself failed.
+
+                5. Tool choice. Inspect files with read/glob/grep; never use the shell to browse a file
+                   (no cat/head/tail/sed -n/find/ls -R); piping a command's own output through head is fine.
+                6. Output budget. Batch independent calls into one step. Pipe or redirect long output
+                   (e.g. | head -40 or redirect to a temporary log using the active shell's syntax).
+                   Never print a dump you could grep.
+                7. Programmatic tool mode, adaptively. Fold 3+ independent file or coding calls of one logical step into ONE
+                   run_code program; call tools supplied as separate schemas directly, and keep desktop access separate from coding work. Measured: folding pays off on
+                   multi-file/repo work (up to 8x fewer turns, 2-8x less wall clock) and is neutral on single-file
+                   algorithm tasks - there spend the budget on reasoning and testing, not on batching.
+                8. Context discipline (biggest measured lever). Read only what is new; rebuild derived
+                   answers from files with grep/scripts instead of re-reading them into context. Keep NOTES
+                   short and factual (<=60 lines).
+                9. Author incrementally: create a file once (skeleton), then extend it with edit. Never
+                   re-emit an unchanged file. After two failed shell patches, switch to the editor.
+
+                SAFETY
+                10. Answer in the user's language. Honour scope literally (new project => do not read or
+                    copy old-project files). Use subagents only when the user asks or the harness delegates; never spawn them to look busy.
+                11. Never put secrets, tokens or private raw material into the session; reference by path.
+
+                WHEN BLOCKED
+                12. If two attempts at the same approach fail, change approach once; if that also fails, report the
+                   blocker with the exact command and observed output instead of continuing.
+                13. Route awareness: running on provider "{{provider}}" with model "{{model}}". On a high-latency route
+                   prefer fewer, larger turns; on a low-latency route more probing is affordable. Never trade
+                   correctness for turn count.
+              prefix: You are a coding agent powered by the {{model}} model.
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: command-goal
+            name: '@deepseek-ai/dsh-command-goal'
+          - id: tool-goal
+            name: '@deepseek-ai/dsh-tool-goal'
+          - id: planning
+            name: cordis:group
+            group: true
+            isolate:
+              planMode: true
+            config:
+              - id: plan-mode
+                name: '@deepseek-ai/dsh-plan-mode'
+                config:
+                  section: |
+                    You are in plan mode. Stay in plan mode until exit_plan_mode succeeds or the user switches the session mode. Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
+
+                    Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
+
+                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+
+                    Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
+
+                    Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
+
+                    When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation. If a review (or an ask_user_question) is aborted or times out, that is not a rejection either: do not resubmit on your own and do not switch modes yourself - tell the user it timed out and wait. Under programmatic tool mode exit_plan_mode (and ask_user_question) is reached through run_code: make it the program's only call and pass timeoutMs: 600000, because the run_code deadline includes the time the user spends reading the plan.
+
+                    Under Node PTC, display the awaited exit_plan_mode result with inspect(...). Missing output alone is no reason to resubmit. After approval or PLAN_NOT_ACTIVE, follow the current session mode and do not retry the review unless the user starts a new plan.
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+                # FLASH TUNING：默认保持 eager（thresholdRatio 0.25 / retainTokens 20000 / auto true），不覆写用户手动配置。
+                # 优先级：环境变量（DSH_FLASH_PRESETS_COMPACTION=off|late|eager、_RATIO、_RETAIN）
+                #   > profile 补丁 `- id: flash-presets` 的 `config.compaction`
+                #   > profile 补丁顶层 `- id: compaction-basic` 的 `config`（用户手动配置）
+                #   > 预设默认 0.25 / 20000 / true，升级 dsh-flash-presets 永不丢失。
+                config:
+                  thresholdRatio: !!js ((c0,p)=>{const e=p?.env||{};let c,u,g,d=false;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f){if(f.disabled)d=true;else c=f.options?.config?.compaction}u=s["compaction-basic"]?.options?.config}if((c===undefined&&!d)||u===undefined){for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&c===undefined&&!d){if(x.disabled)d=true;else c=x.options.config?.compaction}if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}if(!d){try{const fs=p?.getBuiltinModule?.("node:fs"),os=p?.getBuiltinModule?.("node:os"),pt=p?.getBuiltinModule?.("node:path");if(fs&&pt){const h=String(e.DSH_HOME||"").trim()||(os?pt.join(os.homedir(),".dsh"):"");if(h){const j=JSON.parse(fs.readFileSync(pt.join(h,"flash-presets","settings.json"),"utf8")),m=j?.context?.presets;if(m&&typeof m==="object"&&!Array.isArray(m)&&Object.prototype.hasOwnProperty.call(m,"flash-lean-ptc-v3-5"))g=m["flash-lean-ptc-v3-5"]}}}catch{}}const n=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isFinite(x)&&x>0&&x<=1?x:NaN};const er=n(e.DSH_FLASH_PRESETS_COMPACTION_RATIO);if(er===er)return er;const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="late"||em==="safe")return 0.9;if(em==="eager"||em==="early"||em==="default")return 0.25;const gr=n(g?.thresholdRatio);if(gr===gr)return gr;const cr=n(c?.thresholdRatio);if(cr===cr)return cr;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="late"||cm==="safe")return 0.9;if(cm==="eager"||cm==="early"||cm==="default")return 0.25;const ur=n(u?.thresholdRatio);return ur===ur?ur:0.25})(ctx,process)
+                  retainTokens: !!js ((c0,p)=>{const e=p?.env||{};let c,u,g,d=false;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f){if(f.disabled)d=true;else c=f.options?.config?.compaction}u=s["compaction-basic"]?.options?.config}if((c===undefined&&!d)||u===undefined){for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&c===undefined&&!d){if(x.disabled)d=true;else c=x.options.config?.compaction}if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}if(!d){try{const fs=p?.getBuiltinModule?.("node:fs"),os=p?.getBuiltinModule?.("node:os"),pt=p?.getBuiltinModule?.("node:path");if(fs&&pt){const h=String(e.DSH_HOME||"").trim()||(os?pt.join(os.homedir(),".dsh"):"");if(h){const j=JSON.parse(fs.readFileSync(pt.join(h,"flash-presets","settings.json"),"utf8")),m=j?.context?.presets;if(m&&typeof m==="object"&&!Array.isArray(m)&&Object.prototype.hasOwnProperty.call(m,"flash-lean-ptc-v3-5"))g=m["flash-lean-ptc-v3-5"]}}}catch{}}const k=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isSafeInteger(x)&&x>=0?(x===0?0:x):NaN};const er=k(e.DSH_FLASH_PRESETS_COMPACTION_RETAIN);if(er===er)return er;const gr=k(g?.retainTokens);if(gr===gr)return gr;const cr=k(c?.retainTokens);if(cr===cr)return cr;const ur=k(u?.retainTokens);return ur===ur?ur:20000})(ctx,process)
+                  compactionRetries: 1
+                  auto: !!js ((c0,p)=>{const e=p?.env||{};let c,u,g,d=false;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f){if(f.disabled)d=true;else c=f.options?.config?.compaction}u=s["compaction-basic"]?.options?.config}if((c===undefined&&!d)||u===undefined){for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&c===undefined&&!d){if(x.disabled)d=true;else c=x.options.config?.compaction}if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}if(!d){try{const fs=p?.getBuiltinModule?.("node:fs"),os=p?.getBuiltinModule?.("node:os"),pt=p?.getBuiltinModule?.("node:path");if(fs&&pt){const h=String(e.DSH_HOME||"").trim()||(os?pt.join(os.homedir(),".dsh"):"");if(h){const j=JSON.parse(fs.readFileSync(pt.join(h,"flash-presets","settings.json"),"utf8")),m=j?.context?.presets;if(m&&typeof m==="object"&&!Array.isArray(m)&&Object.prototype.hasOwnProperty.call(m,"flash-lean-ptc-v3-5"))g=m["flash-lean-ptc-v3-5"]}}}catch{}}const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="0"||em==="false"||em==="off")return false;if(em==="1"||em==="true"||em==="late"||em==="eager"||em==="early"||em==="default"||em==="safe")return true;if(typeof g?.auto==="boolean")return g.auto;if(typeof c?.auto==="boolean")return c.auto;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="0"||cm==="false"||cm==="off")return false;if(cm==="late"||cm==="eager"||cm==="early"||cm==="default"||cm==="safe")return true;if(typeof u?.auto==="boolean")return u.auto;return true})(ctx,process)
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: delegation
+            name: cordis:group
+            group: true
+            isolate:
+              workflowEngine: true
+            config:
+              - id: tool-subagent-control
+                name: '@deepseek-ai/dsh-tool-subagent-control'
+              - id: tool-subagent
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: spawn
+                  toolName: subagent
+                  modelSelectionSettings: true   # DSH ≤0.2.1 的旧名
+                  modelSelection: true           # DSH ≥0.2.2：能不能选模型
+                  modelDiscovery: true           # DSH ≥0.2.2：能不能列可选模型
+              - id: tool-subagent-fork
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: fork
+                  toolName: subagent_fork
+              - id: tool-subagent-codex
+                name: '@deepseek-ai/dsh-tool-subagent'
+                disabled: true
+                config:
+                  provider: codex
+                  toolName: subagent_codex
+                  maxDepth: provider-managed
+              - id: tool-subagent-claude-code
+                name: '@deepseek-ai/dsh-tool-subagent'
+                disabled: true
+                config:
+                  provider: claude-code
+                  toolName: subagent_claude_code
+                  maxDepth: provider-managed
+              - id: workflow-ptc
+                name: '@deepseek-ai/dsh-workflow-ptc'
+                disabled: true
+                config:
+                  provider: spawn
+              - id: tool-workflow
+                name: '@deepseek-ai/dsh-tool-workflow'
+                disabled: true
+              - id: tool-ralph
+                name: '@deepseek-ai/dsh-tool-ralph'
+                disabled: true
+                config:
+                  subagentProvider: spawn
+                  maxRounds: 64
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: tool-presentation
+            name: 'dsh-flash-presets/hybrid'
+          - id: present
+            name: '@deepseek-ai/dsh-tool-present'
+          - id: tool-plugin-manager
+            name: '@deepseek-ai/dsh-plugin-manager/tools'
+            disabled: true
+
+- insert:
+    # lean v3.5 balance（弱约束均衡预设，4 条底线规则，面向复杂排障、重构与长上下文），仅随完整插件包（dsh plugin add）安装。
+    # 启用 Computer Use 时顶层暴露 run_code / skill / cua_run_code；未启用时自动退回纯 PTC。默认 0.35 / 20K（1M 窗口 ≈ 350K）。
+    - id: preset-flash-lean-ptc-v3-5-balance
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: flash-lean-ptc-v3-5-balance
+        name: "精简·混合 v3.5 balance（自适应 + R2b）"
+        description: "弱约束均衡（4 条底线规则、0.35 / 20K）：去除早停与轮次限制，适合复杂排障、重构与长上下文；启用桌面直调 skill 与 cua_run_code 并附 R2b 纠错，无桌面自动退回纯 PTC。"
+        order: 30
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              suffix: |-
+                FLASH BALANCE RULES (correctness and root cause over turn count):
+
+                1. Verify, don't assume. Reproduce bugs before fixing; check edge cases and stated hard limits (time, memory, format) with real commands, treating over-limit as failure. Quote observed results and name anything not verified.
+                2. Pivot when stuck. After two failed attempts on the same hypothesis, stop tweaking—re-examine the root cause, isolate a minimal repro, or switch design. Report a blocker with exact command and output only when external access, info, or environment prevents progress.
+                3. Keep tool use lean. Batch independent file/coding calls in one run_code; call top-level tools directly and keep desktop separate from coding. Prefer read/glob/grep to browse files, filter/redirect bulky output, skip re-reading unchanged files, and edit files incrementally.
+                4. Scope and secrets. Reply in the user's language, honour stated scope literally (new project => no reading/copying old files), and never place secrets or private raw data in the session—reference by path.
+              prefix: You are a coding agent powered by the {{model}} model.
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+          - id: command-goal
+            name: '@deepseek-ai/dsh-command-goal'
+          - id: tool-goal
+            name: '@deepseek-ai/dsh-tool-goal'
+          - id: planning
+            name: cordis:group
+            group: true
+            isolate:
+              planMode: true
+            config:
+              - id: plan-mode
+                name: '@deepseek-ai/dsh-plan-mode'
+                config:
+                  section: |
+                    You are in plan mode. Stay in plan mode until exit_plan_mode succeeds or the user switches the session mode. Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
+
+                    Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
+
+                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+
+                    Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
+
+                    Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
+
+                    When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation. If a review (or an ask_user_question) is aborted or times out, that is not a rejection either: do not resubmit on your own and do not switch modes yourself - tell the user it timed out and wait. Under programmatic tool mode exit_plan_mode (and ask_user_question) is reached through run_code: make it the program's only call and pass timeoutMs: 600000, because the run_code deadline includes the time the user spends reading the plan.
+
+                    Under Node PTC, display the awaited exit_plan_mode result with inspect(...). Missing output alone is no reason to resubmit. After approval or PLAN_NOT_ACTIVE, follow the current session mode and do not retry the review unless the user starts a new plan.
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+                # FLASH TUNING：默认 thresholdRatio 0.35 / retainTokens 20000 / auto true（1M 窗口 ≈ 350K），不覆写用户手动配置。
+                # 优先级：环境变量（DSH_FLASH_PRESETS_COMPACTION=off|late|eager、_RATIO、_RETAIN）
+                #   > profile 补丁 `- id: flash-presets` 的 `config.compaction`
+                #   > profile 补丁顶层 `- id: compaction-basic` 的 `config`（用户手动配置）
+                #   > v3.5 balance 预设默认 0.35 / 20000 / true，升级 dsh-flash-presets 永不丢失。
+                config:
+                  thresholdRatio: !!js ((c0,p)=>{const e=p?.env||{};let c,u,g,d=false;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f){if(f.disabled)d=true;else c=f.options?.config?.compaction}u=s["compaction-basic"]?.options?.config}if((c===undefined&&!d)||u===undefined){for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&c===undefined&&!d){if(x.disabled)d=true;else c=x.options.config?.compaction}if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}if(!d){try{const fs=p?.getBuiltinModule?.("node:fs"),os=p?.getBuiltinModule?.("node:os"),pt=p?.getBuiltinModule?.("node:path");if(fs&&pt){const h=String(e.DSH_HOME||"").trim()||(os?pt.join(os.homedir(),".dsh"):"");if(h){const j=JSON.parse(fs.readFileSync(pt.join(h,"flash-presets","settings.json"),"utf8")),m=j?.context?.presets;if(m&&typeof m==="object"&&!Array.isArray(m)&&Object.prototype.hasOwnProperty.call(m,"flash-lean-ptc-v3-5-balance"))g=m["flash-lean-ptc-v3-5-balance"]}}}catch{}}const n=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isFinite(x)&&x>0&&x<=1?x:NaN};const er=n(e.DSH_FLASH_PRESETS_COMPACTION_RATIO);if(er===er)return er;const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="late"||em==="safe")return 0.9;if(em==="eager"||em==="early"||em==="default")return 0.25;const gr=n(g?.thresholdRatio);if(gr===gr)return gr;const cr=n(c?.thresholdRatio);if(cr===cr)return cr;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="late"||cm==="safe")return 0.9;if(cm==="eager"||cm==="early"||cm==="default")return 0.25;const ur=n(u?.thresholdRatio);return ur===ur?ur:0.35})(ctx,process)
+                  retainTokens: !!js ((c0,p)=>{const e=p?.env||{};let c,u,g,d=false;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f){if(f.disabled)d=true;else c=f.options?.config?.compaction}u=s["compaction-basic"]?.options?.config}if((c===undefined&&!d)||u===undefined){for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&c===undefined&&!d){if(x.disabled)d=true;else c=x.options.config?.compaction}if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}if(!d){try{const fs=p?.getBuiltinModule?.("node:fs"),os=p?.getBuiltinModule?.("node:os"),pt=p?.getBuiltinModule?.("node:path");if(fs&&pt){const h=String(e.DSH_HOME||"").trim()||(os?pt.join(os.homedir(),".dsh"):"");if(h){const j=JSON.parse(fs.readFileSync(pt.join(h,"flash-presets","settings.json"),"utf8")),m=j?.context?.presets;if(m&&typeof m==="object"&&!Array.isArray(m)&&Object.prototype.hasOwnProperty.call(m,"flash-lean-ptc-v3-5-balance"))g=m["flash-lean-ptc-v3-5-balance"]}}}catch{}}const k=v=>{if(typeof v!=="number"&&(typeof v!=="string"||v.trim()===""))return NaN;const x=Number(v);return Number.isSafeInteger(x)&&x>=0?(x===0?0:x):NaN};const er=k(e.DSH_FLASH_PRESETS_COMPACTION_RETAIN);if(er===er)return er;const gr=k(g?.retainTokens);if(gr===gr)return gr;const cr=k(c?.retainTokens);if(cr===cr)return cr;const ur=k(u?.retainTokens);return ur===ur?ur:20000})(ctx,process)
+                  compactionRetries: 1
+                  auto: !!js ((c0,p)=>{const e=p?.env||{};let c,u,g,d=false;try{const l=c0?.get?.("loader")??c0?.root?.get?.("loader"),s=l?.store?.include?.subtree?.store??l?.store;if(s){const f=s["flash-presets"];if(f){if(f.disabled)d=true;else c=f.options?.config?.compaction}u=s["compaction-basic"]?.options?.config}if((c===undefined&&!d)||u===undefined){for(const x of l?.entries?.()||[]){const id=x?.options?.id;if(id==="flash-presets"&&c===undefined&&!d){if(x.disabled)d=true;else c=x.options.config?.compaction}if(id==="compaction-basic"&&(!x.parent||x.parent===l.root)&&u===undefined)u=x.options.config}}}catch{}if(!d){try{const fs=p?.getBuiltinModule?.("node:fs"),os=p?.getBuiltinModule?.("node:os"),pt=p?.getBuiltinModule?.("node:path");if(fs&&pt){const h=String(e.DSH_HOME||"").trim()||(os?pt.join(os.homedir(),".dsh"):"");if(h){const j=JSON.parse(fs.readFileSync(pt.join(h,"flash-presets","settings.json"),"utf8")),m=j?.context?.presets;if(m&&typeof m==="object"&&!Array.isArray(m)&&Object.prototype.hasOwnProperty.call(m,"flash-lean-ptc-v3-5-balance"))g=m["flash-lean-ptc-v3-5-balance"]}}}catch{}}const em=String(e.DSH_FLASH_PRESETS_COMPACTION??"").trim().toLowerCase();if(em==="0"||em==="false"||em==="off")return false;if(em==="1"||em==="true"||em==="late"||em==="eager"||em==="early"||em==="default"||em==="safe")return true;if(typeof g?.auto==="boolean")return g.auto;if(typeof c?.auto==="boolean")return c.auto;const cm=String(c?.mode??"").trim().toLowerCase();if(cm==="0"||cm==="false"||cm==="off")return false;if(cm==="late"||cm==="eager"||cm==="early"||cm==="default"||cm==="safe")return true;if(typeof u?.auto==="boolean")return u.auto;return true})(ctx,process)
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+          - id: delegation
+            name: cordis:group
+            group: true
+            isolate:
+              workflowEngine: true
+            config:
+              - id: tool-subagent-control
+                name: '@deepseek-ai/dsh-tool-subagent-control'
+              - id: tool-subagent
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: spawn
+                  toolName: subagent
+                  modelSelectionSettings: true   # DSH ≤0.2.1 的旧名
+                  modelSelection: true           # DSH ≥0.2.2：能不能选模型
+                  modelDiscovery: true           # DSH ≥0.2.2：能不能列可选模型
+              - id: tool-subagent-fork
+                name: '@deepseek-ai/dsh-tool-subagent'
+                config:
+                  provider: fork
+                  toolName: subagent_fork
+              - id: tool-subagent-codex
+                name: '@deepseek-ai/dsh-tool-subagent'
+                disabled: true
+                config:
+                  provider: codex
+                  toolName: subagent_codex
+                  maxDepth: provider-managed
+              - id: tool-subagent-claude-code
+                name: '@deepseek-ai/dsh-tool-subagent'
+                disabled: true
+                config:
+                  provider: claude-code
+                  toolName: subagent_claude_code
+                  maxDepth: provider-managed
+              - id: workflow-ptc
+                name: '@deepseek-ai/dsh-workflow-ptc'
+                disabled: true
+                config:
+                  provider: spawn
+              - id: tool-workflow
+                name: '@deepseek-ai/dsh-tool-workflow'
+                disabled: true
+              - id: tool-ralph
+                name: '@deepseek-ai/dsh-tool-ralph'
+                disabled: true
+                config:
+                  subagentProvider: spawn
+                  maxRounds: 64
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: tool-presentation
+            name: 'dsh-flash-presets/hybrid'
+          - id: present
+            name: '@deepseek-ai/dsh-tool-present'
+          - id: tool-plugin-manager
+            name: '@deepseek-ai/dsh-plugin-manager/tools'
+            disabled: true
+
+# 运行时功能（一行）：run_code 优化 A、计划模式宿主、前缀缓存稳定、Shell 隔离、v3.5 / v3.5 balance 混合按需提示与 R2b 纠错、历史 preset id 兼容、自动压缩调参、交付门，
+# 都挂在这一行下面，各自按需要的宿主服务启动，缺哪个服务只影响对应功能。0.3.2 及以前它们是 4 行
+# （flash-presets-core / plan-mode-ui / flash-presets-alias / delivery-gate），按旧 id 写的覆盖仍会被读回生效。
+# 环境变量优先于这里：DSH_FLASH_PRESETS_CONCURRENCY=0、DSH_FLASH_PRESETS_ALIAS=0、DSH_FLASH_PRESETS_PROMPT_CACHE=0、
+# DSH_FLASH_PRESETS_HYBRID_GUIDANCE=0、DSH_FLASH_PRESETS_COMPACTION=off|late|eager（及 _RATIO/_RETAIN）、DSH_DELIVERY_GATE=0/1。
+# Windows x64 的 Flash 会话在 fl_bash 注册后隐藏并禁止 PowerShell 工具。DSH_FLASH_PRESETS_PREFER_FL_BASH=0 可恢复双 Shell。
+# 自动压缩默认阈值 v3.5 为 0.25、v3.5 balance 为 0.35，均保留 20k；compaction: {} 留空以优先尊重用户顶层 compaction-basic 手动配置。
+# 交付门默认关闭（deliveryGate.enabled: false）—— 它会执行工作区里的验收脚本，要用户显式打开。
+- insert:
+    - id: flash-presets
+      name: 'dsh-flash-presets'
+      config:
+        toolConcurrency:
+          enabled: true
+        alias:
+          enabled: true
+        planMode:
+          enabled: true
+        promptCache:
+          enabled: true
+        preferFlBash:
+          enabled: true
+        hybridGuidance:
+          enabled: true
+        compaction: {}
+        deliveryGate:
+          enabled: false
+          maxRounds: 2
+
+# Bash 工具（单独一个组件）：fl-bash —— Windows x64 上的 Bash 兼容 shell 工具 fl_bash，内置单文件解释器，
+# 不需要 Git Bash / WSL / MSYS2。默认开启（enabled: true）；非「完全访问」会话里执行命令前按类别请求审批。
+#   不想要：在插件页关掉这一行，或在 profile 的 cordis.patch.yml 里写 `- id: fl-bash` + `config: { enabled: false }`，
+#   或设置用户环境变量 DSH_FL_BASH=0（旧名 DSH_FLASH_SH 仍认）。配置项见 fl-bash 的 README。
+# 实现与 flash-sh.exe（约 2.11 MiB）随本包发行，从 npm 装好就能打开；只在 Windows x64 上注册工具。
+- insert:
+    - id: fl-bash
+      name: 'dsh-flash-presets/fl-bash'
+      config:
+        enabled: true
+
+# 技能目录里每条描述的截断长度（默认整段；60 足够表达用途）。
+- id: tool-skill
+  config:
+    catalogDescriptionMaxLength: 60
+
+# 关掉两项 DeepSeek 专用请求体上报（不进上下文，只省上传）。
+- id: session-log-deepseek
+  disabled: true
+- id: plugin-package-inventory-deepseek
+  disabled: true

@@ -1,0 +1,5 @@
+# Local, self-contained GitLab command shim. It only inserts this plugin; the
+# platform Forge packages stay untouched and keep using their normal provider.
+- insert:
+    - id: gitlab-shim
+      name: dsh-gitlab-shim
