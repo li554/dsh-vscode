@@ -21,8 +21,12 @@ not implemented.
 ## Credentials
 
 Credentials live in `<DSH_HOME>/gitlab-cli/credentials.json`, separate from the
-extension and from platform Forge code. Use **DeepSeek Harness: Set GitLab
-Token** in VS Code, or run:
+extension and from platform Forge code. Open **DSH → Settings → GitLab 监控**
+(the plugin's `settings.section`) to enter and verify a token, replace it, or
+clear a saved host. The page calls authenticated host routes
+`/dsh-gitlab-shim/credentials` and never returns stored token values.
+
+For a terminal flow, the generated wrapper still accepts:
 
 ```text
 glab auth login --hostname gitlab.com --with-token
@@ -33,13 +37,15 @@ The token should be a GitLab personal, project, or group access token with the
 discussions). The shim stores the token locally with owner-only permissions
 where the OS supports them and never prints it.
 
-Self-managed hosts can be entered with their scheme and port in the VS Code
-command. Tokens are stored per host; the official provider discovers signed-in
-hosts from `glab auth status` and keeps its configured `hosts` list.
+Self-managed hosts can be entered with their scheme and port in the DSH
+settings page. Tokens are stored per host; the official provider discovers
+signed-in hosts from `glab auth status` and keeps its configured `hosts` list.
+No VS Code settings or commands are used for GitLab credentials, and the VS
+Code extension contributes no GitLab settings page or token commands.
 
 ## Background monitoring and DSH notifications
 
-Version 1.1.1 adds an always-on background monitor inside the DSH host plus a
+Version 1.2.0 adds an always-on background monitor inside the DSH host plus a
 DSH client overlay. The monitor does not depend on Forge's change-request page
 or any session panel being open: while VS Code and the DSH host are running, it
 polls every saved host (default every 15 seconds) and records notifications in
@@ -65,7 +71,24 @@ button and an MR link.
 The first poll for a host is a silent baseline to avoid announcing existing MRs.
 Poll failures leave the snapshot untouched and are retried on later ticks.
 Removing a host's token also removes its snapshot; re-adding it starts with a
-new baseline. Optional host plugin config:
+new baseline.
+
+## DSH settings page
+
+Version 1.2.0 registers the `GitLab 监控` page under DSH Settings:
+
+- GitLab host/address and access token (verified before saving; tokens are
+  never sent back to the client or rendered in the DOM);
+- saved hosts with their verified username, plus per-host token removal;
+- background polling on/off and the polling interval (5–3600 seconds,
+  default 15 seconds).
+
+The page reads and writes the authenticated same-origin routes
+`/dsh-gitlab-shim/settings` and `/dsh-gitlab-shim/credentials`; preferences are
+stored in `<DSH_HOME>/gitlab-cli/monitor-settings.json` and applied to the
+running monitor immediately (a changed interval or re-enabled monitor triggers
+a poll). Optional host plugin config (used as defaults when no saved
+preferences exist):
 
 - `monitorEnabled: false` disables the background poller (the overlay route
   still works for queued events).

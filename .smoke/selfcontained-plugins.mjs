@@ -35,12 +35,12 @@ const BUNDLED = path.join(PROJ, "plugins", "bundled");
  * every replacement was taken to a release that declares 0.3.x compatibility
  * (or verified against the vendored runtime when the package is not published). */
 const PROVENANCE = {
-  "dsh-gitlab-shim": "local dsh-vscode plugin 1.1.1 (MIT; standalone glab-compatible auth/api shim plus always-on background MR monitor and in-DSH overlay notifications; no vendor code patched)",
+  "dsh-gitlab-shim": "local dsh-vscode plugin 1.2.0 (MIT; standalone glab-compatible auth/api shim plus always-on background MR monitor, DSH settings page and in-DSH overlay notifications; no vendor code patched)",
   "dsh-context": "npm dsh-context@0.99.1 (Apache-2.0, bowenliang123/dsh-context; context dashboard and /context; requires shared zod 4.6.6)",
   "dsh-live-compact": "npm dsh-live-compact@1.2.2 (compaction-spine engine replacing billion-context in 0.5.2; bundle patch inserts dsh-live-compact with takeoverPresets)",
   "dsh-flash-presets": "npm dsh-flash-presets@0.4.4 (MIT, LarryE135/dsh-flash-presets; two Flash Lean presets v3.5 / v3.5-balance plus bundled win32 flash-sh.exe)",
   "dsh-client-auto-continue": "npm dsh-client-auto-continue@0.24.0 (local patch drops the dead settingsScope inject; settings mount through Config/configForms)",
-  "dsh-rewind-plugin": "npm dsh-rewind-plugin@0.28.1 (rollback/rewind; one local patch: planRewind tolerates a compaction-shadowed target)",
+  "dsh-rewind-plugin": "npm dsh-rewind-plugin@0.28.1 (rollback/rewind; local patch: rewind candidates and planRewind resolve transitive compaction/fold coverage, while explicit dsh-rewind markers stay excluded)",
   "dsh-mnemon": "npm dsh-mnemon@0.5.71 (Starter + source/strategy/provider children transplanted as sibling packages; @mnemon-dev/mnemon@0.2.15 win32 binary for offline Native)",
   "@linxin666/dsh-ssh": "npm @linxin666/dsh-ssh@0.4.27 (declares dsh.engines.dsh >=0.3.0-rc.2; Node engine ^24.22.3 || >=26.13.1)",
   "@duke-dsh-plugins/dsh-git-manager": "npm @duke-dsh-plugins/dsh-git-manager@1.7.2 (declares engines.dsh through ^0.3.0-rc.1)",

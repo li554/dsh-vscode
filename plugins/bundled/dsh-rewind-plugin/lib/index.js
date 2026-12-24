@@ -29,14 +29,44 @@ function messagePreview(message) {
   const text = message.content.map((block) => block.type === "text" && typeof block.text === "string" ? block.text : "").join("").replace(/\s+/g, " ").trim();
   return text.length <= CANDIDATE_PREVIEW_CHARS ? text : `${text.slice(0, CANDIDATE_PREVIEW_CHARS - 1)}\u2026`;
 }
+// dsh-vscode: derive which historical events are covered by compaction/fold
+// surface nodes. Follow sourceEventSeqs transitively so a summary of an older
+// summary still finds the original human message. An explicit dsh-rewind
+// marker is a user's rewind, not a compaction: it and its subtree are excluded
+// so a rewound message cannot reappear as a candidate or be rewound again.
+// Newer surface nodes win; a cycle in malformed history cannot loop forever.
+function surfaceCoverage(events, surface) {
+  const bySeq = /* @__PURE__ */ new Map();
+  for (const event of events) bySeq.set(event.seq, event);
+  const covered = /* @__PURE__ */ new Map();
+  for (let i = surface.length - 1; i >= 0; i--) {
+    const node = bySeq.get(surface[i]);
+    if (node === void 0 || !Array.isArray(node.sourceEventSeqs)) continue;
+    if (node.data?.source?.kind === "dsh-rewind") continue;
+    const stack = [...node.sourceEventSeqs];
+    const seen = /* @__PURE__ */ new Set();
+    while (stack.length > 0) {
+      const seq = stack.pop();
+      if (seen.has(seq)) continue;
+      seen.add(seq);
+      if (!covered.has(seq)) covered.set(seq, i);
+      const source = bySeq.get(seq);
+      if (source !== void 0 && source.data?.source?.kind !== "dsh-rewind" && Array.isArray(source.sourceEventSeqs)) {
+        for (const child of source.sourceEventSeqs) if (!seen.has(child)) stack.push(child);
+      }
+    }
+  }
+  return covered;
+}
 function listRewindCandidates(events, surface, limit = DEFAULT_CANDIDATE_LIMIT) {
   const surfaceIndexes = /* @__PURE__ */ new Map();
   for (let i = 0; i < surface.length; i++) surfaceIndexes.set(surface[i], i);
+  const covered = surfaceCoverage(events, surface);
   const candidates = [];
   for (let i = events.length - 1; i >= 0 && candidates.length < limit; i--) {
     const event = events[i];
     if (!isHumanUserMessageEvent(event)) continue;
-    if (!surfaceIndexes.has(event.seq)) continue;
+    if (!surfaceIndexes.has(event.seq) && !covered.has(event.seq)) continue;
     candidates.push({
       seq: event.seq,
       time: event.time,
@@ -65,17 +95,7 @@ function planRewind(events, surface, targetSeq) {
     // 'replace' guarantees the summary's sourceEventSeqs cites every node it
     // shadowed, so the covering node is always findable when the target really
     // is in the log. Walk backwards to the newest covering node.
-    targetIndex = -1;
-    const bySeq = /* @__PURE__ */ new Map();
-    for (const event of events) bySeq.set(event.seq, event);
-    for (let i = surface.length - 1; i >= 0; i--) {
-      const node = bySeq.get(surface[i]);
-      if (node === void 0 || !Array.isArray(node.sourceEventSeqs)) continue;
-      if (node.sourceEventSeqs.indexOf(targetSeq) !== -1) {
-        targetIndex = i;
-        break;
-      }
-    }
+    targetIndex = surfaceCoverage(events, surface).get(targetSeq) ?? -1;
     if (targetIndex === -1) {
       throw new RewindError(
         "not-on-surface",

@@ -3163,78 +3163,6 @@ function gitlabShimModule() {
   return require(path.join(__dirname, "..", "plugins", "bundled", "dsh-gitlab-shim", "shim.cjs"));
 }
 
-/** Prompt for a GitLab host/access token, validate it, store it owner-only, and
- * restart the host so the Forge GitLab provider sees the new sign-in. */
-async function configureGitLabToken() {
-  const shim = gitlabShimModule();
-  const address = await vscode.window.showInputBox({
-    prompt: "GitLab 地址（如 https://gitlab.com；自建实例含协议和端口）",
-    value: "https://gitlab.com",
-    ignoreFocusOut: true,
-    validateInput: (value) => {
-      try { shim.normalizeGitLabTarget(value); return null; } catch (error) { return error.message; }
-    }
-  });
-  if (!address) return;
-  let target;
-  try { target = shim.normalizeGitLabTarget(address); } catch (error) {
-    void vscode.window.showWarningMessage("DSH: 无效的 GitLab 地址：" + String(error && error.message ? error.message : error));
-    return;
-  }
-  const token = await vscode.window.showInputBox({
-    prompt: `GitLab 访问令牌（需要 api 权限，仅保存在本机，不会写入设置或日志）`,
-    password: true,
-    ignoreFocusOut: true,
-    validateInput: (value) => String(value || "").trim() ? null : "请输入访问令牌"
-  });
-  if (!token) return;
-  const checked = await shim.verifyCredential(target, token);
-  if (!checked.ok) {
-    log(`gitlab token validation failed for ${target.host}: ${checked.message}`);
-    void vscode.window.showWarningMessage(`DSH: GitLab 令牌验证失败：${checked.message}`);
-    return;
-  }
-  try {
-    shim.saveCredentialForHome(dshHomeForHost(), target, token, checked.username);
-  } catch (error) {
-    const message = String(error && error.message ? error.message : error);
-    log(`gitlab token save failed for ${target.host}: ${message}`);
-    void vscode.window.showWarningMessage("DSH: 保存 GitLab 令牌失败：" + message);
-    return;
-  }
-  const who = checked.username ? `（${checked.username}）` : "";
-  log(`gitlab token saved for ${target.host} user=${checked.username || "unknown"}`);
-  void vscode.window.showInformationMessage(`DSH: 已保存 ${target.host} 的 GitLab 令牌${who}，正在重启 DSH 宿主。`);
-  await restartHost();
-  if (!currentView) {
-    await ensureHost().catch((error) => log("host start after GitLab token failed: " + String(error && error.message ? error.message : error)));
-  }
-}
-
-/** Remove one stored GitLab token and restart the host. */
-async function clearGitLabToken() {
-  const shim = gitlabShimModule();
-  const home = dshHomeForHost();
-  let hosts = [];
-  try { hosts = Object.keys(shim.readCredentialStore(shim.credentialsPathForHome(home)).hosts).sort(); } catch (error) {
-    void vscode.window.showWarningMessage("DSH: 无法读取 GitLab 令牌存储：" + String(error && error.message ? error.message : error));
-    return;
-  }
-  if (hosts.length === 0) {
-    void vscode.window.showInformationMessage("DSH: 当前没有保存任何 GitLab 令牌。");
-    return;
-  }
-  const picked = await vscode.window.showQuickPick(hosts, { placeHolder: "选择要清除 GitLab 令牌的主机" });
-  if (!picked) return;
-  shim.removeCredentialForHome(home, picked);
-  log(`gitlab token removed for ${picked}`);
-  void vscode.window.showInformationMessage(`DSH: 已清除 ${picked} 的 GitLab 令牌，正在重启 DSH 宿主。`);
-  await restartHost();
-  if (!currentView) {
-    await ensureHost().catch((error) => log("host start after GitLab token removal failed: " + String(error && error.message ? error.message : error)));
-  }
-}
-
 async function activate(context) {
   stage("activate");
   extensionContext = context;
@@ -3327,8 +3255,6 @@ async function activate(context) {
   });
   const recover = vscode.commands.registerCommand("dsh.recover", () => { handleRepairPlugins(); });
   const restoreHealthy = vscode.commands.registerCommand("dsh.restoreHealthyConfig", () => { handleRecoveryRestore(); });
-  const setGitlabToken = vscode.commands.registerCommand("dsh.setGitlabToken", () => void configureGitLabToken());
-  const clearGitlabToken = vscode.commands.registerCommand("dsh.clearGitlabToken", () => void clearGitLabToken());
   let configListener;
   if (typeof vscode.workspace.onDidChangeConfiguration === "function") {
     configListener = vscode.workspace.onDidChangeConfiguration((event) => {
@@ -3342,7 +3268,7 @@ async function activate(context) {
       })();
     });
   }
-  const subscriptions = [providerHandle, open, restart, browser, logs, migrate, restoreBaked, recover, restoreHealthy, setGitlabToken, clearGitlabToken];
+  const subscriptions = [providerHandle, open, restart, browser, logs, migrate, restoreBaked, recover, restoreHealthy];
   if (configListener) subscriptions.push(configListener);
   context.subscriptions.push(...subscriptions);
 

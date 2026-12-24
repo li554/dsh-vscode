@@ -14,6 +14,8 @@ const shim = require("./shim.cjs");
 const monitorModule = require("./monitor.cjs");
 
 export const NOTIFICATIONS_ROUTE = "/dsh-gitlab-shim/notifications";
+export const CREDENTIALS_ROUTE = "/dsh-gitlab-shim/credentials";
+export const SETTINGS_ROUTE = "/dsh-gitlab-shim/settings";
 
 function sendJson(res, status, value) {
   res.writeHead(status, {
@@ -41,35 +43,45 @@ function readRequestBody(req, limit = 65_536) {
   });
 }
 
-function registerNotificationRoute(ctx, statePath) {
+async function readJsonBody(req) {
+  const text = await readRequestBody(req);
+  const value = JSON.parse(text || "{}");
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("JSON body must be an object");
+  return value;
+}
+
+function credentialList(configPath) {
+  const store = shim.readCredentialStore(configPath);
+  return Object.entries(store.hosts)
+    .map(([host, entry]) => ({
+      host,
+      protocol: entry.protocol || "https",
+      ...(entry.username ? { username: entry.username } : {})
+    }))
+    .sort((a, b) => a.host.localeCompare(b.host));
+}
+
+function registerRoutes(ctx, { home, prepared, statePath, monitor }) {
   ctx.inject(["webServer"], (scope) => {
-    const handler = async (req, res) => {
-      let pathname;
-      try {
-        pathname = new URL(req.url || "/", "http://127.0.0.1").pathname;
-      } catch {
-        res.writeHead(400);
-        res.end();
-        return;
-      }
-      if (pathname !== NOTIFICATIONS_ROUTE) {
-        res.writeHead(404);
-        res.end();
-        return;
-      }
+    const register = (path, handler, label) => {
+      scope.effect(
+        () => scope.webServer.register({ kind: "exact", auth: "required", path, handler }),
+        `dsh-gitlab-shim: ${label}`
+      );
+    };
+
+    register(NOTIFICATIONS_ROUTE, async (req, res) => {
       if (req.method === "GET") {
         sendJson(res, 200, { events: monitorModule.pendingNotifications(statePath) });
         return;
       }
       if (req.method === "POST") {
         let body;
-        try {
-          body = JSON.parse(await readRequestBody(req) || "{}");
-        } catch (error) {
+        try { body = await readJsonBody(req); } catch {
           sendJson(res, 400, { ok: false, error: "invalid JSON body" });
           return;
         }
-        if (!body || !Array.isArray(body.ids) || body.ids.some((id) => typeof id !== "string")) {
+        if (!Array.isArray(body.ids) || body.ids.some((id) => typeof id !== "string")) {
           sendJson(res, 400, { ok: false, error: "ids must be an array of strings" });
           return;
         }
@@ -79,11 +91,89 @@ function registerNotificationRoute(ctx, statePath) {
       }
       res.writeHead(405, { Allow: "GET, POST" });
       res.end();
-    };
-    scope.effect(
-      () => scope.webServer.register({ kind: "exact", auth: "required", path: NOTIFICATIONS_ROUTE, handler }),
-      "dsh-gitlab-shim: notification queue route"
-    );
+    }, "notification queue route");
+
+    register(CREDENTIALS_ROUTE, async (req, res) => {
+      try {
+        if (req.method === "GET") {
+          sendJson(res, 200, { hosts: credentialList(prepared.configPath) });
+          return;
+        }
+        if (req.method === "POST") {
+          let body;
+          try { body = await readJsonBody(req); } catch {
+            sendJson(res, 400, { ok: false, error: "请求内容不是有效的 JSON。" });
+            return;
+          }
+          if (body.action === "remove") {
+            let host;
+            try { host = shim.normalizeHost(body.host); } catch (error) {
+              sendJson(res, 400, { ok: false, error: error.message });
+              return;
+            }
+            const removed = shim.removeCredentialForHome(home, host);
+            void monitor.tick();
+            sendJson(res, 200, { ok: true, removed, hosts: credentialList(prepared.configPath) });
+            return;
+          }
+          let target;
+          try {
+            target = shim.normalizeGitLabTarget(body.address);
+          } catch (error) {
+            sendJson(res, 400, { ok: false, error: error.message });
+            return;
+          }
+          const token = typeof body.token === "string" ? body.token.trim() : "";
+          if (token === "") {
+            sendJson(res, 400, { ok: false, error: "请输入 GitLab 访问令牌。" });
+            return;
+          }
+          const checked = await shim.verifyCredential(target, token);
+          if (!checked.ok) {
+            sendJson(res, 422, { ok: false, error: "令牌验证失败：" + checked.message });
+            return;
+          }
+          shim.saveCredentialForHome(home, target, token, checked.username);
+          void monitor.tick();
+          sendJson(res, 200, {
+            ok: true,
+            host: target.host,
+            username: checked.username || "",
+            hosts: credentialList(prepared.configPath)
+          });
+          return;
+        }
+        res.writeHead(405, { Allow: "GET, POST" });
+        res.end();
+      } catch (error) {
+        sendJson(res, 500, { ok: false, error: error && error.message ? error.message : "GitLab 凭证操作失败" });
+      }
+    }, "settings credentials route");
+
+    register(SETTINGS_ROUTE, async (req, res) => {
+      try {
+        if (req.method === "GET") {
+          sendJson(res, 200, { preferences: monitor.getPreferences() });
+          return;
+        }
+        if (req.method === "POST") {
+          let body;
+          try { body = await readJsonBody(req); } catch {
+            sendJson(res, 400, { ok: false, error: "请求内容不是有效的 JSON。" });
+            return;
+          }
+          const preferences = monitorModule.normalizeMonitorPreferences(body, monitor.getPreferences());
+          monitorModule.writeMonitorPreferences(monitor.preferencesPath, preferences);
+          const applied = monitor.setPreferences(preferences);
+          sendJson(res, 200, { ok: true, preferences: applied });
+          return;
+        }
+        res.writeHead(405, { Allow: "GET, POST" });
+        res.end();
+      } catch (error) {
+        sendJson(res, 500, { ok: false, error: error && error.message ? error.message : "GitLab 监控设置保存失败" });
+      }
+    }, "monitor settings route");
   });
 }
 
@@ -111,15 +201,15 @@ export function apply(ctx, config = {}) {
   }
   if (!prepared) return;
   const statePath = monitorModule.monitorStatePath(prepared.configPath);
-  registerNotificationRoute(ctx, statePath);
-  if (config && config.monitorEnabled === false) return;
   const intervalMs = Number(config && config.monitorIntervalMs);
   const monitor = new monitorModule.GitLabMonitor({
     configPath: prepared.configPath,
     statePath,
     intervalMs: Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : monitorModule.DEFAULT_INTERVAL_MS,
+    enabled: !(config && config.monitorEnabled === false),
     logger: ctx.logger
   });
   ctx.effect(() => () => monitor.stop(), "dsh-gitlab-shim: background GitLab monitor");
+  registerRoutes(ctx, { home, prepared, statePath, monitor });
   monitor.start();
 }

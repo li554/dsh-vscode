@@ -89,6 +89,7 @@ with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
     add(zf, os.path.join(ROOT, "media", "dsh.svg"), "extension/media/dsh.svg")
     add(zf, os.path.join(ROOT, "media", "dsh-whale.png"), "extension/media/dsh-whale.png")
     add(zf, os.path.join(ROOT, "docs", "images", "recovery-view.png"), "extension/docs/images/recovery-view.png")
+    add(zf, os.path.join(ROOT, "docs", "rewind-live-compact-compat.md"), "extension/docs/rewind-live-compact-compat.md")
     vend = os.path.join(ROOT, "vendor")
     for dirpath, dirnames, filenames in os.walk(vend):
         # drop only leftover shim dirs, never the node_modules tree itself

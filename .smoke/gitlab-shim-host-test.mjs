@@ -34,9 +34,8 @@ const check = (label, ok, detail = "") => {
 const extensionSource = fs.readFileSync(path.join(ROOT, "src", "extension.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
 const contributedCommands = (manifest.contributes?.commands ?? []).map((entry) => entry.command);
-check("Set GitLab Token command is declared", contributedCommands.includes("dsh.setGitlabToken"));
-check("Clear GitLab Token command is declared", contributedCommands.includes("dsh.clearGitlabToken"));
-check("GitLab token commands are registered", extensionSource.includes('registerCommand("dsh.setGitlabToken"') && extensionSource.includes('registerCommand("dsh.clearGitlabToken"'));
+check("VS Code contributes no GitLab token commands anymore", !contributedCommands.some((name) => /gitlab/i.test(name)));
+check("extension registers no GitLab settings commands", !/registerCommand\("dsh\.(?:set|clear)GitlabToken"/.test(extensionSource));
 
 const requests = [];
 const mock = http.createServer((req, res) => {
@@ -119,12 +118,16 @@ try {
     }, 200);
   });
   check("real host boots with Forge + standalone shim", Boolean(ready), `exit=${child.exitCode}\n${err.slice(-1200)}`);
+  let routeOrigin = "";
+  let routeHeaders = null;
   if (ready) {
     const res = await fetch(ready, { redirect: "manual" });
     check("web surface answers on the ready URL", [200, 302, 303].includes(res.status), `HTTP ${res.status}`);
     const origin = new URL(ready).origin;
     const rawCookies = typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [res.headers.get("set-cookie")];
     const cookie = (rawCookies || []).filter(Boolean).map((v) => String(v).split(";")[0]).join("; ");
+    routeOrigin = origin;
+    routeHeaders = { accept: "application/json", ...(cookie ? { cookie } : {}) };
     const queueRes = await fetch(`${origin}/dsh-gitlab-shim/notifications`, { headers: { accept: "application/json", ...(cookie ? { cookie } : {}) } });
     const queue = await queueRes.json().catch(() => ({}));
     check("authenticated DSH notification route returns queued reminder", queueRes.status === 200 && queue.events?.some((e) => e.id === "host-test-notification"), JSON.stringify({ status: queueRes.status, queue }));
@@ -136,6 +139,30 @@ try {
     const ack = await ackRes.json().catch(() => ({}));
     const queueAfter = await (await fetch(`${origin}/dsh-gitlab-shim/notifications`, { headers: { accept: "application/json", ...(cookie ? { cookie } : {}) } })).json().catch(() => ({}));
     check("client acknowledgement removes the reminder", ackRes.status === 200 && ack.removed === 1 && !(queueAfter.events ?? []).some((e) => e.id === "host-test-notification"), JSON.stringify({ ack, queueAfter }));
+    const authHeaders = { accept: "application/json", ...(cookie ? { cookie } : {}) };
+    const credentialGet = await fetch(`${origin}/dsh-gitlab-shim/credentials`, { headers: authHeaders });
+    const credentialText = await credentialGet.text();
+    let credentialList = {};
+    try { credentialList = JSON.parse(credentialText); } catch { /* assertion below */ }
+    check("DSH credentials route lists the saved host without exposing the token", credentialGet.status === 200 && credentialList.hosts?.some((h) => h.host === `127.0.0.1:${port}` && h.username === "host-shim-tester") && !credentialText.includes(TOKEN), credentialText.slice(0, 300));
+    const credentialPost = await fetch(`${origin}/dsh-gitlab-shim/credentials`, {
+      method: "POST",
+      headers: { ...authHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ action: "save", address: `http://127.0.0.1:${port}`, token: TOKEN })
+    });
+    const credentialResult = await credentialPost.json().catch(() => ({}));
+    check("DSH settings route verifies and saves a GitLab token", credentialPost.status === 200 && credentialResult.ok === true && credentialResult.host === `127.0.0.1:${port}` && credentialResult.username === "host-shim-tester" && !JSON.stringify(credentialResult).includes(TOKEN), JSON.stringify(credentialResult));
+    const settingsGet = await fetch(`${origin}/dsh-gitlab-shim/settings`, { headers: authHeaders });
+    const initialSettings = await settingsGet.json().catch(() => ({}));
+    check("DSH settings route exposes monitor preferences", settingsGet.status === 200 && initialSettings.preferences?.enabled === true && initialSettings.preferences?.intervalMs === 15000, JSON.stringify(initialSettings));
+    const settingsPost = await fetch(`${origin}/dsh-gitlab-shim/settings`, {
+      method: "POST",
+      headers: { ...authHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ enabled: true, intervalMs: 20000 })
+    });
+    const changedSettings = await settingsPost.json().catch(() => ({}));
+    const settingsAfter = await (await fetch(`${origin}/dsh-gitlab-shim/settings`, { headers: authHeaders })).json().catch(() => ({}));
+    check("DSH settings route persists monitor preferences", settingsPost.status === 200 && changedSettings.preferences?.intervalMs === 20000 && settingsAfter.preferences?.intervalMs === 20000, JSON.stringify({ changedSettings, settingsAfter }));
     let inventory = null;
     try {
       const rpc = await fetch(`${origin}/api/pluginInventory/list`, {
@@ -174,6 +201,16 @@ try {
     }
   } catch (e) { logHits = "log scan error: " + e.message; }
   check("official Forge GitLab provider invoked glab through the bundled shim", requests.some((r) => r.url === "/api/v4/user" && r.token === TOKEN), JSON.stringify(requests) + "\n" + (err + out).slice(-1800) + "\n--- logs ---\n" + logHits.slice(-4000));
+  if (routeOrigin && routeHeaders) {
+    const removeRes = await fetch(`${routeOrigin}/dsh-gitlab-shim/credentials`, {
+      method: "POST",
+      headers: { ...routeHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ action: "remove", host: `127.0.0.1:${port}` })
+    });
+    const removed = await removeRes.json().catch(() => ({}));
+    const afterRemove = await (await fetch(`${routeOrigin}/dsh-gitlab-shim/credentials`, { headers: routeHeaders })).json().catch(() => ({}));
+    check("DSH settings route removes a saved GitLab token", removeRes.status === 200 && removed.ok === true && removed.removed === true && !(afterRemove.hosts ?? []).some((h) => h.host === `127.0.0.1:${port}`), JSON.stringify({ removed, afterRemove }));
+  }
   check("no bundled/Forge plugin was skipped or failed to import", !/skipped profile bundle|failed to import|Cannot find (?:module|package)/i.test(err), err.slice(-1200));
 } finally {
   if (child) child.kill();

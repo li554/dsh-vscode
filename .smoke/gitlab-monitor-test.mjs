@@ -112,6 +112,13 @@ try {
   const fake = new monitor.GitLabMonitor({ configPath, statePath, intervalMs: 1000 });
   check("monitor interval defaults to 15 seconds and clamps to a sane minimum", fake.intervalMs === monitor.MIN_INTERVAL_MS && monitor.DEFAULT_INTERVAL_MS === 15000 && monitor.MIN_INTERVAL_MS === 5000);
   fake.stop();
+  const preferencesFile = monitor.monitorPreferencesPath(configPath);
+  monitor.writeMonitorPreferences(preferencesFile, { enabled: false, intervalMs: 20000 });
+  const persistedMonitor = new monitor.GitLabMonitor({ configPath, statePath });
+  check("monitor preferences reload from DSH data", persistedMonitor.enabled === false && persistedMonitor.intervalMs === 20000);
+  const updated = persistedMonitor.setPreferences({ enabled: true, intervalMs: 1000 });
+  check("live preference update is enabled and clamps to 5 seconds", updated.enabled === true && updated.intervalMs === 5000, JSON.stringify(updated));
+  persistedMonitor.stop();
 
   console.log(`\nRESULT: ${failures === 0 ? "PASS" : `FAIL (${failures} check(s))`}`);
 } finally {

@@ -18,6 +18,7 @@ const crypto = require("node:crypto");
 const shim = require("./shim.cjs");
 
 const STATE_VERSION = 1;
+const PREFERENCES_VERSION = 1;
 const DEFAULT_INTERVAL_MS = 15_000;
 const MIN_INTERVAL_MS = 5_000;
 const MAX_INTERVAL_MS = 3_600_000;
@@ -28,6 +29,56 @@ const PENDING_LIMIT = 50;
 
 function monitorStatePath(configPath) {
   return path.join(path.dirname(configPath), "monitor-state.json");
+}
+
+function monitorPreferencesPath(configPath) {
+  return path.join(path.dirname(configPath), "monitor-settings.json");
+}
+
+function clampIntervalMs(value, fallback = DEFAULT_INTERVAL_MS) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.min(MAX_INTERVAL_MS, Math.max(MIN_INTERVAL_MS, Math.floor(numeric)));
+}
+
+function normalizeMonitorPreferences(input, fallback = { enabled: true, intervalMs: DEFAULT_INTERVAL_MS }) {
+  const source = input && typeof input === "object" ? input : {};
+  const base = fallback && typeof fallback === "object" ? fallback : {};
+  return {
+    enabled: typeof source.enabled === "boolean" ? source.enabled : base.enabled !== false,
+    intervalMs: clampIntervalMs(source.intervalMs, clampIntervalMs(base.intervalMs))
+  };
+}
+
+function readMonitorPreferences(file, fallback) {
+  const defaults = normalizeMonitorPreferences(fallback);
+  try {
+    if (!file || !fs.existsSync(file)) return defaults;
+    return normalizeMonitorPreferences(JSON.parse(fs.readFileSync(file, "utf8")), defaults);
+  } catch {
+    return defaults;
+  }
+}
+
+function replaceFile(temporary, file) {
+  try { fs.renameSync(temporary, file); } catch {
+    fs.copyFileSync(temporary, file);
+    try { fs.rmSync(temporary, { force: true }); } catch { /* best effort */ }
+  }
+}
+
+function writeJsonAtomic(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = file + "." + process.pid + "." + Date.now() + ".tmp";
+  fs.writeFileSync(temporary, JSON.stringify(value, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+  try { fs.chmodSync(temporary, 0o600); } catch { /* Windows may ignore POSIX modes */ }
+  replaceFile(temporary, file);
+}
+
+function writeMonitorPreferences(file, preferences) {
+  const normalized = normalizeMonitorPreferences(preferences);
+  writeJsonAtomic(file, { version: PREFERENCES_VERSION, ...normalized });
+  return normalized;
 }
 
 function emptyState() {
@@ -54,10 +105,7 @@ function writeMonitorState(file, state) {
   const temporary = file + "." + process.pid + "." + Date.now() + ".tmp";
   fs.writeFileSync(temporary, JSON.stringify(state, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
   try { fs.chmodSync(temporary, 0o600); } catch { /* Windows may ignore POSIX modes */ }
-  try { fs.renameSync(temporary, file); } catch {
-    fs.copyFileSync(temporary, file);
-    try { fs.rmSync(temporary, { force: true }); } catch { /* best effort */ }
-  }
+  replaceFile(temporary, file);
 }
 
 /** Serialize state read/modify/write across timers and request handlers (and host windows). */
@@ -330,42 +378,81 @@ async function pollAll({ configPath, statePath, now = Date.now(), timeoutMs = RE
 }
 
 class GitLabMonitor {
-  constructor({ configPath, statePath = monitorStatePath(configPath), intervalMs = DEFAULT_INTERVAL_MS, logger } = {}) {
+  constructor({ configPath, statePath = monitorStatePath(configPath), preferencesPath = monitorPreferencesPath(configPath), intervalMs = DEFAULT_INTERVAL_MS, enabled = true, logger } = {}) {
     if (!configPath) throw new Error("GitLabMonitor requires configPath");
     this.configPath = configPath;
     this.statePath = statePath;
-    this.intervalMs = Number.isFinite(intervalMs)
-      ? Math.min(MAX_INTERVAL_MS, Math.max(MIN_INTERVAL_MS, Math.floor(intervalMs)))
-      : DEFAULT_INTERVAL_MS;
+    this.preferencesPath = preferencesPath;
+    const stored = readMonitorPreferences(preferencesPath, { enabled, intervalMs });
+    this.enabled = stored.enabled;
+    this.intervalMs = stored.intervalMs;
     this.logger = logger;
-    this.timer = undefined;
+    this.first = undefined;
+    this.loop = undefined;
+    this.started = false;
     this.running = false;
     this.stopped = false;
     this.lastErrors = new Map();
   }
 
   start() {
-    if (this.timer || this.stopped) return;
-    const first = setTimeout(() => {
+    if (this.started || this.stopped) return;
+    this.started = true;
+    this.arm(1500);
+  }
+
+  arm(delayMs) {
+    this.clearTimers();
+    if (this.stopped || !this.enabled) return;
+    this.first = setTimeout(() => {
+      this.first = undefined;
+      if (this.stopped || !this.enabled) return;
       void this.tick();
-      if (!this.stopped) {
-        this.timer = setInterval(() => void this.tick(), this.intervalMs);
-        this.timer.unref?.();
-      }
-    }, 1500);
-    first.unref?.();
-    this.timer = first;
+      this.scheduleLoop();
+    }, delayMs);
+    this.first.unref?.();
+  }
+
+  scheduleLoop() {
+    if (this.stopped || !this.enabled || this.loop) return;
+    this.loop = setInterval(() => void this.tick(), this.intervalMs);
+    this.loop.unref?.();
+  }
+
+  clearTimers() {
+    if (this.first) clearTimeout(this.first);
+    if (this.loop) clearInterval(this.loop);
+    this.first = undefined;
+    this.loop = undefined;
   }
 
   stop() {
     this.stopped = true;
-    if (this.timer) clearInterval(this.timer);
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = undefined;
+    this.started = false;
+    this.clearTimers();
+  }
+
+  getPreferences() {
+    return { enabled: this.enabled, intervalMs: this.intervalMs };
+  }
+
+  setPreferences(next) {
+    const merged = normalizeMonitorPreferences(next, this.getPreferences());
+    const changed = merged.enabled !== this.enabled || merged.intervalMs !== this.intervalMs;
+    this.enabled = merged.enabled;
+    this.intervalMs = merged.intervalMs;
+    if (changed && this.started && !this.stopped) {
+      this.clearTimers();
+      if (this.enabled) {
+        void this.tick();
+        this.scheduleLoop();
+      }
+    }
+    return this.getPreferences();
   }
 
   async tick() {
-    if (this.running || this.stopped) return;
+    if (this.running || this.stopped || !this.enabled) return;
     this.running = true;
     try {
       const result = await pollAll({ configPath: this.configPath, statePath: this.statePath });
@@ -388,11 +475,17 @@ class GitLabMonitor {
 
 module.exports = {
   STATE_VERSION,
+  PREFERENCES_VERSION,
   DEFAULT_INTERVAL_MS,
   MIN_INTERVAL_MS,
   MAX_INTERVAL_MS,
   PENDING_LIMIT,
   monitorStatePath,
+  monitorPreferencesPath,
+  clampIntervalMs,
+  normalizeMonitorPreferences,
+  readMonitorPreferences,
+  writeMonitorPreferences,
   readMonitorState,
   writeMonitorState,
   withStateLock,

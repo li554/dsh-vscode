@@ -251,6 +251,9 @@ const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: t
 await send("Runtime.enable", {}, sessionId);
 await send("Log.enable", {}, sessionId);
 await send("Page.enable", {}, sessionId);
+// Use a desktop-sized viewport so the DSH sidebar footer (account menu and
+// settings trigger) is on-screen and real pointer clicks can reach it.
+await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
 await send("Page.navigate", { url: `${base}/?token=${encodeURIComponent(token)}` }, sessionId);
 
 let booted = false;
@@ -291,6 +294,14 @@ const evalPage = async (expression) => {
   const reply = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId).catch(() => null);
   return reply?.result?.value;
 };
+const clickByCdp = async (expression) => {
+  const rect = await evalPage(expression);
+  if (!rect || !Number.isFinite(rect.x) || !Number.isFinite(rect.y)) return { ok: false, rect: rect ?? null };
+  await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: rect.x, y: rect.y }, sessionId);
+  await send("Input.dispatchMouseEvent", { type: "mousePressed", x: rect.x, y: rect.y, button: "left", clickCount: 1 }, sessionId);
+  await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: rect.x, y: rect.y, button: "left", clickCount: 1 }, sessionId);
+  return { ok: true, rect };
+};
 let reminderSeen = false;
 for (let i = 0; i < 24; i++) {
   if (await evalPage(`!!document.querySelector('[data-dsh-gitlab-notification="ui-test-gitlab-reminder"]')`)) {
@@ -301,6 +312,98 @@ for (let i = 0; i < 24; i++) {
 }
 const reminderText = reminderSeen ? await evalPage(`document.querySelector('[data-dsh-gitlab-notification="ui-test-gitlab-reminder"]')?.innerText || ""`) : "";
 check("background GitLab reminder renders as an in-DSH overlay on the default page", reminderSeen && /GitLab/.test(reminderText || "") && /测试后台提醒/.test(reminderText || ""), String(reminderText).slice(0, 300));
+
+// ---------------------------------------------------------------- DSH settings page
+// The GitLab token and monitor switches live inside DSH, not VS Code settings.
+// First dismiss the first-run onboarding cards that otherwise block modal settings.
+const onboardingDebug = [];
+let emptyOnboardingPasses = 0;
+for (let pass = 0; pass < 20; pass++) {
+  const step = await evalPage(`(() => {
+    const dialogs = [...document.querySelectorAll("[role=dialog]")].filter((d) => d.getClientRects().length > 0 && d.getAttribute("aria-modal") === "true");
+    for (const dialog of dialogs) {
+      const buttons = [...dialog.querySelectorAll("button, [role=button]")];
+      const labelOf = (el) => (el.innerText || el.textContent || el.getAttribute("aria-label") || el.getAttribute("title") || "").replace(/\\s+/g, " ").trim();
+      const next = buttons.find((el) => /^(继续|跳过|跳过设置|下一步|完成|我知道了|进入应用|稍后再说|关闭|Close)$/.test(labelOf(el)));
+      if (next) {
+        const label = labelOf(next);
+        next.click();
+        return { clicked: label, text: (dialog.innerText || "").slice(0, 160) };
+      }
+    }
+    return null;
+  })()`);
+  if (!step) {
+    // First-run onboarding can mount a little after the shell renders.
+    if (++emptyOnboardingPasses >= 6) break;
+    await wait(400);
+    continue;
+  }
+  emptyOnboardingPasses = 0;
+  onboardingDebug.push(step);
+  await wait(500);
+}
+// Use DSH's web shortcut (primary+alt+comma; Ctrl+Alt+Comma on Windows).
+const settingsModalInfo = await evalPage(`(async () => {
+  const dispatch = () => {
+    document.body.dispatchEvent(new KeyboardEvent("keydown", {
+      key: ",", code: "Comma", keyCode: 188, which: 188,
+      ctrlKey: true, altKey: true, bubbles: true, cancelable: true
+    }));
+  };
+  const dialogs = () => [...document.querySelectorAll("[role=dialog]")].map((d) => ({
+    visible: d.getClientRects().length > 0,
+    modal: d.getAttribute("aria-modal"),
+    text: (d.innerText || "").slice(0, 1400),
+    labels: [...d.querySelectorAll("button, [role=button], [role=tab], li")].map((el) => (el.innerText || el.textContent || el.getAttribute("aria-label") || "").replace(/\\s+/g, " ").trim()).filter(Boolean).slice(0, 80)
+  }));
+  dispatch();
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    const list = dialogs().filter((d) => d.visible && d.modal === "true");
+    if (list.some((d) => /通用设置/.test(d.text + " " + (d.labels || []).join(" ")))) return { opened: true, dialogs: list };
+  }
+  return { opened: false, dialogs: dialogs() };
+})()`);
+let settingsModalReady = false;
+if (settingsModalInfo?.opened) settingsModalReady = true;
+check("opens DSH Settings", settingsModalReady, JSON.stringify({ onboardingDebug, settingsModalInfo }).slice(0, 1800));
+let gitlabSettingsReady = false;
+let gitlabPageInfo = null;
+if (settingsModalReady) {
+  for (let i = 0; i < 24; i++) {
+    await wait(500);
+    gitlabPageInfo = await evalPage(`(() => ({ page: Boolean(document.querySelector("[data-dsh-gitlab-settings]")), dialogText: ([...document.querySelectorAll("[role=dialog]")].find((d) => d.getClientRects().length > 0)?.innerText || "").slice(0, 700) }))()`);
+    if (!gitlabPageInfo?.page) {
+      const navRect = await evalPage(`(() => {
+        const nav = [...document.querySelectorAll("button, [role=button], a")].find((el) => {
+          const text = (el.innerText || el.textContent || el.getAttribute("aria-label") || "").replace(/\\s+/g, " ").trim();
+          return text === "GitLab 监控";
+        });
+        if (!nav) return null;
+        nav.scrollIntoView({ block: "nearest" });
+        const r = nav.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: nav.innerText };
+      })()`);
+      if (navRect) await clickByCdp(`(${JSON.stringify(navRect)})`);
+      gitlabPageInfo = { ...(gitlabPageInfo || {}), clicked: Boolean(navRect) };
+    }
+    if (gitlabPageInfo?.page) { gitlabSettingsReady = true; break; }
+  }
+}
+const gitlabSettingsText = gitlabSettingsReady ? await evalPage(`document.querySelector("[data-dsh-gitlab-settings]")?.innerText || ""`) : "";
+check("DSH Settings exposes the GitLab monitor page", gitlabSettingsReady && /GitLab 地址/.test(gitlabSettingsText) && /访问令牌/.test(gitlabSettingsText), JSON.stringify(gitlabPageInfo).slice(0, 800));
+check("DSH GitLab settings page contains token and monitor controls", /验证并保存令牌/.test(gitlabSettingsText) && /启用后台轮询/.test(gitlabSettingsText) && /轮询间隔/.test(gitlabSettingsText) && /保存监控设置/.test(gitlabSettingsText), String(gitlabSettingsText).slice(0, 500));
+const closedSettings = await evalPage(`(() => {
+  const dialog = document.querySelector("[role=dialog]");
+  if (!dialog) return { ok: true, alreadyClosed: true };
+  const close = [...dialog.querySelectorAll("button")].find((el) => /^(Close|关闭|关闭设置|Close settings)/i.test((el.getAttribute("aria-label") || el.textContent || "").trim()));
+  if (close) { close.click(); return { ok: true, method: "button" }; }
+  dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
+  return { ok: true, method: "escape" };
+})()`);
+check("closes DSH Settings after checking the GitLab page", Boolean(closedSettings?.ok), JSON.stringify(closedSettings));
+await wait(500);
 const openedPlugins = await evalPage(`(() => {
   const button = [...document.querySelectorAll("button[aria-label]")]
     .find((el) => /^(Plugins|插件)$/.test(el.getAttribute("aria-label") || ""));

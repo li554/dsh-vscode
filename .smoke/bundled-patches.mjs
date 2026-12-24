@@ -22,7 +22,7 @@ const PATCHES = [
     reverted: null
   },
   {
-    why: "the rollback plugin's planRewind must tolerate a target that compaction moved out of the model surface, instead of reporting 'no longer in the model context'",
+    why: "compaction/fold summaries can hide human prompts; rewind candidates and planRewind resolve transitive compaction coverage including nested summaries, but explicit dsh-rewind markers and their subtrees are excluded so rewound prompts do not reappear",
     file: "plugins/bundled/dsh-rewind-plugin/lib/index.js",
     applied: "dsh-vscode:",
     reverted: null
