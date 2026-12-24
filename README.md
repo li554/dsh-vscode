@@ -1,6 +1,6 @@
 # DeepSeek Harness for VS Code
 
-[![version](https://img.shields.io/badge/version-0.5.8-blue.svg)](package.json)
+[![version](https://img.shields.io/badge/version-0.5.9-blue.svg)](package.json)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-%40deepseek--ai%2Fdsh%200.3.0--rc.2-4b5563.svg)](docs/upgrade/0.3.0-rc.2-deltas.md)
 [![vscode](https://img.shields.io/badge/VS%20Code-%E2%89%A51.105-007ACC.svg)](https://code.visualstudio.com/)
@@ -29,6 +29,7 @@
 - **后台 GitLab 监控与 DSH 内弹窗（0.5.6）**：`dsh-gitlab-shim@1.2.0` 在宿主内独立轮询 GitLab（**默认每 15 秒**，可在 DSH 设置页调整开关和间隔），**不依赖 Forge 的变更请求页是否打开**；只要 VS Code 与 DSH 宿主在运行就会持续检查。它跟踪当前用户作为作者、指派人或评审人的开放 MR：新增评审请求、其他相关新 MR，或已跟踪 MR 的 head 提交变化时，把提醒持久化入队；DSH 页面可见时会在**当前任意页面的顶部弹出 DSH 通知条**（点击可打开 MR、可关闭，30 秒自动消失），不会调用 VS Code 通知。页面隐藏或重启时提醒保留到下次可见，首次轮询只建立静默基线，避免把已有 MR 全部提醒一遍。
 - **上下文压缩（0.5.2）**：内置 `dsh-live-compact@1.2.2` 替代已移除的 `billion-context`，接管 `compaction-spine` 压缩引擎（`takeoverPresets: true`）；旧 profile 中的 `billion-context` 在升级后首次启动时自动清理。
 - **对话回退与上下文压缩共存（0.5.8）**：`dsh-rewind-plugin@0.28.1` 能从 `dsh-live-compact` 折叠前的真实会话回退；候选与预览会追踪压缩摘要（含嵌套摘要）覆盖的原始人类消息，但已被显式回退的目标不会重新出现。真实回退只追加 `dsh-rewind` 节点，重启后仍生效。实测与存储增长规则见 [`docs/rewind-live-compact-compat.md`](docs/rewind-live-compact-compat.md)。
+- **旧 profile 退役清理补强（0.5.9）**：`syncBakedPlugins` 现将 `billion-context` 等已退役插件同时从 profile 的 `dsh.profile.bundles`、`package.json` 的 `dependencies`、`node_modules` 与 baked 状态中清理；保留用户自己的依赖与第三方 bundle。即使 profile 已被旧版清理成“只剩 dependency 残留”，下次启动仍会删除，避免依赖协调把它重新加回启用列表。
 - **Flash 精简预设（0.5.2）**：内置 `dsh-flash-presets@0.4.4`，提供 `flash-lean-ptc-v3-5` 与 `flash-lean-ptc-v3-5-balance` 两个 Flash Lean 预设，以及 `flash-sh` 工具和压缩/缓存集成（随包附带 win32 `flash-sh.exe`）。预设选择器共 7 个预设（5 个平台内置 + 2 个 Flash）。
 - **`dsh-zh-kit` 默认停用（0.5.2）**：插件仍随扩展内置并在「已安装插件」中可见，但新装或首次升级后默认不启用，可在插件页手动打开；默认停用状态用 `<profile>/.dsh-vscode-defaults.json` 记录已应用的默认项，之后重启会保留你的启用选择。
 - **内置浏览器页签（0.4.13）**：扩展默认启用平台 `ui-sidebar-browser`，右侧栏可以浏览 HTTP(S) 与 loopback 页面（Web profile 使用 sandbox iframe；拒绝嵌入的站点需改用外部浏览器；VS Code Webview 内访问本地端口仍受扩展声明的端口映射限制）。
@@ -249,12 +250,12 @@ npm install --no-audit --no-fund
 | `.smoke/ui-boot-test.mjs` | 用 VS Code 运行时 + headless Edge/Chrome 对 VSIX 或源码树做真实浏览器验收（已安装插件开关/卸载控件、DSH 设置中的 GitLab 监控页、后台提醒条、页面渲染、0 个 console error、跳过条目检查） |
 | `.smoke/installed-boot.mjs` | 解包真实 `.vsix`，从包内 `vendor/` + `plugins/bundled/` 启动宿主验收 (`--from-repo` 用源码树) |
 | `.smoke/extension-proxy-test.cjs` | 用 stub `vscode` 跑真实 `activate()`，验证代理首页 200、未知 `/api` 通道不被 401/403、WebSocket upgrade 返回 101 |
-| `.smoke/baked-state-test.cjs` | 验证随附插件状态文件：默认启用集合、`dsh-zh-kit` 默认停用与旧 profile 一次性迁移、用户重新启用持久化、停用/启用持久化、卸载删除目录、总开关保留选择、恢复命令、不写 `dependencies` |
+| `.smoke/baked-state-test.cjs` | 验证随附插件状态文件：默认启用集合、`dsh-zh-kit` 默认停用与旧 profile 一次性迁移、用户重新启用持久化、停用/启用持久化、卸载删除目录、总开关保留选择、恢复命令、用户依赖不被改写；并验证旧 profile 的退役插件从 `dependencies`、`bundles`、目录与状态一并清理，以及只余 `dependencies.billion-context` 的残留也能清除 |
 | `.smoke/recovery-test.cjs` | 验证健康配置快照 save/latest/restore、5 份环形上限、SHA-256 校验、损坏备份、恢复视图与消息协议 |
 | `.smoke/recovery-ui-test.cjs` | 验证启动失败经 `webview.postMessage` 发送 `recovery` 消息、`shell-ready` 重发、无快照时的恢复提示 |
 | `.smoke/service-recovery-test.cjs` | 验证代理端口块避让、`EADDRINUSE` 明确拒绝、代理 `/` 健康探测、恢复命令贡献声明 |
 | `.smoke/plugin-repair-test.cjs` | 在临时 profile 移植真实插件并篡改目标 `package.json`，验证目标摘要失配触发重新复制、`forceRepairBundledPlugins` 尊重总开关与安装状态 |
-| `.smoke/legacy-cleanup-test.cjs` | 复现各类升级残留，验证旧插件/旧预设清理且会话、记忆、用户数据与在用插件状态不变 |
+| `.smoke/legacy-cleanup-test.cjs` | 复现各类升级残留，验证旧插件/旧预设清理（含 `billion-context` 在 bundles 与 dependencies 双残留）且会话、记忆、用户数据与在用插件状态不变 |
 | `.smoke/profile-overlay-test.mjs` | 验证 web profile 覆盖层（启用 `ui-sidebar-browser`、不再固定目录选择器）、`--patch` 合成顺序、`--dump-config` 合成结果，且不修改用户自己的 `cordis.patch.yml` |
 | `.smoke/gitlab-shim-test.mjs` | 以本地模拟 GitLab 验证内置 shim 的 `auth login/status`、REST/GraphQL、`-i` / `X-Total`、写入、错误状态映射，以及 `execa` 经 PATH 调用生成包装器 |
 | `.smoke/gitlab-monitor-test.mjs` | 验证后台监控首次静默基线、新提交/新 MR/新评审请求事件、重复轮询去重、提醒确认持久化、移除令牌后重置基线、15 秒默认间隔与最小间隔钳制 |
@@ -294,7 +295,7 @@ npm install --no-audit --no-fund
 答：在插件页「已安装 → 已安装插件」中可使用包级开关和卸载按钮；卸载会删除该插件目录，但保留「已卸载」记录。恢复办法：执行 **DeepSeek Harness: Restore Bundled Plugins** 会把全部随附插件重新标记为已安装，默认启用的插件恢复启用（默认停用的 `dsh-zh-kit` 保持停用）；仅修复文件用 **DeepSeek Harness: Recover Bundled Plugins**。状态文件是 `<profile>/.dsh-vscode-baked.json`，不要通过手工删除它来「重装」。
 
 **问：为什么 `billion-context` 不见了，或 `dsh-zh-kit` 默认是关的？**
-答：0.5.2 起上下文压缩引擎换回 `dsh-live-compact`，并新增 `dsh-flash-presets`；旧 profile 中的 `billion-context` 会在启动时自动从 `bundles` 与 `node_modules` 清理。`dsh-zh-kit` 仍然随扩展内置，但默认不启用；在插件页打开它的开关后即可使用，重启不会重置。若升级前你已手动启用过 `dsh-zh-kit`，首次升级到 0.5.2 会按新的默认值停用一次，之后可以重新开启并持久保存。
+答：0.5.2 起上下文压缩引擎换回 `dsh-live-compact`，并新增 `dsh-flash-presets`；旧 profile 中的 `billion-context` 会在启动时自动从 `bundles`、`package.json` 的 `dependencies`、`node_modules` 与 baked 状态清理（0.5.9 起同步阶段也直接清理依赖声明，不依赖后续兜底）。更新扩展后需执行 **Developer: Reload Window** 重启扩展宿主；若界面已更新但仍怀疑旧引擎在运行，检查是否有更新前遗留的 DSH 宿主进程，并在输出面板查看 `retired plugin removed: billion-context` / `stale profile dependency removed` 日志。`dsh-zh-kit` 仍然随扩展内置，但默认不启用；在插件页打开它的开关后即可使用，重启不会重置。若升级前你已手动启用过 `dsh-zh-kit`，首次升级到 0.5.2 会按新的默认值停用一次，之后可以重新开启并持久保存。
 
 **问：升级扩展会丢会话或配置吗？数据存在哪里？**
 答：不会。会话、设置、记忆与插件数据在 `dsh.dshHome` 指定的 DSH_HOME（默认 `globalStorage/li554.dsh-vscode/dsh-home`）中，与扩展安装目录无关。升级后旧 profile 中已退役的内置插件会按 `RETIRED_PLUGINS` 自动清理，但会话、记忆与你自己的快照/状态目录不会被该清理逻辑删除。
@@ -311,6 +312,7 @@ npm install --no-audit --no-fund
 
 | 版本 | 变更 |
 | --- | --- |
+| **0.5.9** | 补强旧 profile 退役清理：`syncBakedPlugins` 直接移除退役插件的 `dependencies` 声明（原先仅靠后续 `pruneRetiredArtifacts` 兜底），与 bundles、包目录、baked 状态一起清理；新增旧 profile 多位置残留、仅依赖残留及真实启动清理回归；保留用户依赖、自定义 bundle 与全部会话数据 |
 | **0.5.8** | 修复 `dsh-rewind-plugin` 候选遗漏压缩折叠前人类消息的问题，并在真实会话宿主测试中发现、修复显式回退目标重新出现的问题；真实日志跨 `spine-fold` 预览/回退、仅追加与重启持久化通过；文件快照增长规则实测记录于 `docs/rewind-live-compact-compat.md`；保留 `billion-context` 数据不动 |
 | **0.5.7** | 将 GitLab 配置迁入 DSH：`dsh-gitlab-shim@1.2.0` 新增 **设置 → GitLab 监控** 页面，可验证/保存/清除访问令牌、启用/停用后台监控、修改轮询间隔；移除 VS Code 中新增的两个 GitLab 命令，VS Code 仅保留原有 4 个启动/工作区级设置；令牌和监控设置都由 DSH 插件宿主保存并即时生效 |
 | **0.5.6** | 后台 GitLab 监控默认轮询间隔从 60 秒缩短为 **15 秒**，最低可配 5 秒；`dsh-gitlab-shim` 1.1.1；其余逻辑不变（仍为宿主后台轮询、DSH 内全局提醒条、首次静默基线、持久化队列） |

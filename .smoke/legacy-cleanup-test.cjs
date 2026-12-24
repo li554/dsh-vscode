@@ -105,6 +105,7 @@ write(path.join(WEB, "package.json"), JSON.stringify({
   dependencies: {
     "dsh-free-search": "^0.4.17",                                                   // retired plugin
     "dsh-zh-kit": "link:" + path.join(ROOT, "plugins", "bundled", "dsh-zh-kit"),    // self link: (bundled plugin)
+    "billion-context": "^0.1.219",                                                  // retired compaction engine (dependency form)
     "some-user-plugin": "^1.0.0"                                                    // user's own: KEEP
   }
 }, null, 2) + "\n");
@@ -211,6 +212,7 @@ const isLink = (p) => { try { return fs.lstatSync(p).isSymbolicLink(); } catch {
   const manifest = JSON.parse(fs.readFileSync(path.join(WEB, "package.json"), "utf8"));
   check("retired profile dependency removed", !("dsh-free-search" in (manifest.dependencies ?? {})));
   check("self `link:` profile dependency removed", !("dsh-zh-kit" in (manifest.dependencies ?? {})));
+  check("retired billion-context dependency removed", !("billion-context" in (manifest.dependencies ?? {})));
   check("user's own dependency kept", (manifest.dependencies ?? {})["some-user-plugin"] === "^1.0.0");
   for (const name of RETIRED_PRESET_PACKAGES) {
     check(`retired preset bundle pruned: ${name}`, !(manifest.dsh?.profile?.bundles ?? []).includes(name));

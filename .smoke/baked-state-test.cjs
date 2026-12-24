@@ -42,7 +42,7 @@ const DEFAULT_DISABLED = readDefaultDisabledPlugins();
 const DEFAULT_ENABLED = BUNDLED.filter((name) => !DEFAULT_DISABLED.includes(name));
 const BASE = ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"];
 const USER_BUNDLE = "user-custom-bundle";
-const USER_DEPS = { "dsh-undo-savepoint": "^0.5.5", "user-plugin": "^1.0.0" };
+const USER_DEPS = { "user-plugin": "^1.0.0" };
 
 const settings = { enableBakedPlugins: true };
 const disposable = { dispose() {} };
@@ -107,6 +107,61 @@ check("default-disabled plugins are installed but not enabled", DEFAULT_DISABLED
 const freshDefaults = readJson(defaultsFile);
 check("defaults marker records the applied defaults", freshDefaults?.version === 1 && sameSet(freshDefaults.appliedDefaults, DEFAULT_DISABLED));
 check("profile dependencies untouched (bundled plugins are not dependencies)", JSON.stringify(manifest.dependencies) === JSON.stringify(USER_DEPS));
+
+console.log("migrate a legacy profile with retired dependencies, bundles, package trees and state");
+{
+  // Reproduce a pre-0.5.2 profile: billion-context was installed by the plugin
+  // manager as a profile dependency, so both package.json and the baked state
+  // name it. DSH reconciles installed bundle dependencies into bundles, which
+  // resurrects the plugin after a directory-only cleanup.
+  const LEGACY = path.join(TMP, "legacy-deps", "profiles", "web");
+  const LEGACY_MODULES = path.join(LEGACY, "node_modules");
+  const retiredNames = ["billion-context", "dsh-undo-savepoint", "@canglongcl/dsh-web-review"];
+  const dependencyFixture = {
+    "billion-context": "^0.1.219",
+    "dsh-undo-savepoint": "^0.5.5",
+    "@canglongcl/dsh-web-review": "^0.6.0",
+    "user-plugin": "^1.0.0"
+  };
+  for (const name of [...retiredNames, "user-plugin"]) {
+    const dir = path.join(LEGACY_MODULES, ...name.split("/"));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name, version: "0.0.1" }));
+  }
+  writeJson(path.join(LEGACY, "package.json"), {
+    dsh: { profile: { bundles: [...BASE, ...retiredNames, USER_BUNDLE, ...BUNDLED] } },
+    dependencies: dependencyFixture
+  });
+  writeJson(path.join(LEGACY, ".dsh-vscode-baked.json"), {
+    version: 1,
+    known: [...BUNDLED, ...retiredNames],
+    installed: [...BUNDLED, ...retiredNames],
+    enabled: [...BUNDLED, ...retiredNames],
+    globalEnabled: true
+  });
+  settings.enableBakedPlugins = false; // avoid a second full transplant in this fixture
+  syncBakedPlugins(LEGACY);
+  let legacyManifest = readJson(path.join(LEGACY, "package.json"));
+  let legacyState = readBakedState(LEGACY);
+  check("legacy: retired dependencies removed from package.json", JSON.stringify(legacyManifest.dependencies) === JSON.stringify({ "user-plugin": "^1.0.0" }), JSON.stringify(legacyManifest.dependencies));
+  check("legacy: retired bundle rows removed, user bundles kept", retiredNames.every((name) => !legacyManifest.dsh.profile.bundles.includes(name)) && legacyManifest.dsh.profile.bundles.includes(USER_BUNDLE));
+  check("legacy: retired package trees removed, user dependency tree kept", retiredNames.every((name) => !fs.existsSync(path.join(LEGACY_MODULES, ...name.split("/")))) && fs.existsSync(path.join(LEGACY_MODULES, "user-plugin", "package.json")));
+  check("legacy: baked state no longer lists retired plugins", ["known", "installed", "enabled"].every((key) => retiredNames.every((name) => !legacyState[key].includes(name))));
+  let legacySyncAgainOk = true;
+  try { syncBakedPlugins(LEGACY); legacySyncAgainOk = true; } catch (error) { legacySyncAgainOk = false; }
+  legacyManifest = readJson(path.join(LEGACY, "package.json"));
+  check("legacy: repeated sync stays clean", legacySyncAgainOk && JSON.stringify(legacyManifest.dependencies) === JSON.stringify({ "user-plugin": "^1.0.0" }) && retiredNames.every((name) => !legacyManifest.dsh.profile.bundles.includes(name) && !fs.existsSync(path.join(LEGACY_MODULES, ...name.split("/")))));
+
+  // A profile already migrated by buggy 0.5.8 has no bundle row left but still
+  // has the dependency; the next sync must remove it without other changes.
+  legacyManifest.dependencies["billion-context"] = "^0.1.219";
+  fs.mkdirSync(path.join(LEGACY_MODULES, "billion-context"), { recursive: true });
+  writeJson(path.join(LEGACY, "package.json"), legacyManifest);
+  syncBakedPlugins(LEGACY);
+  legacyManifest = readJson(path.join(LEGACY, "package.json"));
+  check("legacy: dependency-only billion-context residue removed", !Object.prototype.hasOwnProperty.call(legacyManifest.dependencies, "billion-context") && JSON.stringify(legacyManifest.dependencies) === JSON.stringify({ "user-plugin": "^1.0.0" }) && !fs.existsSync(path.join(LEGACY_MODULES, "billion-context")));
+  settings.enableBakedPlugins = true;
+}
 
 console.log("migrate an older profile where the default-disabled plugin was enabled");
 const MIG = path.join(TMP, "migrated", "profiles", "web");

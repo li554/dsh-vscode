@@ -1326,6 +1326,23 @@ function syncBakedPlugins(profileDir) {
   let manifest = null;
   try { if (fs.existsSync(manifestPath)) manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")); } catch { manifest = null; }
   const bundles = manifest?.dsh?.profile?.bundles ?? [];
+  // A legacy profile can also carry a retired bundled plugin as a normal
+  // profile dependency. Removing its bundle row and directory is not enough:
+  // DSH's package-manager reconciliation re-adds every installed bundle
+  // dependency to `bundles`, which resurrects the hidden plugin on the next
+  // operation. Copy the dependency map before pruning so user dependencies
+  // stay byte-for-byte equivalent.
+  let nextDependencies = null;
+  const removedDependencyNames = [];
+  if (manifest?.dependencies && typeof manifest.dependencies === "object" && !Array.isArray(manifest.dependencies)) {
+    for (const name of RETIRED_PLUGINS) {
+      if (Object.prototype.hasOwnProperty.call(manifest.dependencies, name)) {
+        if (!nextDependencies) nextDependencies = { ...manifest.dependencies };
+        delete nextDependencies[name];
+        removedDependencyNames.push(name);
+      }
+    }
+  }
   const previousState = readBakedState(profileDir);
   const previousGlobal = previousState ? previousState.globalEnabled : null;
   const newNames = previousState ? BUNDLED_PLUGINS.filter((n) => !previousState.known.includes(n)) : BUNDLED_PLUGINS.slice();
@@ -1371,6 +1388,7 @@ function syncBakedPlugins(profileDir) {
     const retiredDir = path.join(profileDir, "node_modules", ...name.split("/"));
     try { if (fs.existsSync(retiredDir)) { fs.rmSync(retiredDir, { recursive: true, force: true }); log("retired plugin removed: " + name); } } catch { /* best effort */ }
   }
+  for (const name of removedDependencyNames) log("retired plugin dependency removed: " + name);
   const installed = BUNDLED_PLUGINS.filter((n) => installedSet.has(n));
   const enabled = BUNDLED_PLUGINS.filter((n) => installedSet.has(n) && enabledSet.has(n));
   if (globalEnabled) {
@@ -1402,9 +1420,11 @@ function syncBakedPlugins(profileDir) {
   // vouches for on the vendored runtime (see writeCompatibilityExemptions).
   writeCompatibilityExemptions(profileDir);
   const changedBundles = JSON.stringify(changed) !== JSON.stringify(bundles);
-  if (changedBundles || !manifest) {
+  const changedDependencies = removedDependencyNames.length > 0;
+  if (changedBundles || changedDependencies || !manifest) {
     const next = manifest ?? {};
     next.dsh = { ...(next.dsh ?? {}), profile: { ...(next.dsh?.profile ?? {}), bundles: changed } };
+    if (changedDependencies) next.dependencies = nextDependencies;
     try { fs.mkdirSync(profileDir, { recursive: true }); fs.writeFileSync(manifestPath, JSON.stringify(next, null, 2) + "\n"); } catch { /* best effort */ }
   }
 }
