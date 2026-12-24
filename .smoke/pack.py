@@ -86,6 +86,7 @@ with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
     add(zf, os.path.join(ROOT, "README.md"), "extension/readme.md")
     add(zf, os.path.join(ROOT, "LICENSE"), "extension/LICENSE.txt")
     add(zf, os.path.join(ROOT, "src", "extension.js"), "extension/src/extension.js")
+    add(zf, os.path.join(ROOT, "src", "host-supervisor.cjs"), "extension/src/host-supervisor.cjs")
     add(zf, os.path.join(ROOT, "media", "dsh.svg"), "extension/media/dsh.svg")
     add(zf, os.path.join(ROOT, "media", "dsh-whale.png"), "extension/media/dsh-whale.png")
     add(zf, os.path.join(ROOT, "docs", "images", "recovery-view.png"), "extension/docs/images/recovery-view.png")

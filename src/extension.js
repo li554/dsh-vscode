@@ -27,7 +27,7 @@
  * bundled into the .vsix at build time (vendor/node_modules).
  */
 const vscode = require("vscode");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
@@ -2417,6 +2417,10 @@ function startHost(requestedPort = 0) {
   return new Promise((resolve, reject) => {
     const home = dshHomeForHost();
     startupFailure = null;
+    if (!auditedHostHomes.has(home)) {
+      auditedHostHomes.add(home);
+      cleanupStaleHostProcesses(home);
+    }
     syncBakedPlugins(path.join(home, "profiles", "web"));
     retireLegacyAgentPresets(home);
     // Runs after syncBakedPlugins so scope directories it empties are removed in
@@ -2505,17 +2509,25 @@ function startHost(requestedPort = 0) {
     // on Windows that channel/job teardown when a webview view is disposed
     // (tab switch without retainContextWhenHidden) can SIGTERM the host.
     // detached:true puts the host in its own process group so it survives
-    // view dispose; deactivate still taskkill's the tree.
-    const child = spawn(process.execPath, ["--expose-internals", "--max-old-space-size=8192", hostModulePath(), ...args], {
+    // view dispose; deactivate still taskkill's the tree. On Windows a tiny
+    // guardian owns the detached child and watches our stdin pipe: Restart
+    // Extensions may terminate the extension host without awaiting
+    // deactivate(), and closing that pipe must still stop the old host tree.
+    const hostArgs = ["--expose-internals", "--max-old-space-size=8192", hostModulePath(), ...args];
+    const guardian = path.join(__dirname, "host-supervisor.cjs");
+    const supervised = process.platform === "win32" && fs.existsSync(guardian);
+    const child = spawn(process.execPath, supervised ? [guardian, ...hostArgs] : hostArgs, {
       cwd: hostCwd(),
       env,
-      stdio: ["ignore", "pipe", "pipe"],
+      // Supervised hosts receive a real stdin pipe: the guardian treats its
+      // closure (extension host restart/crash) as the signal to kill the host.
+      stdio: [supervised ? "pipe" : "ignore", "pipe", "pipe"],
       detached: process.platform === "win32",
       windowsHide: true
     });
     host = child;
     stage("spawned host pid " + child.pid);
-    log("host child pid " + child.pid + ", cwd " + hostCwd() + ", DSH_HOME " + env.DSH_HOME + (process.platform === "win32" ? " (spawn detached)" : " (spawn)"));
+    log("host child pid " + child.pid + ", cwd " + hostCwd() + ", DSH_HOME " + env.DSH_HOME + (supervised ? " (spawn supervised detached)" : process.platform === "win32" ? " (spawn detached)" : " (spawn)"));
 
     let settled = false;
     const startupSkippedBundles = new Set();
@@ -2694,6 +2706,69 @@ function killHostChild(child) {
     } catch { /* fall through to kill() */ }
   }
   try { child.kill(); } catch { /* already gone */ }
+}
+
+/** DSH_HOME directories whose legacy detached hosts were already audited by this activation. */
+const auditedHostHomes = new Set();
+
+/**
+ * Kill detached DSH hosts left by extension versions/reloads whose owning
+ * extension-host process is gone. Old releases launched a direct detached
+ * child; its ParentProcessId is the extension host, so a live parent means a
+ * different active VS Code window (or our supervisor) still owns it and must
+ * not be touched. A dead parent, or one created after the child (PID reuse),
+ * proves ownership was lost. Scoped to the same DSH_HOME patch path, so hosts
+ * serving another home are never candidates.
+ * @param {string} home - resolved DSH_HOME for this window.
+ * @returns {number[]} host PIDs successfully killed.
+ */
+function cleanupStaleHostProcesses(home) {
+  if (process.platform !== "win32") return [];
+  const patchPath = path.resolve(path.join(home, ".dsh-vscode-profile-patch.yml")).toLowerCase();
+  const script = [
+    "$ErrorActionPreference='SilentlyContinue'",
+    "$rows=Get-CimInstance Win32_Process | ForEach-Object {",
+    "  [pscustomobject]@{",
+    "    pid=[int]$_.ProcessId; ppid=[int]$_.ParentProcessId;",
+    "    created=if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 };",
+    "    cmd=$_.CommandLine",
+    "  }",
+    "}",
+    "$rows | ConvertTo-Json -Compress -Depth 3"
+  ].join("\n");
+  let output = "";
+  try {
+    output = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+      encoding: "utf8", timeout: 10000, windowsHide: true, maxBuffer: 16 * 1024 * 1024
+    });
+  } catch (error) {
+    log("stale host process audit skipped: " + String(error && error.message ? error.message : error));
+    return [];
+  }
+  let parsed;
+  try { parsed = JSON.parse(output.trim() || "[]"); } catch { parsed = null; }
+  const rows = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
+  const byPid = new Map(rows.map((row) => [Number(row.pid), row]));
+  const killed = [];
+  for (const row of rows) {
+    const command = String(row.cmd ?? "").toLowerCase();
+    if (!/@deepseek-ai[\\/]+dsh[\\/]+lib[\\/]+bin\.js/.test(command)
+      || !command.includes("--profile web") || !command.includes(patchPath) || Number(row.pid) === process.pid) continue;
+    const parent = byPid.get(Number(row.ppid));
+    if (parent) {
+      const childCreated = Number(row.created) || 0;
+      const parentCreated = Number(parent.created) || 0;
+      if (!(childCreated > 0 && parentCreated > childCreated)) continue;
+    }
+    try {
+      execFileSync("taskkill", ["/PID", String(row.pid), "/T", "/F"], {
+        stdio: "ignore", windowsHide: true, timeout: 5000
+      });
+      killed.push(Number(row.pid));
+      log(`stale host process removed pid=${row.pid} ppid=${row.ppid} (owning extension host is gone)`);
+    } catch { /* exited during audit */ }
+  }
+  return killed;
 }
 
 /** Idempotent: return the live host port, starting the host if needed. */
@@ -3361,6 +3436,7 @@ module.exports = {
     startAppProxy,
     stopAppProxy,
     handleRepairPlugins,
-    handleCheckLocalService
+    handleCheckLocalService,
+    cleanupStaleHostProcesses
   }
 };

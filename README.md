@@ -1,6 +1,6 @@
 # DeepSeek Harness for VS Code
 
-[![version](https://img.shields.io/badge/version-0.5.9-blue.svg)](package.json)
+[![version](https://img.shields.io/badge/version-0.5.10-blue.svg)](package.json)
 [![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![platform](https://img.shields.io/badge/platform-%40deepseek--ai%2Fdsh%200.3.0--rc.2-4b5563.svg)](docs/upgrade/0.3.0-rc.2-deltas.md)
 [![vscode](https://img.shields.io/badge/VS%20Code-%E2%89%A51.105-007ACC.svg)](https://code.visualstudio.com/)
@@ -30,6 +30,7 @@
 - **上下文压缩（0.5.2）**：内置 `dsh-live-compact@1.2.2` 替代已移除的 `billion-context`，接管 `compaction-spine` 压缩引擎（`takeoverPresets: true`）；旧 profile 中的 `billion-context` 在升级后首次启动时自动清理。
 - **对话回退与上下文压缩共存（0.5.8）**：`dsh-rewind-plugin@0.28.1` 能从 `dsh-live-compact` 折叠前的真实会话回退；候选与预览会追踪压缩摘要（含嵌套摘要）覆盖的原始人类消息，但已被显式回退的目标不会重新出现。真实回退只追加 `dsh-rewind` 节点，重启后仍生效。实测与存储增长规则见 [`docs/rewind-live-compact-compat.md`](docs/rewind-live-compact-compat.md)。
 - **旧 profile 退役清理补强（0.5.9）**：`syncBakedPlugins` 现将 `billion-context` 等已退役插件同时从 profile 的 `dsh.profile.bundles`、`package.json` 的 `dependencies`、`node_modules` 与 baked 状态中清理；保留用户自己的依赖与第三方 bundle。即使 profile 已被旧版清理成“只剩 dependency 残留”，下次启动仍会删除，避免依赖协调把它重新加回启用列表。
+- **宿主生命周期与旧进程清理（0.5.10）**：Windows 下 detached DSH 宿主改由轻量监督进程托管，通过 stdin 管道跟随扩展宿主生命周期。仅执行 **Restart Extensions** 或扩展宿主异常退出而 `deactivate()` 未完成时，管道关闭也会终止整个旧 DSH 宿主树，避免旧版本插件在后台继续运行。新版本首次启动还会审计同一 `DSH_HOME` 的旧式 detached 宿主：只清理父扩展宿主已消失的孤儿，仍由存活窗口持有的宿主不会被误杀。
 - **Flash 精简预设（0.5.2）**：内置 `dsh-flash-presets@0.4.4`，提供 `flash-lean-ptc-v3-5` 与 `flash-lean-ptc-v3-5-balance` 两个 Flash Lean 预设，以及 `flash-sh` 工具和压缩/缓存集成（随包附带 win32 `flash-sh.exe`）。预设选择器共 7 个预设（5 个平台内置 + 2 个 Flash）。
 - **`dsh-zh-kit` 默认停用（0.5.2）**：插件仍随扩展内置并在「已安装插件」中可见，但新装或首次升级后默认不启用，可在插件页手动打开；默认停用状态用 `<profile>/.dsh-vscode-defaults.json` 记录已应用的默认项，之后重启会保留你的启用选择。
 - **内置浏览器页签（0.4.13）**：扩展默认启用平台 `ui-sidebar-browser`，右侧栏可以浏览 HTTP(S) 与 loopback 页面（Web profile 使用 sandbox iframe；拒绝嵌入的站点需改用外部浏览器；VS Code Webview 内访问本地端口仍受扩展声明的端口映射限制）。
@@ -243,6 +244,7 @@ npm install --no-audit --no-fund
 | `.smoke/rewind-compaction-test.mjs` | 从真实发布文件提取回退候选与计划函数，白盒验证普通目标、压缩/折叠覆盖（含嵌套摘要）、显式回退后不复活旧目标及错误语义（25 项断言） |
 | `.smoke/rewind-storage-test.mjs` | 驱动真实 `SnapshotStore` 实测回退快照增长：有无 Git、`.gitignore`、未触碰大文件、8 MiB 上限、多版本、100 checkpoint 保留与 30 天空闲清理 |
 | `.smoke/rewind-live-compact-e2e.mjs` | 把真实会话复制到临时 DSH_HOME，启动真实宿主与 headless 浏览器，验证跨 `spine-fold` 的候选/预览/回退、仅追加、重启持久化、`both` 模式的逐字节文件恢复（不调用模型） |
+| `.smoke/host-lifecycle-test.cjs` | 验证 Windows DSH 监督进程在父进程被强杀后清理宿主与子进程树、自然退出码/输出转发；验证旧宿主审计只杀父进程已死亡的孤儿，不误杀仍由存活父进程持有的同 home 宿主 |
 | `.smoke/annotate-html-test.cjs` | 验证 dsh-annotate 与 better-sidebar 的 HTML 集成：路径/Windows `file:` URL 转换、嵌套静态页扫描与 tab action 补丁 |
 | `.smoke/progress-narration-test.cjs` | 验证过程播报插件的宿主逻辑（三档密度/别名、静默步数阈值、主代理与子代理范围、Schemastery 配置、动态模式）与客户端渲染（输入框入口、浮层、指针拖动/取消/点击提交） |
 | `.smoke/check-hostdeps.py` | 检查随附插件宿主依赖能否从 `_hostdeps` / vendor / 嵌套依赖 / 兄弟包解析 |
@@ -295,7 +297,7 @@ npm install --no-audit --no-fund
 答：在插件页「已安装 → 已安装插件」中可使用包级开关和卸载按钮；卸载会删除该插件目录，但保留「已卸载」记录。恢复办法：执行 **DeepSeek Harness: Restore Bundled Plugins** 会把全部随附插件重新标记为已安装，默认启用的插件恢复启用（默认停用的 `dsh-zh-kit` 保持停用）；仅修复文件用 **DeepSeek Harness: Recover Bundled Plugins**。状态文件是 `<profile>/.dsh-vscode-baked.json`，不要通过手工删除它来「重装」。
 
 **问：为什么 `billion-context` 不见了，或 `dsh-zh-kit` 默认是关的？**
-答：0.5.2 起上下文压缩引擎换回 `dsh-live-compact`，并新增 `dsh-flash-presets`；旧 profile 中的 `billion-context` 会在启动时自动从 `bundles`、`package.json` 的 `dependencies`、`node_modules` 与 baked 状态清理（0.5.9 起同步阶段也直接清理依赖声明，不依赖后续兜底）。更新扩展后需执行 **Developer: Reload Window** 重启扩展宿主；若界面已更新但仍怀疑旧引擎在运行，检查是否有更新前遗留的 DSH 宿主进程，并在输出面板查看 `retired plugin removed: billion-context` / `stale profile dependency removed` 日志。`dsh-zh-kit` 仍然随扩展内置，但默认不启用；在插件页打开它的开关后即可使用，重启不会重置。若升级前你已手动启用过 `dsh-zh-kit`，首次升级到 0.5.2 会按新的默认值停用一次，之后可以重新开启并持久保存。
+答：0.5.2 起上下文压缩引擎换回 `dsh-live-compact`，并新增 `dsh-flash-presets`；旧 profile 中的 `billion-context` 会在启动时自动从 `bundles`、`package.json` 的 `dependencies`、`node_modules` 与 baked 状态清理（0.5.9 起同步阶段也直接清理依赖声明，不依赖后续兜底）。如果旧扩展进程是用 **Restart Extensions** 重启的，旧版 detached DSH 宿主可能在 `deactivate()` 完成前成为孤儿并继续使用旧插件；**0.5.10** 起宿主由与 stdin 管道绑定的监督进程托管，且首次启动会清理同 `DSH_HOME` 下父扩展宿主已消失的旧宿主，活跃窗口不受影响。首次升级仍建议执行 **Developer: Reload Window** 确保新扩展已加载；之后重启扩展即可。可在输出面板确认 `spawn supervised detached`、`stale host process removed`、`retired plugin removed: billion-context` / `retired plugin dependency removed: billion-context` 日志。`dsh-zh-kit` 仍然随扩展内置，但默认不启用；在插件页打开它的开关后即可使用，重启不会重置。若升级前你已手动启用过 `dsh-zh-kit`，首次升级到 0.5.2 会按新的默认值停用一次，之后可以重新开启并持久保存。
 
 **问：升级扩展会丢会话或配置吗？数据存在哪里？**
 答：不会。会话、设置、记忆与插件数据在 `dsh.dshHome` 指定的 DSH_HOME（默认 `globalStorage/li554.dsh-vscode/dsh-home`）中，与扩展安装目录无关。升级后旧 profile 中已退役的内置插件会按 `RETIRED_PLUGINS` 自动清理，但会话、记忆与你自己的快照/状态目录不会被该清理逻辑删除。
@@ -312,6 +314,7 @@ npm install --no-audit --no-fund
 
 | 版本 | 变更 |
 | --- | --- |
+| **0.5.10** | 修复仅 **Restart Extensions** 后旧 detached DSH 宿主可能继续运行旧插件的问题：Windows 宿主由 stdin 管道监督进程托管，父扩展宿主消失即终止整个宿主树；新版本启动时审计同 `DSH_HOME` 旧式孤儿宿主（仅父进程已死亡的）并清理，不影响活跃窗口；新增监督生命周期与孤儿审计回归 |
 | **0.5.9** | 补强旧 profile 退役清理：`syncBakedPlugins` 直接移除退役插件的 `dependencies` 声明（原先仅靠后续 `pruneRetiredArtifacts` 兜底），与 bundles、包目录、baked 状态一起清理；新增旧 profile 多位置残留、仅依赖残留及真实启动清理回归；保留用户依赖、自定义 bundle 与全部会话数据 |
 | **0.5.8** | 修复 `dsh-rewind-plugin` 候选遗漏压缩折叠前人类消息的问题，并在真实会话宿主测试中发现、修复显式回退目标重新出现的问题；真实日志跨 `spine-fold` 预览/回退、仅追加与重启持久化通过；文件快照增长规则实测记录于 `docs/rewind-live-compact-compat.md`；保留 `billion-context` 数据不动 |
 | **0.5.7** | 将 GitLab 配置迁入 DSH：`dsh-gitlab-shim@1.2.0` 新增 **设置 → GitLab 监控** 页面，可验证/保存/清除访问令牌、启用/停用后台监控、修改轮询间隔；移除 VS Code 中新增的两个 GitLab 命令，VS Code 仅保留原有 4 个启动/工作区级设置；令牌和监控设置都由 DSH 插件宿主保存并即时生效 |
